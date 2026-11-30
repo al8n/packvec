@@ -1,6 +1,6 @@
 //! The non-panicking twins and their errors, against the panicking forms.
 
-use bytora::{
+use packvec::{
   ByteEditError, Bytes, InlineSize, OutOfBounds, RangeOutOfBounds, TryPutError, TryReserveError,
   Vector, VectorMut, VectorMutN, VectorN, error,
 };
@@ -68,7 +68,7 @@ fn vector_split_twins_return_what_the_panicking_forms_return() {
     false,
   );
   check(Vector::<u8>::from_static(DATA), true);
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   check(Vector::<u8>::from(DATA.to_vec()), true);
 }
 
@@ -180,9 +180,9 @@ fn try_copy_from_slice_errs_exactly_where_copy_from_slice_panics() {
 
   // Shared storage takes what the inline payload cannot.
   let spilled = Bytes::try_copy_from_slice(&long);
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   assert_eq!(spilled, Ok(Bytes::from_slice(&long)));
-  #[cfg(not(bytora_atomic))]
+  #[cfg(not(packvec_atomic))]
   assert_eq!(
     spilled.err(),
     Some(TryPutError {
@@ -227,7 +227,7 @@ fn mutable_try_copy_from_slice_errs_where_the_buffer_cannot_grow() {
   }
 }
 
-#[cfg(all(bytora_atomic, target_pointer_width = "32"))]
+#[cfg(all(packvec_atomic, target_pointer_width = "32"))]
 #[test]
 fn two_word_copies_report_the_two_word_vector_limit() {
   type TwoWords = VectorN<u8, 8>;
@@ -426,7 +426,7 @@ fn advance_twins_err_exactly_where_advance_panics() {
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[test]
 fn local_twins_err_exactly_where_the_local_methods_panic() {
-  use bytora::LocalVector;
+  use packvec::LocalVector;
   let source = LocalVector::<u8>::from_rc(std::rc::Rc::from(&b"abcdef"[..]));
   let len = source.len();
   for start in 0..=len + 1 {

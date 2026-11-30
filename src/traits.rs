@@ -354,7 +354,7 @@ impl From<&'static str> for Vector<u8> {
 }
 
 /// Keeps the string's allocation, as the conversion from `Vec<u8>` does.
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 impl From<String> for Vector<u8> {
   #[inline]
   fn from(text: String) -> Self {
@@ -373,7 +373,7 @@ impl From<String> for Vector<u8> {
 /// ownership. On every budget `try_freeze` freezes the buffer, or returns one it cannot freeze.
 ///
 /// ```
-/// use bytora::{BytesMutN, BytesN};
+/// use packvec::{BytesMutN, BytesN};
 ///
 /// const FOUR_WORDS: usize = 4 * size_of::<usize>();
 /// let frozen = BytesN::<FOUR_WORDS>::from(BytesMutN::<FOUR_WORDS>::new());
@@ -381,7 +381,7 @@ impl From<String> for Vector<u8> {
 /// ```
 ///
 /// ```compile_fail
-/// use bytora::{BytesMutN, BytesN};
+/// use packvec::{BytesMutN, BytesN};
 ///
 /// const TWO_WORDS: usize = 2 * size_of::<usize>();
 /// let frozen = BytesN::<TWO_WORDS>::from(BytesMutN::<TWO_WORDS>::new());
@@ -413,7 +413,7 @@ impl<T, S: InlineSize> From<VectorMut<T, S>> for Vec<T> {
 /// conversions of `Vec` do, and `try_copy_from_slice` returns the refusal.
 ///
 /// ```
-/// use bytora::BytesMutN;
+/// use packvec::BytesMutN;
 ///
 /// const FOUR_WORDS: usize = 4 * size_of::<usize>();
 /// let buffer = BytesMutN::<FOUR_WORDS>::from(&b"bytes"[..]);
@@ -421,7 +421,7 @@ impl<T, S: InlineSize> From<VectorMut<T, S>> for Vec<T> {
 /// ```
 ///
 /// ```compile_fail
-/// use bytora::BytesMutN;
+/// use packvec::BytesMutN;
 ///
 /// const ONE_WORD: usize = size_of::<usize>();
 /// let buffer = BytesMutN::<ONE_WORD>::from(&b"bytes"[..]);

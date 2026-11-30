@@ -1,14 +1,14 @@
 use criterion::{Criterion, criterion_group, criterion_main};
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 mod ownership {
   use bytes::Bytes;
-  use bytora::{
-    AssocInlineSize, DefaultSize, InlineSize, LocalVector, Vector, VectorMut, VectorN,
-    typenum::Unsigned,
-  };
   use criterion::{
     BatchSize, Bencher, BenchmarkGroup, BenchmarkId, Criterion, measurement::WallTime,
+  };
+  use packvec::{
+    AssocInlineSize, DefaultSize, InlineSize, LocalVector, Vector, VectorMut, VectorN,
+    typenum::Unsigned,
   };
   use std::{hint::black_box, mem::size_of, ops::Range, rc::Rc};
 
@@ -89,7 +89,7 @@ mod ownership {
     fn try_from_vec(values: Vec<u8>) -> Result<Self, Vec<u8>>;
   }
 
-  impl Adopt for Vector<u8, bytora::typenum::U0> {
+  impl Adopt for Vector<u8, packvec::typenum::U0> {
     fn try_from_vec(values: Vec<u8>) -> Result<Self, Vec<u8>> {
       Ok(Self::from(values))
     }
@@ -809,9 +809,9 @@ mod ownership {
 }
 
 fn benchmarks(c: &mut Criterion) {
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   ownership::benchmarks(c);
-  #[cfg(not(bytora_atomic))]
+  #[cfg(not(packvec_atomic))]
   let _ = c;
 }
 

@@ -1,4 +1,4 @@
-use bytora::{InlineSize, TryPutError, Vector, VectorN};
+use packvec::{InlineSize, TryPutError, Vector, VectorN};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[test]
@@ -21,16 +21,16 @@ fn length_queries_are_const_for_static_windows_and_initialized_empty_handles() {
       measure(&ZERO_EMPTY),
     ]
   }
-  #[cfg(not(bytora_atomic))]
+  #[cfg(not(packvec_atomic))]
   const LENGTHS: [(usize, bool); 5] = lengths();
-  #[cfg(not(bytora_atomic))]
+  #[cfg(not(packvec_atomic))]
   let result = LENGTHS;
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   let result = lengths();
   const LOCAL_LEN: usize = {
     let handle = Vector::<u8>::from_static(b"abc");
     let len = handle.len();
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     core::mem::forget(handle);
     len
   };
@@ -219,7 +219,7 @@ fn copied_values_use_inline_capacity_and_report_unsupported_overflow() {
   assert!(catch_unwind(|| OneWord::copy_from_slice(&[9; 64])).is_err());
 }
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 #[test]
 fn two_word_borrowed_copy_spills_when_the_owned_vector_fits() {
   type TwoWords = VectorN<u8, { 2 * size_of::<usize>() }>;
@@ -240,7 +240,7 @@ fn two_word_borrowed_copy_spills_when_the_owned_vector_fits() {
   }
 }
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 #[test]
 fn copied_values_spill_and_reject_unrepresentable_zst_lengths() {
   let source = vec![7u8; Vector::<u8>::INLINE_CAPACITY + 3];
@@ -263,7 +263,7 @@ fn copied_values_spill_and_reject_unrepresentable_zst_lengths() {
   );
 }
 
-#[cfg(not(bytora_atomic))]
+#[cfg(not(packvec_atomic))]
 #[test]
 fn core_only_copy_does_not_require_send_or_sync() {
   #[derive(Clone, Copy)]
@@ -277,7 +277,7 @@ fn core_only_copy_does_not_require_send_or_sync() {
   );
 }
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 #[test]
 fn owned_split_edges_and_clear_release_exactly_the_expected_owner() {
   use core::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -334,7 +334,7 @@ fn owned_split_edges_and_clear_release_exactly_the_expected_owner() {
   drop(suffix);
   assert_eq!(drops.load(SeqCst), 10);
 }
-#[cfg(all(feature = "std", bytora_atomic))]
+#[cfg(all(feature = "std", packvec_atomic))]
 #[test]
 fn unallocated_vecs_clone_and_thaw_without_allocating() {
   #[derive(Clone, Copy)]
@@ -343,9 +343,9 @@ fn unallocated_vecs_clone_and_thaw_without_allocating() {
     _value: u8,
   }
 
-  fn check<S: bytora::InlineSize>() {
+  fn check<S: packvec::InlineSize>() {
     let allocations = allocation_counter::measure(|| {
-      let empty = bytora::Vector::<Aligned, S>::try_from_vec(Vec::new())
+      let empty = packvec::Vector::<Aligned, S>::try_from_vec(Vec::new())
         .ok()
         .unwrap();
       let clone = core::hint::black_box(&empty).clone();
@@ -357,8 +357,8 @@ fn unallocated_vecs_clone_and_thaw_without_allocating() {
     assert_eq!(allocations.count_total, 0);
   }
 
-  check::<bytora::typenum::U0>();
-  check::<bytora::typenum::U24>();
-  check::<bytora::typenum::U32>();
-  check::<bytora::typenum::U136>();
+  check::<packvec::typenum::U0>();
+  check::<packvec::typenum::U24>();
+  check::<packvec::typenum::U32>();
+  check::<packvec::typenum::U136>();
 }

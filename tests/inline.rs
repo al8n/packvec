@@ -1,4 +1,4 @@
-use bytora::{
+use packvec::{
   AssocInlineSize, InlineSize, MAX_HANDLE_BYTES, Vector, VectorMut, VectorMutN, VectorN,
   typenum::{Sum, U0, U8, U24, U4096, Unsigned},
 };
@@ -61,8 +61,8 @@ fn default_and_zero_budget_handles_and_options_match_bytes() {
   check::<VectorMutN<u8, 0>>();
   #[cfg(any(feature = "std", feature = "alloc"))]
   {
-    check::<bytora::LocalVector<u8>>();
-    check::<bytora::LocalVectorN<u8, 0>>();
+    check::<packvec::LocalVector<u8>>();
+    check::<packvec::LocalVectorN<u8, 0>>();
   }
 }
 

@@ -43,10 +43,10 @@
 //! `--forget`, every case and every `@setup` case runs once, dropping and forgetting, as a smoke
 //! check.
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 mod driver {
   use bytes::Bytes;
-  use bytora::{InlineSize, Vector, VectorN, typenum};
+  use packvec::{InlineSize, Vector, VectorN, typenum};
   use std::{
     hint::black_box,
     ops::Range,
@@ -453,18 +453,18 @@ mod driver {
   }
 }
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 fn main() -> std::process::ExitCode {
   driver::main()
 }
 
 // Without shared ownership there is nothing to count; `cargo bench -- --test` still passes.
-#[cfg(not(bytora_atomic))]
+#[cfg(not(packvec_atomic))]
 fn main() -> std::process::ExitCode {
   let smoke = std::env::args()
     .nth(1)
     .is_some_and(|arg| arg.starts_with('-'));
-  eprintln!("opcount: shared ownership (bytora_atomic) is unavailable on this build");
+  eprintln!("opcount: shared ownership (packvec_atomic) is unavailable on this build");
   if smoke {
     std::process::ExitCode::SUCCESS
   } else {

@@ -3,30 +3,30 @@ use super::mutable::Window;
 use super::{COMPACT_STATIC, EXTERNAL, ExternalPrefix, InlineSize, Layout};
 use crate::{Vector, VectorMut};
 use core::{mem::ManuallyDrop, num::NonZeroU8, ops::Range, ptr, slice};
-#[cfg(all(bytora_atomic, feature = "extra-platforms"))]
+#[cfg(all(packvec_atomic, feature = "extra-platforms"))]
 pub(super) use portable_atomic_util::Arc;
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 use std::boxed::Box;
-#[cfg(all(bytora_atomic, not(feature = "extra-platforms")))]
+#[cfg(all(packvec_atomic, not(feature = "extra-platforms")))]
 pub(super) use std::sync::Arc;
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::vec::Vec;
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 mod arc;
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 mod owner;
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 mod two_word;
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 mod vector;
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 type HandleWord = core::mem::MaybeUninit<[u8; size_of::<usize>()]>;
 
 // Vec's accessors supply the raw parts independently of its private field
 // order. This record describes the initialized words of the resulting handle.
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 #[repr(C)]
 struct WideVecWords {
   prefix: ExternalPrefix,
@@ -34,7 +34,7 @@ struct WideVecWords {
   tag_word: usize,
 }
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 impl WideVecWords {
   fn new<T>(data: *const T, owner: *const (), len: usize, tag: u8) -> Self {
     Self {
@@ -53,7 +53,7 @@ impl WideVecWords {
 const STATIC_OWNER: *const () = ptr::without_provenance(1);
 
 impl<T, S: InlineSize> Layout<T, S> {
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[inline(always)]
   fn adopt_wide_vec(mut values: Vec<T>) -> Self {
     const {
@@ -117,7 +117,7 @@ impl<T, S: InlineSize> Layout<T, S> {
     }
   }
 
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   fn owner_slot(&self) -> &vector::AtomicPtr<()> {
     let prefix = self.external_ptr().cast_mut();
     // SAFETY: The external descriptor guarantees that the whole field exists.
@@ -130,7 +130,7 @@ impl<T, S: InlineSize> Layout<T, S> {
   }
 
   fn owner(&self) -> *const () {
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     if vector::AVAILABLE && self.uses_external_owner() {
       return self
         .owner_slot()
@@ -141,7 +141,7 @@ impl<T, S: InlineSize> Layout<T, S> {
     unsafe { (*self.external_ptr()).owner }
   }
 
-  #[cfg(not(bytora_atomic))]
+  #[cfg(not(packvec_atomic))]
   unsafe fn retain_owner(
     &self,
     _data: *const (),
@@ -156,7 +156,7 @@ impl<T, S: InlineSize> Layout<T, S> {
   ///
   /// `data` and `len` must be the current external descriptor's data word and
   /// visible length. Removing `front` and `back` elements must stay within it.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   unsafe fn retain_owner(
     &self,
     data: *const (),
@@ -174,7 +174,7 @@ impl<T, S: InlineSize> Layout<T, S> {
   /// load if its slot can be promoted. `data` and `len` must be the source's
   /// data word and visible length. The ends omitted by `front` and `back`
   /// must fit together within that window.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[inline]
   unsafe fn retain_loaded_owner(
     &self,
@@ -216,14 +216,14 @@ impl<T, S: InlineSize> Layout<T, S> {
 
   fn narrow_owner(&mut self, _front: usize, _back: usize) -> *const () {
     let owner = self.external_prefix_mut().owner;
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     if vector::raw(owner) {
       let owner = vector::narrow(owner, _front, _back)
         .unwrap_or_else(|| vector::box_raw::<T>(owner, self.data(), self.len()));
       self.external_prefix_mut().owner = owner;
       return owner;
     }
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     if arc::is_arc(owner) {
       let narrowed = arc::narrow(owner, _front, _back).unwrap_or_else(|| {
         let (data, len) = (self.data(), self.external_len());
@@ -272,7 +272,7 @@ impl<T> Vector<T, typenum::U0> {
 /// Panics if a vector of zero-sized elements is longer than `isize::MAX`, as
 /// the conversions of the standard library panic on a capacity overflow.
 /// [`Vector::try_from_shared_vec`] returns such a vector instead.
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 impl<T: Send + Sync> From<Vec<T>> for Vector<T, typenum::U0> {
   #[inline]
   #[track_caller]
@@ -293,7 +293,7 @@ impl<T: Send + Sync> From<Vec<T>> for Vector<T, typenum::U0> {
 /// Panics if a vector of zero-sized elements is longer than `isize::MAX`, as
 /// the conversions of the standard library panic on a capacity overflow.
 /// [`Vector::try_from_shared_vec`] returns such a vector instead.
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 impl<T: Send + Sync> From<Vec<T>> for Vector<T> {
   #[inline]
   #[track_caller]
@@ -302,7 +302,7 @@ impl<T: Send + Sync> From<Vec<T>> for Vector<T> {
   }
 }
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 impl<T: Send + Sync, S: InlineSize> Vector<T, S> {
   // The conversion from `Vec<T>` at the two four-word budgets. Non-zero-sized
   // elements take the adoption path of `try_from_vec`, which needs no Copy.
@@ -324,7 +324,7 @@ impl<T: Send + Sync, S: InlineSize> Vector<T, S> {
   }
 }
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 #[cold]
 #[inline(never)]
 #[track_caller]
@@ -332,7 +332,7 @@ fn vector_too_long() -> ! {
   panic!("vector length exceeds isize::MAX")
 }
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 impl<T: Send + Sync, S: InlineSize> TryFrom<Box<[T]>> for Vector<T, S> {
   type Error = Box<[T]>;
 
@@ -364,7 +364,7 @@ impl<T> Vector<T> {
   /// # Panics
   ///
   /// Panics if the owner exposes more than `isize::MAX` elements.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[track_caller]
   pub fn from_owner<O>(owner: O) -> Self
   where
@@ -400,7 +400,7 @@ impl<T, S: InlineSize> Vector<T, S> {
     if self.layout.is_inline() {
       return true;
     }
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     {
       if Layout::<T, S>::TWO_WORD_VEC {
         return self.layout.two_word_unique();
@@ -409,7 +409,7 @@ impl<T, S: InlineSize> Vector<T, S> {
       // SAFETY: This handle keeps the tagged owner and its table alive.
       unsafe { (owner::operations::<T>(owner).is_unique)(owner) }
     }
-    #[cfg(not(bytora_atomic))]
+    #[cfg(not(packvec_atomic))]
     false
   }
 
@@ -421,7 +421,7 @@ impl<T, S: InlineSize> Vector<T, S> {
     VectorMut::from_inline_layout(unsafe { ptr::read(&this.layout) })
   }
 
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   unsafe fn take_external<R>(
     owner: *const (),
     data: *const (),
@@ -447,7 +447,7 @@ impl<T, S: InlineSize> Vector<T, S> {
     if self.layout.is_inline() {
       return Ok(self.into_inline_mut());
     }
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     {
       if Layout::<T, S>::TWO_WORD_VEC {
         return self.take_two_word_mut();
@@ -461,7 +461,7 @@ impl<T, S: InlineSize> Vector<T, S> {
         None => Err(ManuallyDrop::into_inner(this)),
       }
     }
-    #[cfg(not(bytora_atomic))]
+    #[cfg(not(packvec_atomic))]
     Err(self)
   }
 
@@ -505,19 +505,19 @@ impl<T, S: InlineSize> Vector<T, S> {
       }
       return Ok(self.take_one_word_box().into_vec());
     }
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     if Layout::<T, S>::TWO_WORD_VEC {
       return self.take_two_word_vec();
     }
     let mut this = ManuallyDrop::new(self);
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     let full_len = if vector::AVAILABLE && this.layout.uses_external_owner() {
       // SAFETY: The consuming handle has exclusive access to its owner slot.
       vector::full_len(unsafe { (*this.layout.external_ptr()).owner })
     } else {
       None
     };
-    #[cfg(not(bytora_atomic))]
+    #[cfg(not(packvec_atomic))]
     let full_len = None;
     let (data, len, capacity) = if let Some(len) = full_len {
       (this.layout.data().cast_mut().cast(), len, len)
@@ -571,7 +571,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline(always)]
   unsafe fn take_owned_window(this: &mut ManuallyDrop<Self>) -> Option<Vec<T>> {
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     if this.layout.uses_external_owner() {
       let owner = this.layout.external_prefix_mut().owner;
       let (data, len) = (this.layout.data(), this.layout.external_len());
@@ -619,7 +619,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   ///
   /// ```compile_fail
   /// use core::cell::Cell;
-  /// use bytora::Vector;
+  /// use packvec::Vector;
   ///
   /// fn handle(cells: &'static [Cell<u8>]) -> Vector<Cell<u8>> {
   ///     Vector::from_static(cells)
@@ -648,7 +648,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   /// The shared constructor requires `Send + Sync` because clones can share
   /// their elements across threads. It is available with `alloc` or `std` on
   /// targets with pointer-width atomics, or with the `extra-platforms` feature.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[inline]
   pub fn try_from_vec(values: Vec<T>) -> Result<Self, Vec<T>>
   where
@@ -701,7 +701,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   ///
   /// Uses the same sizes, element lengths and target requirements as
   /// [`Self::try_from_shared_vec`]. Returns the original box on failure.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   pub fn try_from_boxed_slice(values: Box<[T]>) -> Result<Self, Box<[T]>>
   where
     T: Send + Sync,
@@ -730,7 +730,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   /// targets or 32,767 on 32-bit targets. The first share or window adjustment
   /// of a two-word exact-capacity vector allocates its owner. Returns the
   /// original vector if its backing cannot be represented.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[inline]
   pub fn try_from_shared_vec(values: Vec<T>) -> Result<Self, Vec<T>>
   where
@@ -752,7 +752,7 @@ impl<T, S: InlineSize> Vector<T, S> {
     })
   }
 
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[inline(always)]
   fn adopt_vec(mut values: Vec<T>) -> Layout<T, S> {
     let len = values.len();
@@ -771,7 +771,7 @@ impl<T, S: InlineSize> Vector<T, S> {
     )
   }
 
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   fn indexed_zst_base(&self) -> Option<owner::ZstBase> {
     if size_of::<T>() == 0 {
       let owner = self.layout.owner();
@@ -783,12 +783,12 @@ impl<T, S: InlineSize> Vector<T, S> {
   }
 
   pub(crate) fn shared_slice(&self) -> &[T] {
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     if Layout::<T, S>::TWO_WORD_VEC {
       return self.layout.two_word_slice();
     }
     let data = self.layout.data();
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     let data = match self.indexed_zst_base() {
       // SAFETY: The callback belongs to this live Vec or frozen Window and
       // returns its original aligned ZST pointer, independent of slot offset.
@@ -804,7 +804,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   // count has been checked against the remainder of this descriptor's window.
   fn subwindow_data(&self, count: usize) -> *const T {
     let data = self.layout.data();
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     if self.indexed_zst_base().is_some() {
       // This sum is bounded by the originally accepted length (isize::MAX).
       return ptr::without_provenance(data.addr() + count);
@@ -820,7 +820,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   pub(crate) unsafe fn slice_shared(&self, range: Range<usize>, len: usize) -> Self {
     debug_assert!(!self.layout.is_inline() && len == self.len());
     debug_assert!(range.start <= range.end && range.end <= len);
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     if Layout::<T, S>::TWO_WORD_VEC {
       return Self {
         layout: self.layout.share_two_word(range),
@@ -828,7 +828,7 @@ impl<T, S: InlineSize> Vector<T, S> {
     }
     let data = self.subwindow_data(range.start);
     let kind = self.layout.tag;
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     if (Layout::<T, S>::PACKED_LEN || S::HANDLE_BYTES == 4 * size_of::<usize>())
       && vector::AVAILABLE
       && size_of::<T>() != 0
@@ -869,7 +869,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   /// non-ZSTs, `len` its visible length, and `front + back <= len`.
   /// `vector::AVAILABLE` must hold: the owner slot's atomic load needs the
   /// alignment it guarantees.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[inline(always)]
   unsafe fn retain_window(&self, front: usize, back: usize, len: usize) -> (*const (), NonZeroU8) {
     if !self.layout.uses_external_owner() {
@@ -900,7 +900,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   /// Whether split_off builds its external arm as words: four-word handles
   /// of 64-bit targets, for non-ZSTs, with atomics, the one class measured.
   /// Every other class keeps `slice` and `truncate` behind one call.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   pub(crate) const WORD_SPLIT: bool = S::HANDLE_BYTES == 4 * size_of::<usize>()
     && size_of::<usize>() == 8
     && vector::AVAILABLE
@@ -916,7 +916,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   ///
   /// [`Self::WORD_SPLIT`] must hold, the source must be external, `len` its
   /// visible length, and `0 < at < len`.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[inline(always)]
   pub(crate) unsafe fn split_off_words(&mut self, at: usize, len: usize) -> Self {
     debug_assert!(Self::WORD_SPLIT && !self.layout.is_inline() && len == self.len());
@@ -954,7 +954,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   /// at least one of the two low bits set. `len` is the source's visible
   /// length, and the subwindow omits `front` elements before it and `back`
   /// after it.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[inline(never)]
   unsafe fn retain_tagged_owner(
     &self,
@@ -976,7 +976,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   pub(crate) fn advance_shared(&mut self, count: usize) {
     let len = self.len();
     assert!(count <= len, "advance past end");
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     if Layout::<T, S>::TWO_WORD_VEC {
       if count != 0 {
         self.layout.keep_two_word(count..len);
@@ -993,7 +993,7 @@ impl<T, S: InlineSize> Vector<T, S> {
 
   pub(crate) fn truncate_shared(&mut self, len: usize) {
     debug_assert!(len <= self.len());
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     if Layout::<T, S>::TWO_WORD_VEC {
       self.layout.keep_two_word(0..len);
       return;
@@ -1004,7 +1004,7 @@ impl<T, S: InlineSize> Vector<T, S> {
       .set_external_len(len, Layout::<T, S>::external_kind(owner));
   }
 
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[inline(always)]
   unsafe fn copy_retained_descriptor(&self, owner: *const ()) -> Self {
     // On targets that inline the clone, rebuild a four-word descriptor from
@@ -1031,7 +1031,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   /// in its owner slot, or the header that a promotion published there. The
   /// caller must have retained `owner` once for the returned handle, which
   /// releases it when dropped. A static owner needs no retain.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[inline(always)]
   unsafe fn rebuild_retained_descriptor(&self, owner: *const ()) -> Self {
     Self {
@@ -1054,7 +1054,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   /// in its owner slot, or the header that a promotion published there. The
   /// caller must have retained `owner` once for the returned handle, which
   /// releases it when dropped. A static owner needs no retain.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[inline(always)]
   unsafe fn copy_retained_words(&self, owner: *const ()) -> Self {
     let word = size_of::<usize>();
@@ -1084,7 +1084,7 @@ impl<T, S: InlineSize> Vector<T, S> {
     }
   }
 
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[inline(never)]
   unsafe fn clone_tagged_owner(&self, owner: *const ()) -> Self {
     if vector::raw(owner) {
@@ -1127,9 +1127,9 @@ impl<T, S: InlineSize> Vector<T, S> {
   // of a sparse external descriptor in the caller's return slot on AArch64.
   // The owned arm is a call of its own there, so the plain path is a leaf: it
   // saves no register before its tag test.
-  #[cfg_attr(all(target_arch = "aarch64", bytora_atomic), inline(never))]
+  #[cfg_attr(all(target_arch = "aarch64", packvec_atomic), inline(never))]
   pub(crate) fn clone_descriptor(&self) -> Self {
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     if self.layout.uses_external_owner() {
       // SAFETY: The test above found an external owner reference.
       return unsafe { self.clone_owned() };
@@ -1153,7 +1153,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   /// # Safety
   ///
   /// `self.layout.uses_external_owner()` must hold.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[cfg_attr(target_arch = "aarch64", inline(never))]
   #[cfg_attr(not(target_arch = "aarch64"), inline(always))]
   unsafe fn clone_owned(&self) -> Self {
@@ -1182,7 +1182,7 @@ impl<T, S: InlineSize> Vector<T, S> {
     }
   }
 
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[inline(never)]
   pub(crate) fn replace_external_clone(&mut self, source: &Self) {
     let data = source.layout.data();
@@ -1208,7 +1208,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   }
 
   pub(crate) fn clone_shared(&self) -> Self {
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     if Layout::<T, S>::TWO_WORD_VEC {
       return Self {
         layout: self.layout.share_two_word(0..self.len()),
@@ -1228,7 +1228,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   }
 }
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 impl<T, S: InlineSize> Drop for Vector<T, S> {
   #[inline(always)]
   fn drop(&mut self) {
@@ -1247,13 +1247,13 @@ impl<T, S: InlineSize> Drop for Vector<T, S> {
   }
 }
 
-#[cfg(all(test, bytora_atomic))]
+#[cfg(all(test, packvec_atomic))]
 mod tests;
 
 // The words of split_off_words' suffix while the source narrows. The suffix
 // owns the reference retain_window took, so an unwind out of the narrowing
 // drops it as the Vector would; the normal path builds the Vector instead.
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 struct PendingSuffix<T, S: InlineSize> {
   data: *const T,
   owner: *const (),
@@ -1262,7 +1262,7 @@ struct PendingSuffix<T, S: InlineSize> {
   _budget: core::marker::PhantomData<S>,
 }
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 impl<T, S: InlineSize> PendingSuffix<T, S> {
   // Builds the suffix on the normal path, without running the guard.
   #[inline(always)]
@@ -1274,7 +1274,7 @@ impl<T, S: InlineSize> PendingSuffix<T, S> {
   }
 }
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 impl<T, S: InlineSize> Drop for PendingSuffix<T, S> {
   // Reached only by an unwind out of the narrowing: building the suffix and
   // dropping it releases its reference, as dropping the Vector does.

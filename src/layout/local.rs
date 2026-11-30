@@ -21,12 +21,12 @@ use std::rc::Rc;
 ///
 /// ```compile_fail
 /// fn send<T: Send>() {}
-/// send::<bytora::LocalVector<u8>>();
+/// send::<packvec::LocalVector<u8>>();
 /// ```
 ///
 /// ```compile_fail
 /// fn sync<T: Sync>() {}
-/// sync::<bytora::LocalVector<u8>>();
+/// sync::<packvec::LocalVector<u8>>();
 /// ```
 #[repr(transparent)]
 pub struct LocalVector<T, S: InlineSize = DefaultSize> {
