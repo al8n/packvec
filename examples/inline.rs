@@ -1,4 +1,4 @@
-use bytora::VectorMutN;
+use packvec::VectorMutN;
 
 fn main() {
   let mut bytes = VectorMutN::<u8, 24>::try_from_slice(b"head:body").unwrap();

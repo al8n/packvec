@@ -145,7 +145,7 @@ impl<T, S: InlineSize> Vector<T, S> {
     // handle, so that the external arm's words are not joined, in registers,
     // with a 16-byte copy of the inline payload: they would be stored as one
     // 16-byte value behind the owner's locked increment, which the EPYC 7763
-    // does not forward (bytora #4). Other targets inline it.
+    // does not forward (packvec #4). Other targets inline it.
     #[cfg(target_arch = "x86_64")]
     return self.slice_inline_arm(range);
     #[cfg(not(target_arch = "x86_64"))]
@@ -251,7 +251,7 @@ impl<T, S: InlineSize> Clone for Vector<T, S> {
 
   #[inline]
   fn clone_from(&mut self, source: &Self) {
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     if Layout::<T, S>::SPARSE_CLONE {
       if source.layout.is_inline() {
         *self = Self {

@@ -5,10 +5,10 @@
 //! observations rather than asserting counts, so the same runner can compare
 //! different implementations of the owner.
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 mod measurement {
   use bytes::Bytes;
-  use bytora::{Vector, VectorN};
+  use packvec::{Vector, VectorN};
   use std::hint::black_box;
 
   const LEN: usize = 64;
@@ -154,8 +154,8 @@ mod measurement {
 }
 
 fn main() {
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   measurement::run();
-  #[cfg(not(bytora_atomic))]
+  #[cfg(not(packvec_atomic))]
   eprintln!("allocation measurements require shared ownership support");
 }

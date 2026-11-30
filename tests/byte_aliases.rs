@@ -1,10 +1,10 @@
 //! The byte aliases, and the traits that only byte handles have.
 
-use bytora::{
+use core::cmp::Ordering::{self, Equal, Greater, Less};
+use packvec::{
   Bytes, BytesMut, BytesMutN, BytesN, DefaultSize, InlineSize, Vector, VectorMut, VectorMutN,
   VectorN,
 };
-use core::cmp::Ordering::{self, Equal, Greater, Less};
 
 // Checks `==` and `partial_cmp` in both directions between a handle and another value.
 macro_rules! assert_compares {
@@ -130,7 +130,7 @@ fn buffers_copy_bytes_and_text() {
 #[cfg(not(any(feature = "std", feature = "alloc")))]
 #[test]
 fn without_an_allocator_buffers_try_to_copy_bytes_and_text() {
-  use bytora::TryPutError;
+  use packvec::TryPutError;
 
   let buffer = BytesMut::try_from(&b"abc"[..]).unwrap();
   assert_eq!(buffer, *b"abc");
@@ -168,7 +168,7 @@ fn one_word_buffers_freeze_into_handles() {
 
 // With `alloc` or `std` but without shared ownership, a buffer of three or more
 // words can hold a heap window that `freeze` refuses, and has no conversion.
-#[cfg(any(bytora_atomic, not(any(feature = "std", feature = "alloc"))))]
+#[cfg(any(packvec_atomic, not(any(feature = "std", feature = "alloc"))))]
 #[test]
 fn buffers_freeze_into_handles() {
   let frozen = Bytes::from(BytesMut::try_from_slice(b"abc").unwrap());
@@ -177,7 +177,7 @@ fn buffers_freeze_into_handles() {
   assert_eq!(wide, *b"abc");
 }
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 #[test]
 fn heap_buffers_and_strings_convert_without_copying() {
   let mut buffer = BytesMut::with_capacity(64);

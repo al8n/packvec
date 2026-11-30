@@ -1,12 +1,12 @@
 use criterion::{Criterion, criterion_group, criterion_main};
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 mod ownership {
   use bytes::Bytes;
-  use bytora::{AssocInlineSize, InlineSize, Vector, VectorN};
   use criterion::{
     BatchSize, Bencher, BenchmarkGroup, BenchmarkId, Criterion, measurement::WallTime,
   };
+  use packvec::{AssocInlineSize, InlineSize, Vector, VectorN};
   use std::{hint::black_box, mem::size_of, ops::Range};
 
   // A timed result is written to a stack temporary or an output slot whose alignment would
@@ -287,9 +287,9 @@ mod ownership {
 }
 
 fn benchmarks(c: &mut Criterion) {
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   ownership::benchmarks(c);
-  #[cfg(not(bytora_atomic))]
+  #[cfg(not(packvec_atomic))]
   let _ = c;
 }
 

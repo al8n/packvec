@@ -1,4 +1,4 @@
-# bytora
+# packvec
 
 `Vector<T, S>` and `VectorMut<T, S>` own small sequences of `Copy` elements
 inline. An immutable `Vector` can also borrow static data or share owned data.
@@ -15,7 +15,7 @@ and [`bytes::BytesMut`](https://docs.rs/bytes/1.12.2/bytes/struct.BytesMut.html)
 while their generic element types and inline storage introduce the limits described below.
 
 ```rust
-use bytora::{VectorMut, VectorMutN, typenum::U24};
+use packvec::{VectorMut, VectorMutN, typenum::U24};
 
 let mut bytes: VectorMut<u8, U24> = VectorMutN::<u8, 24>::try_from_slice(b"key=value").unwrap();
 bytes.advance(4);
@@ -32,7 +32,7 @@ also implement most of the conversions and standard traits of `bytes::Bytes` and
 `bytes::BytesMut`. The `error` module holds the errors of the `try_*` operations.
 
 ```rust
-use bytora::{Bytes, BytesMut};
+use packvec::{Bytes, BytesMut};
 
 let mut buffer = BytesMut::new();
 buffer.extend_from_slice(b"hello");
@@ -66,7 +66,7 @@ The same size and alignment rules apply to downstream types, including
 Use `MAX_HANDLE_BYTES` for the largest supported total handle size.
 
 ```rust
-use bytora::{VectorN, MAX_HANDLE_BYTES};
+use packvec::{VectorN, MAX_HANDLE_BYTES};
 
 #[repr(transparent)]
 struct UserId(u16);
@@ -86,7 +86,7 @@ Generic mutable constructors can use `S: WritableSize<T>`: positive sizes requir
 `T: Copy`, while `U0` accepts any element type.
 
 ```rust
-use bytora::{InlineSize, Vector, typenum::U24};
+use packvec::{InlineSize, Vector, typenum::U24};
 
 fn copy_inline<T: Copy, S: InlineSize>(values: &[T]) -> Option<Vector<T, S>> {
     assert_eq!(size_of::<Vector<T, S>>(), S::HANDLE_BYTES);
@@ -102,7 +102,7 @@ corresponding type-level size. The numeric aliases cover every supported size,
 including values without a named typenum constant.
 
 ```rust
-use bytora::{AssocInlineSize, VectorN};
+use packvec::{AssocInlineSize, VectorN};
 
 fn copy_inline<T: Copy, const N: usize>(values: &[T]) -> Option<VectorN<T, N>>
 where
@@ -117,33 +117,33 @@ assert_eq!(copy_inline::<_, 4104>(b"small").unwrap().as_slice(), b"small");
 An unsupported size is a compile-time error.
 
 ```compile_fail
-use bytora::{InlineSize, typenum::U1};
+use packvec::{InlineSize, typenum::U1};
 fn supported<S: InlineSize>() {}
 supported::<U1>();
 ```
 
 ```compile_fail
 use core::mem::size_of;
-use bytora::VectorN;
+use packvec::VectorN;
 let _ = VectorN::<u8, { size_of::<usize>() / 2 }>::try_from_slice(b"a");
 ```
 
 ```compile_fail
 use core::mem::size_of;
-use bytora::VectorN;
+use packvec::VectorN;
 let _ = VectorN::<u8, { 2 * size_of::<usize>() + size_of::<usize>() / 2 }>::try_from_slice(b"abc");
 ```
 
 ```compile_fail
 use core::mem::size_of;
-use bytora::VectorMutN;
+use packvec::VectorMutN;
 let _ = VectorMutN::<u8, { 8192 + size_of::<usize>() }>::try_from_slice(&[]);
 ```
 
 The crate seals `InlineSize` so each supported size has a checked layout.
 
 ```compile_fail
-use bytora::InlineSize;
+use packvec::InlineSize;
 struct CustomSize;
 impl InlineSize for CustomSize {}
 ```
@@ -168,7 +168,7 @@ Static storage works with just `core` on targets with or without atomics.
 Elements can be any `Sync` type, including types with no `Clone` implementation.
 
 ```rust
-use bytora::{Vector, VectorN};
+use packvec::{Vector, VectorN};
 
 static HEADER: Vector<u8> = Vector::from_static(b"content-type");
 let field = HEADER.slice(8..);
@@ -184,7 +184,7 @@ the elements. For a wide handle, reusing an existing destination with
 The generated code depends on the compiler and the caller.
 
 ```rust
-use bytora::VectorN;
+use packvec::VectorN;
 
 let source = VectorN::<u8, 4096>::try_from_static(b"shared").unwrap();
 let mut destination = VectorN::<u8, 4096>::try_from_slice(&[]).unwrap();
@@ -265,7 +265,7 @@ elements allocates a small owner for that view and its descendants.
 extern crate alloc;
 use alloc::rc::Rc;
 use core::cell::Cell;
-use bytora::LocalVector;
+use packvec::LocalVector;
 
 let values: Rc<[Cell<u8>]> = Rc::from([Cell::new(3), Cell::new(9)]);
 let whole = LocalVector::<_>::from_rc(values.clone());
@@ -291,7 +291,7 @@ requires `T: Copy + Send + Sync`; without shared ownership it requires `T: Copy`
 ```rust
 # #[cfg(all(any(feature = "std", feature = "alloc"), any(target_has_atomic = "ptr", feature = "extra-platforms")))]
 # {
-use bytora::Vector;
+use packvec::Vector;
 
 let whole = Vector::<u8>::try_from_vec((0..32).collect()).unwrap();
 let mut tail = whole.clone();
@@ -317,7 +317,7 @@ until the last handle drops, even when its window is empty.
 # #[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
 # {
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use bytora::VectorN;
+use packvec::VectorN;
 
 let counters = VectorN::<AtomicUsize, 0>::from(vec![AtomicUsize::new(0)]);
 let peer = counters.clone();
@@ -391,7 +391,7 @@ new vector without requiring `Clone`.
 ```rust
 # #[cfg(any(feature = "std", feature = "alloc"))]
 # {
-use bytora::VectorMutN;
+use packvec::VectorMutN;
 
 let mut words = VectorMutN::<String, 0>::from(vec!["one".into(), "two".into()]);
 words.advance(1);
@@ -403,7 +403,7 @@ assert_eq!(words.as_slice(), &["two!"]);
 ```rust
 # #[cfg(all(any(feature = "std", feature = "alloc"), any(target_has_atomic = "ptr", feature = "extra-platforms")))]
 # {
-use bytora::VectorMut;
+use packvec::VectorMut;
 
 let mut first = VectorMut::<u8>::with_capacity(32);
 first.extend_from_slice(b"hello");
@@ -442,7 +442,7 @@ critical section with these downstream dependencies:
 
 ```toml
 [dependencies]
-bytora = { path = "../bytora", default-features = false, features = ["extra-platforms"] }
+packvec = { path = "../packvec", default-features = false, features = ["extra-platforms"] }
 portable-atomic = { version = "1", default-features = false, features = ["critical-section"] }
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 ```

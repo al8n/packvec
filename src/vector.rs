@@ -142,7 +142,7 @@ impl<T, S: InlineSize> Vector<T, S> {
     // The arm that ends in words stays here, for the class WORD_SPLIT names,
     // and every other arm is one call that returns the result: a helper with
     // several arms, wrapped once, would take this arm's words apart.
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     if Self::WORD_SPLIT && at != 0 && at != len && !self.layout.is_inline() {
       // SAFETY: WORD_SPLIT holds, the source is external, `len` is its
       // length, and `0 < at < len`.
@@ -163,7 +163,7 @@ impl<T, S: InlineSize> Vector<T, S> {
     if at > len {
       return Err(OutOfBounds::new(at, len));
     }
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     if Self::WORD_SPLIT && at != 0 && at != len && !self.layout.is_inline() {
       // SAFETY: WORD_SPLIT holds, the source is external, `len` is its
       // length, and `0 < at < len`.
@@ -283,7 +283,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   /// Panics when the input does not fit inline and shared storage is
   /// unavailable, the handle is too small, or the length exceeds
   /// `isize::MAX`. [`Self::try_copy_from_slice`] returns an error instead.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[track_caller]
   pub fn copy_from_slice(values: &[T]) -> Self
   where
@@ -301,7 +301,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   ///
   /// Panics when the input does not fit inline. [`Self::try_copy_from_slice`]
   /// returns an error instead.
-  #[cfg(not(bytora_atomic))]
+  #[cfg(not(packvec_atomic))]
   #[track_caller]
   pub fn copy_from_slice(values: &[T]) -> Self
   where
@@ -322,7 +322,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   /// Returns [`TryPutError`] where [`Self::copy_from_slice`] panics: when
   /// neither the inline payload nor a vector can represent the input. Its
   /// `available` is the longest input that this handle accepts.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   pub fn try_copy_from_slice(values: &[T]) -> Result<Self, TryPutError>
   where
     T: Copy + Send + Sync,
@@ -336,7 +336,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   ///
   /// Returns [`TryPutError`] where [`Self::copy_from_slice`] panics: when the
   /// input does not fit inline. Its `available` is the inline capacity.
-  #[cfg(not(bytora_atomic))]
+  #[cfg(not(packvec_atomic))]
   pub fn try_copy_from_slice(values: &[T]) -> Result<Self, TryPutError>
   where
     T: Copy,
@@ -346,7 +346,7 @@ impl<T, S: InlineSize> Vector<T, S> {
 
   // The copy that both forms share. `None` where neither the inline payload
   // nor a vector can represent the input.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[inline]
   fn copy_slice(values: &[T]) -> Option<Self>
   where
@@ -375,7 +375,7 @@ impl<T, S: InlineSize> Vector<T, S> {
 
   // The longest input that `copy_from_slice` accepts for this handle.
   fn copy_limit() -> usize {
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     {
       if S::HANDLE_BYTES >= 3 * mem::size_of::<usize>() {
         return isize::MAX as usize;
@@ -394,7 +394,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   ///
   /// Panics where [`Self::copy_from_slice`] panics.
   /// [`Self::try_copy_from_slice`] returns an error instead.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[inline]
   #[track_caller]
   pub fn from_slice(values: &[T]) -> Self
@@ -411,7 +411,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   ///
   /// Panics where [`Self::copy_from_slice`] panics.
   /// [`Self::try_copy_from_slice`] returns an error instead.
-  #[cfg(not(bytora_atomic))]
+  #[cfg(not(packvec_atomic))]
   #[inline]
   #[track_caller]
   pub fn from_slice(values: &[T]) -> Self

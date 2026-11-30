@@ -1,10 +1,10 @@
 use criterion::{Criterion, criterion_group, criterion_main};
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 mod ownership {
   use bytes::Bytes;
-  use bytora::{InlineSize, Vector, VectorN};
   use criterion::{BatchSize, BenchmarkGroup, BenchmarkId, Criterion, measurement::WallTime};
+  use packvec::{InlineSize, Vector, VectorN};
   use std::{
     hint::black_box,
     mem::size_of,
@@ -540,9 +540,9 @@ mod ownership {
 }
 
 fn benchmarks(c: &mut Criterion) {
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   ownership::benchmarks(c);
-  #[cfg(not(bytora_atomic))]
+  #[cfg(not(packvec_atomic))]
   let _ = c;
 }
 

@@ -1,8 +1,8 @@
 use bytes::Bytes;
-use bytora::{AssocInlineSize, InlineSize, Vector, VectorN};
 use criterion::{
   Bencher, BenchmarkGroup, Criterion, criterion_group, criterion_main, measurement::WallTime,
 };
+use packvec::{AssocInlineSize, InlineSize, Vector, VectorN};
 use std::{
   hint::black_box,
   mem::size_of,

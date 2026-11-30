@@ -103,7 +103,7 @@ mod writable {
 /// that calls `VectorMut::new`, `VectorMut::with_capacity`, or `VectorMut::freeze`.
 ///
 /// ```compile_fail
-/// use bytora::{WritableSize, typenum::U24};
+/// use packvec::{WritableSize, typenum::U24};
 /// struct Element(String);
 /// impl WritableSize<Element> for U24 {}
 /// ```
@@ -114,7 +114,7 @@ mod writable {
 ///
 /// ```compile_fail
 /// use core::marker::PhantomData;
-/// use bytora::VectorMut;
+/// use packvec::VectorMut;
 /// struct Element<F>(u8, PhantomData<F>);
 /// impl Copy for Element<fn(&())> {}
 /// impl Clone for Element<fn(&())> { fn clone(&self) -> Self { *self } }
@@ -1046,7 +1046,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
     if other.capacity() == 0 {
       return Ok(());
     }
-    #[cfg(bytora_atomic)]
+    #[cfg(packvec_atomic)]
     {
       let mut other = other;
       if let (Some(left), Some(right)) = (self.window_mut(), other.window_mut()) {
@@ -1056,7 +1056,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
       }
       Err(other)
     }
-    #[cfg(not(bytora_atomic))]
+    #[cfg(not(packvec_atomic))]
     {
       Err(other)
     }
@@ -1141,7 +1141,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
   /// that already relinquished its prefix is returned intact, as is any
   /// window outside the immutable descriptor's limits. Positive budgets
   /// require the current element type to be `Copy`.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   pub fn try_freeze(self) -> Result<Vector<T, S>, Self>
   where
     S: WritableSize<T>,
@@ -1160,7 +1160,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
   /// A two-word handle can freeze a unique heap allocation when its initialized
   /// elements begin at the allocation base and their count fits the two-word
   /// vector descriptor. The visible window can start within that prefix.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   pub fn try_freeze_shared(mut self) -> Result<Vector<T, S>, Self>
   where
     T: Send + Sync,
@@ -1189,7 +1189,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
 
   /// Freezes an inline view. Without a shared allocation owner, heap windows
   /// are returned intact.
-  #[cfg(not(bytora_atomic))]
+  #[cfg(not(packvec_atomic))]
   pub fn try_freeze(self) -> Result<Vector<T, S>, Self>
   where
     S: WritableSize<T>,
@@ -1207,7 +1207,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
   ///
   /// Panics when [`Self::try_freeze`] cannot represent the view. This includes
   /// a two-word heap window with live mutable siblings or a relinquished prefix.
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   #[track_caller]
   pub fn freeze(self) -> Vector<T, S>
   where
@@ -1225,7 +1225,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
   /// # Panics
   ///
   /// Panics if the view uses a heap allocation on a target without shared ownership.
-  #[cfg(not(bytora_atomic))]
+  #[cfg(not(packvec_atomic))]
   #[track_caller]
   pub fn freeze(self) -> Vector<T, S>
   where
@@ -1362,7 +1362,7 @@ impl<'a, T: Copy + 'a, S: WritableSize<T>> FromIterator<&'a T> for VectorMut<T, 
 /// Takes a vector of any element type with its original allocation.
 ///
 /// ```compile_fail
-/// use bytora::VectorMutN;
+/// use packvec::VectorMutN;
 /// use std::rc::Rc;
 /// fn send<T: Send>(_: T) {}
 /// send(VectorMutN::<_, 0>::from(vec![Rc::new(1)]));
@@ -1370,14 +1370,14 @@ impl<'a, T: Copy + 'a, S: WritableSize<T>> FromIterator<&'a T> for VectorMut<T, 
 ///
 /// ```compile_fail
 /// use core::cell::Cell;
-/// use bytora::VectorMutN;
+/// use packvec::VectorMutN;
 /// fn sync<T: Sync>() {}
 /// sync::<VectorMutN<Cell<u8>, 0>>();
 /// ```
 ///
 /// ```compile_fail
 /// use core::cell::Cell;
-/// use bytora::VectorMutN;
+/// use packvec::VectorMutN;
 /// struct OnDrop<'a>(&'a Cell<bool>);
 /// impl Drop for OnDrop<'_> {
 ///     fn drop(&mut self) { self.0.set(true); }

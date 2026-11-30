@@ -1,7 +1,7 @@
 //! The standard traits of both handles, checked against the slices they view.
 
-use bytora::{Vector, VectorMut, VectorMutN, VectorN};
 use core::cmp::Ordering::{self, Equal, Greater, Less};
+use packvec::{Vector, VectorMut, VectorMutN, VectorN};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 // Checks `==` and `partial_cmp` in both directions between a handle and another value.
@@ -248,9 +248,9 @@ fn collect_builds_both_handles() {
     assert!(grown.is_err());
   }
   let shared = catch_unwind(|| (0..40u8).collect::<Vector<u8>>());
-  #[cfg(bytora_atomic)]
+  #[cfg(packvec_atomic)]
   assert_eq!(shared.unwrap(), (0..40u8).collect::<Vec<_>>());
-  #[cfg(not(bytora_atomic))]
+  #[cfg(not(packvec_atomic))]
   assert!(shared.is_err());
 }
 
@@ -298,7 +298,7 @@ fn static_slices_convert_without_copying() {
   assert_eq!(vector, WORDS);
 }
 
-#[cfg(bytora_atomic)]
+#[cfg(packvec_atomic)]
 #[test]
 fn vectors_convert_into_both_four_word_handles_without_copying() {
   let words = vec!["one".to_owned(), "two".to_owned()];
