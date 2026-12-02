@@ -2,6 +2,7 @@ use packvec::{
   AssocInlineSize, InlineSize, MAX_HANDLE_BYTES, Vector, VectorMut, VectorMutN, VectorN,
   typenum::{Sum, U0, U8, U24, U4096, Unsigned},
 };
+use std::vec::Vec as StdVec;
 
 #[test]
 fn generic_sizes_work_with_both_handles() {
@@ -99,7 +100,7 @@ fn zero_budget_keeps_all_owned_elements_until_the_last_empty_window_drops() {
     }
   }
   let drops = [const { AtomicUsize::new(0) }; 3];
-  let owned: Vec<_> = drops.iter().map(CountDrop).collect();
+  let owned: StdVec<_> = drops.iter().map(CountDrop).collect();
   let ptr = owned.as_ptr();
   let whole = VectorN::<_, 0>::from(owned);
   assert_eq!(whole.as_slice().as_ptr(), ptr);

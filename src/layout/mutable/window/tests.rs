@@ -12,7 +12,7 @@ fn growth_stops_at_the_length_limit() {
   assert_eq!(grown_capacity::<u8>(16, 17), 32);
   assert_eq!(grown_capacity::<u8>(16, 40), 40);
   assert_eq!(grown_capacity::<u8>(0, 1), 1);
-  // An allocation grows from Vec's smallest non-zero capacity, as Vec does.
+  // An allocation grows from std::vec::Vec's smallest non-zero capacity, as std::vec::Vec does.
   assert_eq!(Allocation::<u8>::empty().grown_capacity(0, 1), 8);
   assert_eq!(Allocation::<u8>::empty().grown_capacity(0, 20), 20);
   assert_eq!(Allocation::<Large>::empty().grown_capacity(0, 1), 1);

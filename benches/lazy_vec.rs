@@ -5,6 +5,7 @@ mod ownership {
   use bytes::Bytes;
   use criterion::{BatchSize, BenchmarkGroup, BenchmarkId, Criterion, measurement::WallTime};
   use packvec::{InlineSize, Vector, VectorN};
+  use std::vec::Vec as StdVec;
   use std::{
     hint::black_box,
     mem::size_of,
@@ -38,7 +39,7 @@ mod ownership {
   };
 
   // All construction and clone results use the same output stride.
-  // Round trips all return a Vec directly.
+  // Round trips all return a std::vec::Vec directly.
   const _: () = {
     assert!(size_of::<DefaultVector>() <= OUTPUT_BYTES);
     assert!(size_of::<WideVector>() == OUTPUT_BYTES);
@@ -75,13 +76,13 @@ mod ownership {
     }
   }
 
-  fn input(capacity: Capacity) -> Vec<u8> {
+  fn input(capacity: Capacity) -> StdVec<u8> {
     let requested = match capacity {
       Capacity::Exact => LEN,
       Capacity::OneSpare => LEN + 1,
       Capacity::Spare => LEN * 2,
     };
-    let mut values = Vec::with_capacity(requested);
+    let mut values = StdVec::with_capacity(requested);
     values.extend_from_slice(&CONTENTS);
     values
   }
@@ -137,7 +138,7 @@ mod ownership {
     assert_eq!(bytes.as_ref(), CONTENTS);
     assert_eq!(bytes.as_ptr(), pointer);
     assert!(bytes.is_unique());
-    let values = Vec::from(bytes);
+    let values = StdVec::from(bytes);
     assert_eq!(values.as_ptr(), pointer);
     assert_eq!(values.capacity(), capacity);
     assert_eq!(values, CONTENTS);
@@ -156,7 +157,7 @@ mod ownership {
     drop(warmed);
     drop(bytes);
     assert!(cloned.is_unique());
-    let values = Vec::from(cloned);
+    let values = StdVec::from(cloned);
     assert_eq!(values.as_ptr(), pointer);
     assert_eq!(values.capacity(), capacity);
     assert_eq!(values, CONTENTS);
@@ -173,7 +174,7 @@ mod ownership {
 
   fn drop_preflight<S: InlineSize>() {
     let drops = Arc::new(AtomicUsize::new(0));
-    let values: Vec<_> = (0..LEN).map(|_| DropProbe(drops.clone())).collect();
+    let values: StdVec<_> = (0..LEN).map(|_| DropProbe(drops.clone())).collect();
     let pointer = values.as_ptr();
     let capacity = values.capacity();
     let vector = Vector::<DropProbe, S>::try_from_shared_vec(values).expect("shared vector fits");
@@ -184,7 +185,7 @@ mod ownership {
     drop(values);
     assert_eq!(drops.load(Ordering::Relaxed), LEN);
 
-    let values: Vec<_> = (0..LEN).map(|_| DropProbe(drops.clone())).collect();
+    let values: StdVec<_> = (0..LEN).map(|_| DropProbe(drops.clone())).collect();
     let vector = Vector::<DropProbe, S>::try_from_shared_vec(values).expect("shared vector fits");
     let cloned = vector.clone();
     drop(vector);
@@ -197,8 +198,8 @@ mod ownership {
     group: &mut BenchmarkGroup<'_, WallTime>,
     label: &str,
     kind: Capacity,
-    from_vec: impl Fn(Vec<u8>) -> T,
-    into_vec: impl Fn(T) -> Vec<u8>,
+    from_vec: impl Fn(StdVec<u8>) -> T,
+    into_vec: impl Fn(T) -> StdVec<u8>,
   ) {
     assert_eq!(size_of::<(T, [u8; PAD])>(), OUTPUT_BYTES);
     assert_eq!(size_of::<(Option<T>, [u8; PAD])>(), OUTPUT_BYTES);
@@ -246,9 +247,9 @@ mod ownership {
       |b| {
         b.iter_custom(|iterations| {
           let mut elapsed = Duration::ZERO;
-          let mut inputs = Vec::with_capacity(DIRECT_BATCH);
-          let mut outputs: Vec<Aligned<Vec<u8>>> = Vec::with_capacity(DIRECT_BATCH);
-          outputs.resize_with(DIRECT_BATCH, || Aligned(Vec::new()));
+          let mut inputs = StdVec::with_capacity(DIRECT_BATCH);
+          let mut outputs: StdVec<Aligned<StdVec<u8>>> = StdVec::with_capacity(DIRECT_BATCH);
+          outputs.resize_with(DIRECT_BATCH, || Aligned(StdVec::new()));
           black_box(&outputs);
           outputs.clear();
           let mut remaining = iterations;
@@ -282,7 +283,7 @@ mod ownership {
     );
 
     // Keep the first clone alive and measure later clones of the original
-    // Vec-adopting handle, which may retain a different dispatch path.
+    // std::vec::Vec-adopting handle, which may retain a different dispatch path.
     let original = from_vec(input(kind));
     let peer = original.clone();
     group.bench_function(
@@ -298,8 +299,8 @@ mod ownership {
     black_box(&peer);
   }
 
-  fn short_input() -> Vec<u8> {
-    let mut values = Vec::with_capacity(SHORT_LEN);
+  fn short_input() -> StdVec<u8> {
+    let mut values = StdVec::with_capacity(SHORT_LEN);
     values.extend_from_slice(&CONTENTS[..SHORT_LEN]);
     values
   }
@@ -307,7 +308,7 @@ mod ownership {
   fn short_construct<T, const PAD: usize>(
     group: &mut BenchmarkGroup<'_, WallTime>,
     id: String,
-    from_vec: impl Fn(Vec<u8>) -> T,
+    from_vec: impl Fn(StdVec<u8>) -> T,
   ) {
     assert_eq!(size_of::<(T, [u8; PAD])>(), OUTPUT_BYTES);
     group.bench_function(id, |b| {
@@ -319,7 +320,7 @@ mod ownership {
     });
   }
 
-  // The seven-byte u8 input can use the two-word Vec representation when
+  // The seven-byte u8 input can use the two-word std::vec::Vec representation when
   // its pointer slot meets the same atomic alignment requirements as the library.
   fn short_vec_is_adopted<S: InlineSize>() -> bool {
     #[cfg(feature = "extra-platforms")]
@@ -389,7 +390,7 @@ mod ownership {
     assert_eq!(bytes.as_ref(), &CONTENTS[..SHORT_LEN]);
     assert_eq!(bytes.as_ptr(), pointer);
     assert!(bytes.is_unique());
-    let values = Vec::from(bytes);
+    let values = StdVec::from(bytes);
     assert_eq!(values.as_ptr(), pointer);
     assert_eq!(values.capacity(), SHORT_LEN);
 
@@ -522,7 +523,7 @@ mod ownership {
         "bytes",
         kind,
         Bytes::from,
-        Vec::from,
+        StdVec::from,
       );
     }
     group.finish();

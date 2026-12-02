@@ -14,7 +14,7 @@ use core::{
   slice,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
-use std::{string::String, vec::Vec};
+use std::{string::String, vec::Vec as StdVec};
 
 impl<T, S: InlineSize> Deref for Vector<T, S> {
   type Target = [T];
@@ -201,7 +201,7 @@ macro_rules! element_traits {
     compare_elements!(
       #[cfg(any(feature = "std", feature = "alloc"))]
       $handle,
-      Vec<T>,
+      StdVec<T>,
       |value| value.as_slice()
     );
     compare_text!($handle, str);
@@ -353,7 +353,7 @@ impl From<&'static str> for Vector<u8> {
   }
 }
 
-/// Keeps the string's allocation, as the conversion from `Vec<u8>` does.
+/// Keeps the string's allocation, as the conversion from `std::vec::Vec<u8>` does.
 #[cfg(packvec_atomic)]
 impl From<String> for Vector<u8> {
   #[inline]
@@ -396,7 +396,7 @@ impl<S: WritableSize<u8> + class::InfallibleFreeze> From<VectorMut<u8, S>> for V
 
 /// Moves the elements into a vector, as the buffer's `into_vec` method does.
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<T, S: InlineSize> From<VectorMut<T, S>> for Vec<T> {
+impl<T, S: InlineSize> From<VectorMut<T, S>> for StdVec<T> {
   #[inline]
   fn from(buffer: VectorMut<T, S>) -> Self {
     buffer.into_vec()
@@ -410,7 +410,7 @@ impl<T, S: InlineSize> From<VectorMut<T, S>> for Vec<T> {
 /// `TryFrom<&[u8]>`, and `try_copy_from_slice` returns an error past its inline capacity. Without
 /// `alloc` and `std` no buffer grows, and every budget has `TryFrom<&[u8]>` in place of this
 /// conversion. Where the allocator refuses the memory, this conversion panics or aborts as the
-/// conversions of `Vec` do, and `try_copy_from_slice` returns the refusal.
+/// conversions of `std::vec::Vec` do, and `try_copy_from_slice` returns the refusal.
 ///
 /// ```
 /// use packvec::BytesMutN;

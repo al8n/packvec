@@ -3,6 +3,7 @@
 use core::cmp::Ordering::{self, Equal, Greater, Less};
 use packvec::{Vector, VectorMut, VectorMutN, VectorN};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::vec::Vec as StdVec;
 
 // Checks `==` and `partial_cmp` in both directions between a handle and another value.
 macro_rules! assert_compares {
@@ -162,7 +163,7 @@ fn debug_prints_the_elements_as_a_slice_does() {
 fn references_iterate_over_the_visible_elements() {
   let mut vector = VectorN::<u8, 24>::try_from_slice(b"xabc").unwrap();
   vector.advance(1);
-  let mut seen = Vec::new();
+  let mut seen = StdVec::new();
   for byte in &vector {
     seen.push(*byte);
   }
@@ -173,7 +174,7 @@ fn references_iterate_over_the_visible_elements() {
   for byte in &mut buffer {
     *byte = byte.to_ascii_uppercase();
   }
-  let mut seen = Vec::new();
+  let mut seen = StdVec::new();
   for byte in &buffer {
     seen.push(*byte);
   }
@@ -249,7 +250,7 @@ fn collect_builds_both_handles() {
   }
   let shared = catch_unwind(|| (0..40u8).collect::<Vector<u8>>());
   #[cfg(packvec_atomic)]
-  assert_eq!(shared.unwrap(), (0..40u8).collect::<Vec<_>>());
+  assert_eq!(shared.unwrap(), (0..40u8).collect::<StdVec<_>>());
   #[cfg(not(packvec_atomic))]
   assert!(shared.is_err());
 }
@@ -314,7 +315,7 @@ fn vectors_convert_into_both_four_word_handles_without_copying() {
   assert_eq!(zero, [1, 2, 3]);
 
   // An unallocated vector gives an empty handle that owns nothing.
-  let empty: Vector<u8> = Vector::from(Vec::new());
+  let empty: Vector<u8> = Vector::from(StdVec::new());
   assert!(empty.is_empty());
   assert!(empty.is_unique());
 }
@@ -323,10 +324,10 @@ fn vectors_convert_into_both_four_word_handles_without_copying() {
 #[test]
 fn buffers_convert_into_vectors() {
   let buffer = VectorMutN::<u16, 24>::try_from_slice(&[1, 2]).unwrap();
-  assert_eq!(Vec::from(buffer), [1, 2]);
+  assert_eq!(StdVec::from(buffer), [1, 2]);
 
   let words = VectorMutN::<String, 0>::from(vec!["w".to_owned()]);
   let base = words.as_ptr();
-  let values: Vec<String> = words.into();
+  let values: StdVec<String> = words.into();
   assert_eq!(values.as_ptr(), base);
 }

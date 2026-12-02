@@ -8,10 +8,10 @@ use core::{mem::MaybeUninit, ptr};
 pub(super) use portable_atomic::AtomicPtr;
 #[cfg(feature = "extra-platforms")]
 use portable_atomic::AtomicUsize;
-use std::{boxed::Box, vec::Vec};
+use std::{boxed::Box, vec::Vec as StdVec};
 
-// The low two owner bits distinguish real Vec headers (00), static or managed
-// owners and Arc geometry (01), a full raw Vec (10), and raw Vec geometry (11).
+// The low two owner bits distinguish real std::vec::Vec headers (00), static or managed
+// owners and Arc geometry (01), a full raw std::vec::Vec (10), and raw std::vec::Vec geometry (11).
 // The data pointer stays unmodified, including for odd-address allocations.
 const TAG_MASK: usize = 0b11;
 const RAW_BIT: usize = 0b10;
@@ -75,7 +75,7 @@ const IN_TAIL: usize = 1 << (usize::BITS - 1);
 // constructor: that is arithmetic and four stores. Only a header that needs
 // an allocation leaves it, and through a single call.
 #[inline(always)]
-pub(super) fn place_header<T>(mut values: Vec<T>) -> (*mut T, *const ()) {
+pub(super) fn place_header<T>(mut values: StdVec<T>) -> (*mut T, *const ()) {
   let base = values.as_mut_ptr();
   let len = values.len();
   let capacity = values.capacity();
@@ -87,7 +87,7 @@ pub(super) fn place_header<T>(mut values: Vec<T>) -> (*mut T, *const ()) {
   let Some(header) = tail else {
     return box_vec(values);
   };
-  // SAFETY: The exclusive Vec owns these aligned bytes beyond all of its
+  // SAFETY: The exclusive std::vec::Vec owns these aligned bytes beyond all of its
   // initialized elements. Its raw base retains the original provenance.
   unsafe { header.write(VecHeader::new(base, len | IN_TAIL, capacity, 1)) };
   core::mem::forget(values);
@@ -96,13 +96,13 @@ pub(super) fn place_header<T>(mut values: Vec<T>) -> (*mut T, *const ()) {
 
 // One spare element cannot hold a header when the element itself is smaller.
 #[inline]
-fn single_spare_needs_box<T>(values: &Vec<T>) -> bool {
+fn single_spare_needs_box<T>(values: &StdVec<T>) -> bool {
   size_of::<T>() < size_of::<VecHeader<T>>() && values.capacity() - values.len() == 1
 }
 
 // The allocation and its call stay out of the constructors.
 #[inline(never)]
-fn box_vec<T>(mut values: Vec<T>) -> (*mut T, *const ()) {
+fn box_vec<T>(mut values: StdVec<T>) -> (*mut T, *const ()) {
   // Keep the input live until allocation succeeds, including on unwind.
   let header = Box::<VecHeader<T>>::new_uninit();
   let base = values.as_mut_ptr();
@@ -114,8 +114,8 @@ fn box_vec<T>(mut values: Vec<T>) -> (*mut T, *const ()) {
 }
 
 fn tail_header<T>(base: *mut T, len: usize, capacity: usize) -> Option<*mut VecHeader<T>> {
-  // Non-ZST Vec allocations are at most isize::MAX bytes. ZSTs contribute
-  // zero bytes even though Vec reports usize::MAX capacity for them.
+  // Non-ZST std::vec::Vec allocations are at most isize::MAX bytes. ZSTs contribute
+  // zero bytes even though std::vec::Vec reports usize::MAX capacity for them.
   let spare_bytes = (capacity - len) * size_of::<T>();
   let available = spare_bytes.checked_sub(size_of::<VecHeader<T>>())?;
   let tail = base.wrapping_add(len).cast::<u8>();
@@ -160,20 +160,20 @@ impl<T> VecHeader<T> {
     Self::new(data.cast::<T>().wrapping_sub(prefix), len, len, strong)
   }
 
-  pub(super) unsafe fn take_raw(owner: *const (), data: *const (), len: usize) -> Vec<T> {
+  pub(super) unsafe fn take_raw(owner: *const (), data: *const (), len: usize) -> StdVec<T> {
     // SAFETY: The caller consumes the unpromoted descriptor and all its elements.
     unsafe { Self::parts(owner, data, len, 1).into_vec() }
   }
 
-  unsafe fn into_vec(self) -> Vec<T> {
+  unsafe fn into_vec(self) -> StdVec<T> {
     // SAFETY: The caller owns the original allocation, including hidden elements.
-    unsafe { Vec::from_raw_parts(self.base.cast_mut(), self.len & !IN_TAIL, self.capacity) }
+    unsafe { StdVec::from_raw_parts(self.base.cast_mut(), self.len & !IN_TAIL, self.capacity) }
   }
 
   // Called exactly once with the unique or final strong reference. Move out
-  // all four words before returning the entire allocation to Vec, so no
+  // all four words before returning the entire allocation to std::vec::Vec, so no
   // pointer to an embedded header is used after the tail becomes writable.
-  unsafe fn finish(owner: *const ()) -> Vec<T> {
+  unsafe fn finish(owner: *const ()) -> StdVec<T> {
     let ptr = owner.cast_mut().cast::<Self>();
     // SAFETY: No other thread can access any part of this header.
     let header = unsafe { ptr.read() };
@@ -182,7 +182,7 @@ impl<T> VecHeader<T> {
       // been moved out and MaybeUninit has the same allocation layout.
       unsafe { drop(Box::from_raw(ptr.cast::<MaybeUninit<Self>>())) };
     }
-    // SAFETY: This final reference owns the Vec, independent of header storage.
+    // SAFETY: This final reference owns the std::vec::Vec, independent of header storage.
     unsafe { header.into_vec() }
   }
 
@@ -205,7 +205,7 @@ impl<T> VecHeader<T> {
     unsafe { (*owner.cast::<Self>()).strong.load(Ordering::Acquire) }
   }
 
-  pub(super) unsafe fn try_take(owner: *const ()) -> Option<Vec<T>> {
+  pub(super) unsafe fn try_take(owner: *const ()) -> Option<StdVec<T>> {
     // SAFETY: The caller transfers a strong reference on success. No weak
     // pointers exist, and an exclusively consumed final handle cannot be cloned.
     if unsafe { Self::strong_count(owner) } == 1 {
@@ -287,6 +287,7 @@ pub(super) unsafe fn publish<T>(
 mod tests {
   use super::*;
   use crate::Vector;
+  use std::vec::Vec as StdVec;
 
   #[test]
   fn full_length_markers_respect_the_encoding_and_alignment_limits() {
@@ -332,7 +333,7 @@ mod tests {
     let align = align_of::<VecHeader<u8>>();
     for len in (0..align).chain(core::iter::once(64)) {
       for spare in [1, bytes - 1, bytes, bytes + align - 1] {
-        let mut values = Vec::with_capacity(len + spare);
+        let mut values = StdVec::with_capacity(len + spare);
         values.resize(len, 7u8);
         let (base, capacity) = (values.as_mut_ptr(), values.capacity());
         let spare = capacity - len;
@@ -372,7 +373,7 @@ mod tests {
       assert!(align_of::<T>() >= align_of::<VecHeader<T>>());
       for len in [0, 1, 6] {
         for spare in [0, 1, 3, 4, 9] {
-          let mut values = Vec::with_capacity(len + spare);
+          let mut values = StdVec::with_capacity(len + spare);
           values.resize(len, element);
           let (base, capacity) = (values.as_mut_ptr(), values.capacity());
           // The spare count selects the placement only at this exact capacity.
@@ -444,7 +445,7 @@ mod tests {
     assert!(narrow(full, 0, 1).is_none());
   }
 
-  // On 32-bit targets both geometry fields can overflow in a 32 KiB Vec.
+  // On 32-bit targets both geometry fields can overflow in a 32 KiB std::vec::Vec.
   // The equivalent real allocation would require over two GiB on 64-bit.
   #[cfg(target_pointer_width = "32")]
   #[test]

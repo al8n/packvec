@@ -5,6 +5,7 @@ use packvec::{
   Bytes, BytesMut, BytesMutN, BytesN, DefaultSize, InlineSize, Vector, VectorMut, VectorMutN,
   VectorN,
 };
+use std::vec::Vec as StdVec;
 
 // Checks `==` and `partial_cmp` in both directions between a handle and another value.
 macro_rules! assert_compares {
@@ -196,6 +197,6 @@ fn heap_buffers_and_strings_convert_without_copying() {
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[test]
 fn buffers_convert_into_byte_vectors() {
-  let values: Vec<u8> = BytesMut::from("xyz").into();
+  let values: StdVec<u8> = BytesMut::from("xyz").into();
   assert_eq!(values, b"xyz");
 }

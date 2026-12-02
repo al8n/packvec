@@ -1,6 +1,6 @@
 //! Report allocation counts separately from the uninstrumented timing benchmarks.
 //!
-//! Run with `cargo run --release --example lazy_vec_allocations`. The input Vec
+//! Run with `cargo run --release --example lazy_vec_allocations`. The input std::vec::Vec
 //! and its contents are created before each measured stage. The output shows
 //! observations rather than asserting counts, so the same runner can compare
 //! different implementations of the owner.
@@ -10,6 +10,7 @@ mod measurement {
   use bytes::Bytes;
   use packvec::{Vector, VectorN};
   use std::hint::black_box;
+  use std::vec::Vec as StdVec;
 
   const LEN: usize = 64;
   const CONTENTS: [u8; LEN] = [0x5a; LEN];
@@ -29,12 +30,12 @@ mod measurement {
     }
   }
 
-  fn input(kind: Capacity) -> Vec<u8> {
+  fn input(kind: Capacity) -> StdVec<u8> {
     let requested = match kind {
       Capacity::Exact => LEN,
       Capacity::Spare => LEN * 2,
     };
-    let mut values = Vec::with_capacity(requested);
+    let mut values = StdVec::with_capacity(requested);
     values.extend_from_slice(&CONTENTS);
     match kind {
       Capacity::Exact => assert_eq!(values.capacity(), LEN),
@@ -46,8 +47,8 @@ mod measurement {
   fn report<T: Clone>(
     name: &str,
     kind: Capacity,
-    from_vec: impl Fn(Vec<u8>) -> T,
-    into_vec: impl Fn(T) -> Vec<u8>,
+    from_vec: impl Fn(StdVec<u8>) -> T,
+    into_vec: impl Fn(T) -> StdVec<u8>,
     as_slice: impl Fn(&T) -> &[u8],
   ) {
     let values = input(kind);
@@ -148,7 +149,7 @@ mod measurement {
         |vector| vector.try_into_vec().expect("unique vector"),
         WideVector::as_slice,
       );
-      report("bytes", kind, Bytes::from, Vec::from, Bytes::as_ref);
+      report("bytes", kind, Bytes::from, StdVec::from, Bytes::as_ref);
     }
   }
 }

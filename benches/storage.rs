@@ -3,6 +3,7 @@ use criterion::{
   Bencher, BenchmarkGroup, Criterion, criterion_group, criterion_main, measurement::WallTime,
 };
 use packvec::{AssocInlineSize, InlineSize, Vector, VectorN};
+use std::vec::Vec as StdVec;
 use std::{
   hint::black_box,
   mem::size_of,
@@ -38,7 +39,7 @@ struct Aligned<T>(T);
 
 fn bench_operation<T>(b: &mut Bencher<'_>, mut operation: impl FnMut() -> T) {
   // Pre-touch the bounded output buffer before timing, including its large-handle pages.
-  let mut outputs = Vec::with_capacity(BATCH_SIZE);
+  let mut outputs = StdVec::with_capacity(BATCH_SIZE);
   for _ in 0..BATCH_SIZE {
     outputs.push(Aligned(operation()));
   }
@@ -70,7 +71,7 @@ fn bench_clone<T: Clone>(b: &mut Bencher<'_>, source: &T) {
 fn bench_clone_from<T: Clone>(b: &mut Bencher<'_>, source: &T, empty: impl Fn() -> T) {
   // The timed operation replaces an empty destination; reset and drop the
   // resulting clones after timing, as in the clone-and-push benchmark.
-  let mut outputs: Vec<Aligned<T>> = (0..BATCH_SIZE).map(|_| Aligned(empty())).collect();
+  let mut outputs: StdVec<Aligned<T>> = (0..BATCH_SIZE).map(|_| Aligned(empty())).collect();
   for slot in &mut outputs {
     slot.0.clone_from(black_box(source));
   }

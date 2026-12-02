@@ -1,6 +1,7 @@
 use super::*;
 use crate::VectorN;
 use std::vec;
+use std::vec::Vec as StdVec;
 
 // The inline array moves with this !Sync owner. Its projection is valid
 // only after the owner has reached its final allocation.
@@ -95,7 +96,7 @@ fn one_word_recovery_moves_the_visible_inline_elements() {
 
   type Word<T> = VectorN<T, { size_of::<usize>() }>;
   const BYTES: usize = size_of::<usize>() - 1;
-  fn take<T: Copy>(input: &[T]) -> Vec<T> {
+  fn take<T: Copy>(input: &[T]) -> StdVec<T> {
     Word::try_from_slice(input)
       .unwrap()
       .try_into_vec()
@@ -232,7 +233,7 @@ fn unique_vector_owners_return_their_allocation_from_either_conversion() {
       (8, true),
     ] {
       for (trim, fallible) in [(false, false), (false, true), (true, false), (true, true)] {
-        let mut values = Vec::with_capacity(INPUT.len() + spare);
+        let mut values = StdVec::with_capacity(INPUT.len() + spare);
         values.extend_from_slice(&INPUT);
         let (base, capacity) = (values.as_ptr(), values.capacity());
         // The spare count selects the owner encoding only at this exact capacity.
@@ -294,7 +295,7 @@ fn shared_vector_owners_keep_the_handle_and_copy_until_the_last_peer() {
       (8, false),
       (8, true),
     ] {
-      let mut values = Vec::with_capacity(INPUT.len() + spare);
+      let mut values = StdVec::with_capacity(INPUT.len() + spare);
       values.extend_from_slice(&INPUT);
       let (base, capacity) = (values.as_ptr(), values.capacity());
       // The spare count selects the owner encoding only at this exact capacity.
@@ -346,7 +347,7 @@ fn zero_sized_vector_windows_recover_their_slots_and_drop_the_hidden_ones() {
   // The data word of a zero-sized window is a slot index, which recovery
   // turns into the hidden prefix. The owner keeps the vector's aligned pointer.
   fn window<S: InlineSize>() -> (Vector<Count, S>, *const Count) {
-    let values: Vec<Count> = (0..6).map(|_| Count).collect();
+    let values: StdVec<Count> = (0..6).map(|_| Count).collect();
     let base = values.as_ptr();
     let mut source = Vector::<Count, S>::try_from_shared_vec(values)
       .ok()
@@ -386,7 +387,7 @@ fn zero_sized_vector_windows_recover_their_slots_and_drop_the_hidden_ones() {
 #[test]
 fn frozen_windows_copy_while_shared_and_return_their_allocation_once_unique() {
   fn check<S: InlineSize>() {
-    let mut values = Vec::with_capacity(8);
+    let mut values = StdVec::with_capacity(8);
     values.extend_from_slice(b"abcdef");
     let (base, capacity) = (values.as_ptr(), values.capacity());
     let mutable = VectorMut::<u8, S>::try_from_vec(values).ok().unwrap();
@@ -466,14 +467,14 @@ fn inline_and_empty_windows_convert_into_a_fresh_vector() {
   fn empty<S: InlineSize>() {
     for source in [
       Vector::<u8, S>::new(),
-      Vector::<u8, S>::try_from_vec(Vec::new()).unwrap(),
+      Vector::<u8, S>::try_from_vec(StdVec::new()).unwrap(),
     ] {
       assert!(source.layout.is_inline());
       assert!(source.clone().into_vec().is_empty());
       assert!(source.try_into_vec().ok().unwrap().is_empty());
     }
     // An exact vector without an allocation is a raw marker of length zero.
-    let unallocated = Vector::<u8, S>::try_from_shared_vec(Vec::new()).unwrap();
+    let unallocated = Vector::<u8, S>::try_from_shared_vec(StdVec::new()).unwrap();
     assert_eq!(
       vector::full_len(unallocated.layout.owner()),
       vector::AVAILABLE.then_some(0)
@@ -513,7 +514,9 @@ fn vector_construction_uses_inline_capacity_and_returns_unusable_input() {
 
 #[test]
 fn zero_budget_vectors_keep_allocations_and_use_inline_unallocated_empties() {
-  fn copy<T: Copy + Send + Sync, S: InlineSize>(values: Vec<T>) -> Result<Vector<T, S>, Vec<T>> {
+  fn copy<T: Copy + Send + Sync, S: InlineSize>(
+    values: StdVec<T>,
+  ) -> Result<Vector<T, S>, StdVec<T>> {
     Vector::try_from_vec(values)
   }
   let short = vec![7u8];
@@ -521,11 +524,11 @@ fn zero_budget_vectors_keep_allocations_and_use_inline_unallocated_empties() {
   let shared = copy::<_, typenum::U0>(short).unwrap();
   assert_eq!(shared.as_slice().as_ptr(), ptr);
   // As with try_from_vec, an unallocated vector becomes the inline empty handle.
-  let empty = VectorN::<std::string::String, 0>::from(Vec::new());
+  let empty = VectorN::<std::string::String, 0>::from(StdVec::new());
   assert!(empty.layout.is_inline());
   assert!(empty.is_unique());
   assert!(empty.try_into_vec().ok().unwrap().is_empty());
-  let allocated = Vec::<std::string::String>::with_capacity(1);
+  let allocated = StdVec::<std::string::String>::with_capacity(1);
   let (base, capacity) = (allocated.as_ptr(), allocated.capacity());
   let empty = VectorN::<_, 0>::from(allocated);
   assert!(empty.is_empty());
@@ -538,7 +541,7 @@ fn zero_budget_vectors_keep_allocations_and_use_inline_unallocated_empties() {
 fn allocated_copy_vectors_keep_their_buffers_at_short_and_empty_lengths() {
   fn check<S: InlineSize>() {
     for (len, capacity) in [(0, 1), (1, 1), (1, 2), (3, 64)] {
-      let mut input = Vec::with_capacity(capacity);
+      let mut input = StdVec::with_capacity(capacity);
       input.extend_from_slice(&b"abc"[..len]);
       let (base, capacity) = (input.as_ptr(), input.capacity());
       let source = Vector::<u8, S>::try_from_vec(input).unwrap();
@@ -550,7 +553,7 @@ fn allocated_copy_vectors_keep_their_buffers_at_short_and_empty_lengths() {
       let recovered = source.try_into_vec().ok().unwrap();
       assert_eq!((recovered.as_ptr(), recovered.capacity()), (base, capacity));
     }
-    let empty = Vector::<u8, S>::try_from_vec(Vec::new()).unwrap();
+    let empty = Vector::<u8, S>::try_from_vec(StdVec::new()).unwrap();
     assert!(empty.layout.is_inline());
     assert!(empty.is_empty() && empty.is_unique());
     let cloned = empty.clone();
@@ -584,7 +587,7 @@ fn unshared_vec_preserves_all_raw_parts_across_window_edits() {
   }
   for thaw in [false, true] {
     let dropped = [const { AtomicUsize::new(0) }; 5];
-    let mut values = Vec::with_capacity(dropped.len());
+    let mut values = StdVec::with_capacity(dropped.len());
     values.extend(dropped.iter().map(Count));
     let (base, cap) = (values.as_ptr(), values.capacity());
     let mut source = VectorN::<_, 0>::try_from_shared_vec(values).ok().unwrap();
@@ -616,7 +619,7 @@ fn unshared_vec_preserves_all_raw_parts_across_window_edits() {
 fn exact_vectors_recover_their_allocation_before_and_after_trimming_or_promotion() {
   fn check<S: InlineSize>() {
     for (trim, share) in [(false, false), (false, true), (true, false), (true, true)] {
-      let values = Vec::from(*b"abcdef");
+      let values = StdVec::from(*b"abcdef");
       let (base, capacity) = (values.as_ptr(), values.capacity());
       assert_eq!(capacity, values.len());
       let mut source = Vector::<_, S>::try_from_shared_vec(values).unwrap();
@@ -656,7 +659,7 @@ fn exact_vectors_recover_their_allocation_before_and_after_trimming_or_promotion
 #[test]
 fn whole_vec_round_trip_preserves_even_an_empty_allocation() {
   for (len, capacity) in [(0, 0), (0, 1), (0, 32), (4, 4), (4, 5), (4, 32)] {
-    let mut original = Vec::with_capacity(capacity);
+    let mut original = StdVec::with_capacity(capacity);
     original.extend(0u32..len);
     let (base, capacity) = (original.as_ptr(), original.capacity());
     let source = Vector::<u32>::try_from_shared_vec(original).unwrap();
@@ -714,7 +717,7 @@ fn adopted_vectors_hold_a_marker_or_one_header_placed_by_their_spare_capacity() 
     for len in [0, 1, 5] {
       for spare in [0, 1, 3, 4, 9] {
         for recover in [false, true] {
-          let mut values = Vec::with_capacity(len + spare);
+          let mut values = StdVec::with_capacity(len + spare);
           values.resize(len, element);
           let (base, capacity) = (values.as_ptr(), values.capacity());
           // The spare count selects the owner only at this exact capacity.
@@ -810,7 +813,7 @@ fn adopted_vectors_hold_a_marker_or_one_header_placed_by_their_spare_capacity() 
 
   // The zero-budget conversion adopts every allocated vector the same way.
   for (len, spare) in [(0, 1), (0, 4), (2, 0), (2, 1), (2, 4)] {
-    let mut values = Vec::with_capacity(len + spare);
+    let mut values = StdVec::with_capacity(len + spare);
     values.resize(len, 7usize);
     let (base, capacity) = (values.as_ptr(), values.capacity());
     assert_eq!(capacity, len + spare);
@@ -846,7 +849,7 @@ fn concurrent_first_vec_shares_keep_one_owner_and_the_borrowed_window() {
     for<'a> Vector<Count<'a>, S>: Send + Sync,
   {
     let drops = [const { AtomicUsize::new(0) }; 10];
-    let mut input = Vec::with_capacity(10 + spare);
+    let mut input = StdVec::with_capacity(10 + spare);
     input.extend(drops.iter().enumerate().map(|(value, drops)| Count {
       drops,
       value: value as u8,
@@ -869,7 +872,7 @@ fn concurrent_first_vec_shares_keep_one_owner_and_the_borrowed_window() {
     let borrowed = source.as_slice();
     let barrier = Barrier::new(4);
     let peers = std::thread::scope(|threads| {
-      let handles: Vec<_> = (0..4)
+      let handles: StdVec<_> = (0..4)
         .map(|i| {
           let (source, barrier) = (&source, &barrier);
           threads.spawn(move || {
@@ -890,7 +893,7 @@ fn concurrent_first_vec_shares_keep_one_owner_and_the_borrowed_window() {
       handles
         .into_iter()
         .map(|handle| handle.join().unwrap())
-        .collect::<Vec<_>>()
+        .collect::<StdVec<_>>()
     });
     let winner = source.layout.owner();
     assert!(!vector::raw(winner));
@@ -943,7 +946,7 @@ fn shared_clones_retain_one_owner_each_and_release_the_last_reference() {
   fn refs<S: InlineSize>(source: &Vector<Item<'_>, S>) -> usize {
     let owner = source.layout.owner();
     assert!(!vector::raw(owner));
-    // SAFETY: This test only passes a live, directly owned Vec handle.
+    // SAFETY: This test only passes a live, directly owned std::vec::Vec handle.
     unsafe { vector::VecHeader::<Item<'_>>::strong_count(owner) }
   }
   fn check<const BYTES: usize>()
@@ -952,7 +955,7 @@ fn shared_clones_retain_one_owner_each_and_release_the_last_reference() {
   {
     let drops = AtomicUsize::new(0);
     let len = 32;
-    let input: Vec<_> = (0..len).map(|n| Item(n, &drops)).collect();
+    let input: StdVec<_> = (0..len).map(|n| Item(n, &drops)).collect();
     let base = input.as_ptr();
     let mut original = VectorN::<_, BYTES>::try_from_shared_vec(input)
       .ok()
@@ -1048,7 +1051,7 @@ fn four_word_clones_reproduce_each_word_and_share_one_vector_header() {
       (8, true),
     ] {
       for trim in [false, true] {
-        let mut values = Vec::with_capacity(INPUT.len() + spare);
+        let mut values = StdVec::with_capacity(INPUT.len() + spare);
         values.extend_from_slice(&INPUT);
         let (base, capacity) = (values.as_ptr(), values.capacity());
         // The spare count selects the owner encoding only at this exact capacity.
@@ -1156,7 +1159,7 @@ fn the_rebuilt_and_the_copied_four_word_clone_are_the_same_four_words() {
       (8, true),
     ] {
       for trim in [false, true] {
-        let mut values = Vec::with_capacity(INPUT.len() + spare);
+        let mut values = StdVec::with_capacity(INPUT.len() + spare);
         values.extend_from_slice(&INPUT);
         // The spare count selects the owner encoding only at this exact capacity.
         assert_eq!(values.capacity(), INPUT.len() + spare);
@@ -1210,7 +1213,7 @@ fn the_last_four_word_clone_of_a_vector_releases_each_element_once() {
       (8, true),
     ] {
       let drops = [const { AtomicUsize::new(0) }; 6];
-      let mut values = Vec::with_capacity(drops.len() + spare);
+      let mut values = StdVec::with_capacity(drops.len() + spare);
       values.extend(drops.iter().map(Count));
       let base = values.as_ptr();
       // The spare count selects the owner encoding only at this exact capacity.
@@ -1253,7 +1256,7 @@ fn the_last_four_word_clone_of_a_vector_releases_each_element_once() {
 fn a_four_word_clone_that_loses_the_first_promotion_retains_the_published_header() {
   fn check<S: InlineSize>() {
     for trim in [false, true] {
-      let values = Vec::from(*b"abcdef");
+      let values = StdVec::from(*b"abcdef");
       let (base, capacity) = (values.as_ptr(), values.capacity());
       let mut source = Vector::<u8, S>::try_from_shared_vec(values).unwrap();
       let (start, visible) = if trim {
@@ -1307,7 +1310,7 @@ fn concurrent_first_clones_of_a_four_word_vector_share_one_published_header() {
   where
     Vector<usize, S>: Send + Sync,
   {
-    let values = Vec::from(INPUT);
+    let values = StdVec::from(INPUT);
     let (base, capacity) = (values.as_ptr(), values.capacity());
     let mut source = Vector::<usize, S>::try_from_shared_vec(values).unwrap();
     let (start, visible) = if trim {
@@ -1320,7 +1323,7 @@ fn concurrent_first_clones_of_a_four_word_vector_share_one_published_header() {
     assert_eq!(vector::raw(source.layout.owner()), vector::AVAILABLE);
     let barrier = Barrier::new(4);
     let mut peers = std::thread::scope(|threads| {
-      let handles: Vec<_> = (0..4)
+      let handles: StdVec<_> = (0..4)
         .map(|_| {
           let (source, barrier) = (&source, &barrier);
           threads.spawn(move || {
@@ -1332,7 +1335,7 @@ fn concurrent_first_clones_of_a_four_word_vector_share_one_published_header() {
       handles
         .into_iter()
         .map(|handle| handle.join().unwrap())
-        .collect::<Vec<_>>()
+        .collect::<StdVec<_>>()
     });
     let winner = source.layout.owner();
     assert_eq!(header_refs(&source), 5);
@@ -1365,7 +1368,7 @@ fn four_word_clones_of_other_owners_copy_the_descriptor_and_hold_one_reference()
 
   fn check<S: InlineSize>() {
     // A frozen window is unique again once its clone is gone.
-    let mut values = Vec::with_capacity(8);
+    let mut values = StdVec::with_capacity(8);
     values.extend_from_slice(b"abcdef");
     let (base, capacity) = (values.as_ptr(), values.capacity());
     let mutable = VectorMut::<u8, S>::try_from_vec(values).ok().unwrap();
@@ -1635,7 +1638,7 @@ fn zero_sized_frozen_windows_recover_logical_slots_and_rejoin() {
       DROPS.fetch_add(1, Relaxed);
     }
   }
-  let values: Vec<Count> = (0..6).map(|_| Count).collect();
+  let values: StdVec<Count> = (0..6).map(|_| Count).collect();
   let base = values.as_ptr();
   let mut head = crate::VectorMutN::<_, 0>::from(values);
   let tail = head.split_off(4);
@@ -1714,7 +1717,7 @@ fn unique_vector_extraction_preserves_allocation_and_drops_only_hidden_elements(
     [u8; BYTES]: crate::AssocInlineSize,
   {
     let drops = [const { AtomicUsize::new(0) }; 5];
-    let mut values = Vec::with_capacity(12);
+    let mut values = StdVec::with_capacity(12);
     values.extend(drops.iter().map(Count));
     let (base, capacity) = (values.as_ptr(), values.capacity());
     let original = VectorN::<_, BYTES>::try_from_shared_vec(values)
@@ -1749,7 +1752,7 @@ fn static_and_shared_copy_fallbacks_and_unique_mutable_window() {
   assert_eq!(borrowed.slice(1..4).into_mut().as_slice(), b"tat");
   assert_eq!(borrowed.slice(2..5).into_vec(), b"ati");
 
-  let input: Vec<u8> = (0..64).collect();
+  let input: StdVec<u8> = (0..64).collect();
   let base = input.as_ptr();
   let mut original = VectorN::<_, 0>::from(input);
   original.advance(4);
@@ -1770,7 +1773,7 @@ fn static_and_shared_copy_fallbacks_and_unique_mutable_window() {
 fn a_frozen_window_thaws_without_copying_while_its_mutable_sibling_is_live() {
   struct Item<'a>(&'a str);
   let local = std::string::String::from("scoped");
-  let mut input = Vec::with_capacity(8);
+  let mut input = StdVec::with_capacity(8);
   input.extend([Item("prefix"), Item(&local), Item("right")]);
   let base = input.as_ptr();
   let mut left = crate::VectorMutN::<_, 0>::from(input);
@@ -1883,7 +1886,7 @@ fn panic_during_extraction_releases_each_element_once() {
     (3, true, 8),
   ] {
     let drops = [const { AtomicUsize::new(0) }; 4];
-    let mut values = Vec::with_capacity(drops.len() + spare);
+    let mut values = StdVec::with_capacity(drops.len() + spare);
     values.extend(drops.iter().enumerate().map(|(i, drops)| Count {
       drops,
       panic: i == panic_at,

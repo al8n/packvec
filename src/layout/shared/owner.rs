@@ -2,7 +2,7 @@ use super::vector::{self, VecHeader};
 use super::{Arc, STATIC_OWNER, arc};
 use crate::{InlineSize, Vector, layout::mutable::Window};
 use core::{mem::ManuallyDrop, ops::Range};
-use std::vec::Vec;
+use std::vec::Vec as StdVec;
 
 // Each callback receives exactly the tagged or untagged strong reference used to
 // select this table. A take callback consumes the reference on success or panic.
@@ -14,7 +14,7 @@ pub(super) type ZstBase = unsafe fn(*const ()) -> *const ();
 
 pub(super) struct StorageVtable<T> {
   pub(super) clone: unsafe fn(*const ()),
-  pub(super) into_vec: Take<Vec<T>>,
+  pub(super) into_vec: Take<StdVec<T>>,
   pub(super) into_mut: Take<Window<T>>,
   pub(super) is_unique: unsafe fn(*const ()) -> bool,
   pub(super) drop: unsafe fn(*const ()),
@@ -49,7 +49,7 @@ impl<T> StorageVtable<T> {
   };
 }
 
-// Shared Vec owners keep their direct VecHeader<T> pointer. Other managed owners put
+// Shared std::vec::Vec owners keep their direct VecHeader<T> pointer. Other managed owners put
 // a pointer to their typed operations first and tag their Arc pointer. Keeping
 // the table in constant storage lets scoped T (such as &'a str) use it too.
 // Tagging the address by adding one leaves a low 001 on every target,
@@ -128,7 +128,7 @@ pub(super) unsafe fn managed_operations<'a, T>(owner: *const ()) -> &'a StorageV
   unsafe { &**untag(owner).cast::<*const StorageVtable<T>>() }
 }
 
-// The caller has excluded raw markers. Retain a direct Vec reference without
+// The caller has excluded raw markers. Retain a direct std::vec::Vec reference without
 // a dynamic call. Static references need no retain. Other owners use their table.
 #[inline]
 pub(super) unsafe fn retain_direct<T>(owner: *const ()) -> bool {
@@ -142,7 +142,7 @@ pub(super) unsafe fn retain_direct<T>(owner: *const ()) -> bool {
 }
 
 // Passing only the ownership and window fields keeps destruction independent
-// of the inline budget and lets consuming callers move their Vec directly.
+// of the inline budget and lets consuming callers move their std::vec::Vec directly.
 #[inline(never)]
 pub(super) unsafe fn release_owner<T>(owner: *const (), data: *const (), len: usize) {
   if vector::raw(owner) {
@@ -220,7 +220,7 @@ fn active_range<T>(original: &[T], data: *const T, len: usize) -> Range<usize> {
   start..start + len
 }
 
-unsafe fn vector_into_vec<T>(owner: *const (), data: *const (), len: usize) -> Option<Vec<T>> {
+unsafe fn vector_into_vec<T>(owner: *const (), data: *const (), len: usize) -> Option<StdVec<T>> {
   // SAFETY: This callback consumes the source's raw vector or its strong reference.
   let original = unsafe { take_vector(owner, data, len) }?;
   Some(visible_vec(original, data, len))
@@ -231,13 +231,13 @@ pub(super) unsafe fn direct_into_vec<T>(
   owner: *const (),
   data: *const (),
   len: usize,
-) -> Option<Vec<T>> {
+) -> Option<StdVec<T>> {
   // SAFETY: The caller transfers a strong reference to a real VecHeader<T>.
   let original = unsafe { VecHeader::<T>::try_take(owner) }?;
   Some(visible_vec(original, data, len))
 }
 
-fn visible_vec<T>(mut original: Vec<T>, data: *const (), len: usize) -> Vec<T> {
+fn visible_vec<T>(mut original: StdVec<T>, data: *const (), len: usize) -> StdVec<T> {
   // A window is contained in the original initialized interval. Equal lengths
   // therefore exclude hidden elements at either end, including for ZSTs.
   if original.len() != len {
@@ -248,7 +248,7 @@ fn visible_vec<T>(mut original: Vec<T>, data: *const (), len: usize) -> Vec<T> {
   original
 }
 
-unsafe fn take_vector<T>(owner: *const (), data: *const (), len: usize) -> Option<Vec<T>> {
+unsafe fn take_vector<T>(owner: *const (), data: *const (), len: usize) -> Option<StdVec<T>> {
   if vector::raw(owner) {
     // SAFETY: A consuming take transfers the raw descriptor's original vector.
     Some(unsafe { VecHeader::<T>::take_raw(owner, data, len) })
@@ -277,7 +277,7 @@ unsafe fn take_window<T>(owner: *const (), data: *const (), len: usize) -> Optio
   Some(window.keep_range(range))
 }
 
-unsafe fn window_into_vec<T>(owner: *const (), data: *const (), len: usize) -> Option<Vec<T>> {
+unsafe fn window_into_vec<T>(owner: *const (), data: *const (), len: usize) -> Option<StdVec<T>> {
   // SAFETY: The window table supplies the same owner and range as take_window.
   unsafe { take_window(owner, data, len) }.map(Window::into_vec)
 }

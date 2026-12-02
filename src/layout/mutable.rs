@@ -13,7 +13,7 @@ use core::{
   slice,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
-use std::{boxed::Box, vec::Vec};
+use std::{boxed::Box, vec::Vec as StdVec};
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod window;
@@ -594,7 +594,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
     if Layout::<T, S>::FITS_WINDOW {
       let len = self.len();
       let required = len.checked_add(additional).expect("capacity overflow");
-      let values = Vec::with_capacity(required);
+      let values = StdVec::with_capacity(required);
       // SAFETY: A fresh, empty allocation with room for `required >= len` elements.
       unsafe { self.adopt_inline_into(values, len) };
       return;
@@ -628,7 +628,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
       let required = len
         .checked_add(additional)
         .ok_or(TryReserveError::CapacityOverflow)?;
-      let mut values = Vec::new();
+      let mut values = StdVec::new();
       values
         .try_reserve_exact(required)
         .map_err(|_| window::exact_error::<T>(required))?;
@@ -648,7 +648,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
   // for at least `len` elements, and `len` must be this buffer's length.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline(always)]
-  unsafe fn adopt_inline_into(&mut self, mut values: Vec<T>, len: usize) {
+  unsafe fn adopt_inline_into(&mut self, mut values: StdVec<T>, len: usize) {
     *self = Self::from_window_with(|| {
       // SAFETY: The new allocation is large enough and distinct. Move the
       // initialized elements; the old inline range is retired immediately.
@@ -669,7 +669,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
   #[inline(always)]
   unsafe fn try_adopt_inline_into(
     &mut self,
-    mut values: Vec<T>,
+    mut values: StdVec<T>,
     len: usize,
   ) -> Result<(), TryReserveError> {
     let window = try_boxed(|| {
@@ -1091,7 +1091,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
   /// A one-word budget can represent only an empty, unallocated vector here.
   /// An unrepresentable vector is returned intact.
   #[cfg(any(feature = "std", feature = "alloc"))]
-  pub fn try_from_vec(values: Vec<T>) -> Result<Self, Vec<T>> {
+  pub fn try_from_vec(values: StdVec<T>) -> Result<Self, StdVec<T>> {
     if values.capacity() == 0 {
       return Ok(Self::unproven_empty());
     }
@@ -1105,12 +1105,12 @@ impl<T, S: InlineSize> VectorMut<T, S> {
   /// reuses its original allocation, moving a consumed view back to its base.
   /// A still-shared window transfers its elements into a separate vector.
   #[cfg(any(feature = "std", feature = "alloc"))]
-  pub fn into_vec(mut self) -> Vec<T> {
+  pub fn into_vec(mut self) -> StdVec<T> {
     if let Some(window) = self.storage.layout_mut().take_window() {
       return window.into_vec();
     }
     let len = self.len();
-    let mut values = Vec::with_capacity(len);
+    let mut values = StdVec::with_capacity(len);
     // SAFETY: The fresh destination has enough space. Transfer the initialized
     // slots and retire them from the source, including after a type coercion.
     unsafe {
@@ -1390,8 +1390,8 @@ impl<'a, T: Copy + 'a, S: WritableSize<T>> FromIterator<&'a T> for VectorMut<T, 
 /// drop(handle);
 /// ```
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<T> From<Vec<T>> for VectorMut<T, typenum::U0> {
-  fn from(values: Vec<T>) -> Self {
+impl<T> From<StdVec<T>> for VectorMut<T, typenum::U0> {
+  fn from(values: StdVec<T>) -> Self {
     Self::try_from_vec(values)
       .ok()
       .expect("zero-budget mutable handle fits a vector")
@@ -1415,22 +1415,22 @@ fn capacity_refused() -> ! {
 // An empty vector with room for exactly `capacity` elements, or None where
 // the allocation fails or its size overflows. The constructors' one allocator,
 // shared by each panicking form and its twin. It asks the global allocator
-// directly, as Vec::with_capacity does: try_reserve_exact takes Vec's general
+// directly, as std::vec::Vec::with_capacity does: try_reserve_exact takes std::vec::Vec's general
 // growth path, an out-of-line finish_grow that cost the twins 3 to 10
 // percent. Layout::array refuses exactly the lengths that exact_error calls
-// an overflow, and a zero-sized T needs no allocation, as in Vec.
+// an overflow, and a zero-sized T needs no allocation, as in std::vec::Vec.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[inline(always)]
-fn try_vec_with_capacity<T>(capacity: usize) -> Option<Vec<T>> {
+fn try_vec_with_capacity<T>(capacity: usize) -> Option<StdVec<T>> {
   if size_of::<T>() == 0 || capacity == 0 {
-    return Some(Vec::new());
+    return Some(StdVec::new());
   }
   let layout = std::alloc::Layout::array::<T>(capacity).ok()?;
   // SAFETY: The layout's size is nonzero: T has a size and capacity is positive.
   let data = NonNull::new(unsafe { std::alloc::alloc(layout) })?;
   // SAFETY: The global allocator returned `data` for exactly `capacity`
   // elements of T, aligned for T. The vector takes it with none initialized.
-  Some(unsafe { Vec::from_raw_parts(data.as_ptr().cast::<T>(), 0, capacity) })
+  Some(unsafe { StdVec::from_raw_parts(data.as_ptr().cast::<T>(), 0, capacity) })
 }
 
 // The window of a new buffer with room for `capacity` elements, returned in a
@@ -1443,7 +1443,7 @@ fn try_window_with_capacity<T>(capacity: usize) -> Option<NonNull<Window<T>>> {
 }
 
 // with_capacity's window: allocated as try_window_with_capacity allocates it,
-// and ended at the first refusal as Vec::with_capacity and Box::new end. A
+// and ended at the first refusal as std::vec::Vec::with_capacity and Box::new end. A
 // capacity overflow panics, and a refused allocation, the elements' or the
 // window box's, calls the allocation-failure handler with its own layout.
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -1472,7 +1472,7 @@ fn zeroed_window(len: usize) -> NonNull<Window<u8>> {
 }
 
 // try_vec_with_capacity's refusal in a panicking constructor: a length past
-// the limit panics, as Vec::with_capacity does, and otherwise the allocator
+// the limit panics, as std::vec::Vec::with_capacity does, and otherwise the allocator
 // refused exactly this layout, which never has size zero: a zero-sized
 // request needs no allocation and is never refused.
 #[cfg(any(feature = "std", feature = "alloc"))]

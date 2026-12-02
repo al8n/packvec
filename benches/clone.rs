@@ -4,6 +4,7 @@ use criterion::{
 };
 use packvec::{InlineSize, Vector, VectorN};
 use smol_bytes::{Bytes as SmolBytes, compact::Bytes as CompactSmolBytes};
+use std::vec::Vec as StdVec;
 use std::{
   hint::black_box,
   mem::size_of,
@@ -58,7 +59,7 @@ struct Aligned<T>(T);
 
 fn bench_operation<T>(b: &mut Bencher<'_>, mut operation: impl FnMut() -> T) {
   // Pre-touch the bounded output buffer before timing, including its large-handle pages.
-  let mut outputs = Vec::with_capacity(BATCH_SIZE);
+  let mut outputs = StdVec::with_capacity(BATCH_SIZE);
   for _ in 0..BATCH_SIZE {
     outputs.push(Aligned(operation()));
   }
@@ -90,7 +91,7 @@ fn bench_clone<T: Clone>(b: &mut Bencher<'_>, source: &T) {
 fn bench_clone_from<T: Clone>(b: &mut Bencher<'_>, source: &T, empty: impl Fn() -> T) {
   // The timed operation replaces an empty destination; reset and drop the
   // resulting clones after timing, as in the clone-and-push benchmark.
-  let mut outputs: Vec<Aligned<T>> = (0..BATCH_SIZE).map(|_| Aligned(empty())).collect();
+  let mut outputs: StdVec<Aligned<T>> = (0..BATCH_SIZE).map(|_| Aligned(empty())).collect();
   for slot in &mut outputs {
     slot.0.clone_from(black_box(source));
   }
@@ -149,8 +150,8 @@ fn clone_preflight<T: Clone>(source: &T, method: CloneMethod, empty: fn() -> T) 
   }
 }
 
-fn unique_lengths(lengths: impl IntoIterator<Item = usize>) -> Vec<usize> {
-  let mut unique = Vec::new();
+fn unique_lengths(lengths: impl IntoIterator<Item = usize>) -> StdVec<usize> {
+  let mut unique = StdVec::new();
   for len in lengths {
     if !unique.contains(&len) {
       unique.push(len);
@@ -190,7 +191,7 @@ fn inline<S: InlineSize>(
   }
 }
 
-fn advanced_input(total: usize, remaining: usize) -> Vec<u8> {
+fn advanced_input(total: usize, remaining: usize) -> StdVec<u8> {
   let mut input = vec![0; total];
   input[total - remaining..].copy_from_slice(&PAYLOAD[..remaining]);
   input
@@ -470,7 +471,7 @@ fn smol_bytes_preflight<T: Clone + AsRef<[u8]>>(
   }
 }
 
-fn smol_bytes_wide<T: Clone + Buf + AsRef<[u8]> + From<Vec<u8>>>(
+fn smol_bytes_wide<T: Clone + Buf + AsRef<[u8]> + From<StdVec<u8>>>(
   group: &mut BenchmarkGroup<'_, WallTime>,
   method: CloneMethod,
   compact: bool,

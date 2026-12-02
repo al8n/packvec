@@ -1,5 +1,6 @@
 use packvec::{InlineSize, TryPutError, Vector, VectorN};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::vec::Vec as StdVec;
 
 #[test]
 fn length_queries_are_const_for_static_windows_and_initialized_empty_handles() {
@@ -182,7 +183,7 @@ fn truncate_and_clear_follow_the_current_window() {
 #[test]
 fn inline_truncation_preserves_advanced_windows_in_each_cursor_encoding() {
   fn check<S: InlineSize>(skip: usize, keep: usize) {
-    let values: Vec<u8> = (0..Vector::<u8, S>::INLINE_CAPACITY)
+    let values: StdVec<u8> = (0..Vector::<u8, S>::INLINE_CAPACITY)
       .map(|i| (i ^ (i >> 8)) as u8)
       .collect();
     let mut vector = Vector::<u8, S>::try_from_slice(&values).unwrap();
@@ -345,7 +346,7 @@ fn unallocated_vecs_clone_and_thaw_without_allocating() {
 
   fn check<S: packvec::InlineSize>() {
     let allocations = allocation_counter::measure(|| {
-      let empty = packvec::Vector::<Aligned, S>::try_from_vec(Vec::new())
+      let empty = packvec::Vector::<Aligned, S>::try_from_vec(StdVec::new())
         .ok()
         .unwrap();
       let clone = core::hint::black_box(&empty).clone();

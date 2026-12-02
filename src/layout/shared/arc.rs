@@ -7,7 +7,7 @@ use portable_atomic_util::Arc;
 use std::sync::Arc;
 
 // Arc geometry uses 101 and managed pointers use 001. Neither encoding can
-// alias a direct Vec header (even) or a raw Vec marker (10 or 11).
+// alias a direct std::vec::Vec header (even) or a raw std::vec::Vec marker (10 or 11).
 const TAG: usize = 0b101;
 const BITS: u32 = (usize::BITS - 3) / 2;
 const MASK: usize = (1 << BITS) - 1;

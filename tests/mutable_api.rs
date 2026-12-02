@@ -1,4 +1,5 @@
 use packvec::{VectorMut, VectorMutN, WritableSize, typenum};
+use std::vec::Vec as StdVec;
 
 #[test]
 fn bounded_growth_split_and_reclaim_cover_inline_capacity() {
@@ -79,7 +80,7 @@ fn promotions_and_vector_recovery_preserve_allocations_and_spare_capacity() {
   compact.resize(TwoWords::INLINE_CAPACITY, 9);
   compact.extend_from_within(..);
   assert_eq!(compact.into_vec(), vec![9; 2 * TwoWords::INLINE_CAPACITY]);
-  let mut allocated = Vec::<u8>::with_capacity(29);
+  let mut allocated = StdVec::<u8>::with_capacity(29);
   let base = allocated.as_ptr();
   let capacity = allocated.capacity();
   let mut handle = VectorMutN::<u8, 0>::from(allocated);
@@ -97,7 +98,7 @@ fn promotions_and_vector_recovery_preserve_allocations_and_spare_capacity() {
 #[cfg(packvec_atomic)]
 #[test]
 fn heap_splits_partition_unused_space_and_rejoin_without_moving_elements() {
-  let mut data = Vec::with_capacity(32);
+  let mut data = StdVec::with_capacity(32);
   data.extend_from_slice(b"abc");
   let base = data.as_ptr();
   let capacity = data.capacity();
@@ -127,7 +128,7 @@ fn heap_splits_partition_unused_space_and_rejoin_without_moving_elements() {
 #[cfg(packvec_atomic)]
 #[test]
 fn freeze_and_thaw_keep_disjoint_siblings_isolated_across_threads() {
-  let mut raw = Vec::with_capacity(16);
+  let mut raw = StdVec::with_capacity(16);
   raw.extend(["one".to_owned(), "two".into(), "three".into()]);
   let base = raw.as_ptr();
   let mut input = VectorMutN::<_, 0>::from(raw);
@@ -160,7 +161,7 @@ fn freeze_and_thaw_keep_disjoint_siblings_isolated_across_threads() {
 #[test]
 fn shared_reclaim_cannot_overwrite_a_live_sibling() {
   use core::cell::Cell;
-  let data: Vec<_> = (0..8).map(Cell::new).collect();
+  let data: StdVec<_> = (0..8).map(Cell::new).collect();
   let base = data.as_ptr();
   let mut head = VectorMutN::<_, 0>::from(data);
   let mut tail = head.split_off(4);
@@ -179,7 +180,7 @@ fn shared_reclaim_cannot_overwrite_a_live_sibling() {
     assert_eq!(tail.as_slice()[0].get(), 40);
   });
   assert_eq!(
-    head.as_slice().iter().map(Cell::get).collect::<Vec<_>>(),
+    head.as_slice().iter().map(Cell::get).collect::<StdVec<_>>(),
     [2, 3, 7, 7, 7, 7, 7, 7, 7, 7]
   );
 }
@@ -338,7 +339,7 @@ fn automatic_reserve_amortizes_sliding_full_windows() {
       buffer.extend_from_slice(&[(i % 251) as u8]);
       moves += usize::from(buffer.as_slice().as_ptr() != before);
     }
-    let expected: Vec<_> = (WIDTH..2 * WIDTH).map(|i| (i % 251) as u8).collect();
+    let expected: StdVec<_> = (WIDTH..2 * WIDTH).map(|i| (i % 251) as u8).collect();
     assert_eq!(buffer.as_slice(), expected);
     assert!(moves <= 4, "moved the active range {moves} times");
     if let Some(sibling) = sibling {
@@ -401,7 +402,7 @@ fn independently_coerced_siblings_drop_new_values_through_each_windows_current_t
   type StaticBorrow = fn(&'static ());
   struct Record<F: 'static> {
     id: u8,
-    events: Arc<Mutex<Vec<(u8, TypeId)>>>,
+    events: Arc<Mutex<StdVec<(u8, TypeId)>>>,
     form: PhantomData<F>,
   }
   impl<F: 'static> Drop for Record<F> {
@@ -413,7 +414,7 @@ fn independently_coerced_siblings_drop_new_values_through_each_windows_current_t
         .push((self.id, TypeId::of::<F>()));
     }
   }
-  let events = Arc::new(Mutex::new(Vec::new()));
+  let events = Arc::new(Mutex::new(StdVec::new()));
   let make = |id| Record {
     id,
     events: Arc::clone(&events),

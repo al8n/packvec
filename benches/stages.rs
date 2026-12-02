@@ -7,6 +7,7 @@ mod ownership {
     BatchSize, Bencher, BenchmarkGroup, BenchmarkId, Criterion, measurement::WallTime,
   };
   use packvec::{AssocInlineSize, InlineSize, Vector, VectorN};
+  use std::vec::Vec as StdVec;
   use std::{hint::black_box, mem::size_of, ops::Range};
 
   // A timed result is written to a stack temporary or an output slot whose alignment would
@@ -27,22 +28,22 @@ mod ownership {
     values
   };
 
-  fn input(len: usize, capacity: usize) -> Vec<u8> {
-    let mut values = Vec::with_capacity(capacity);
+  fn input(len: usize, capacity: usize) -> StdVec<u8> {
+    let mut values = StdVec::with_capacity(capacity);
     values.extend_from_slice(&CONTENTS[..len]);
     values
   }
 
   trait Handle: Clone + Sized {
-    fn from_vec(values: Vec<u8>) -> Result<Self, Vec<u8>>;
+    fn from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>>;
     fn as_bytes(&self) -> &[u8];
     fn is_unique(&self) -> bool;
     fn range(&self, range: Range<usize>) -> Self;
-    fn into_vec(self) -> Vec<u8>;
+    fn into_vec(self) -> StdVec<u8>;
   }
 
   impl<S: InlineSize> Handle for Vector<u8, S> {
-    fn from_vec(values: Vec<u8>) -> Result<Self, Vec<u8>> {
+    fn from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>> {
       Self::try_from_vec(values)
     }
     fn as_bytes(&self) -> &[u8] {
@@ -54,13 +55,13 @@ mod ownership {
     fn range(&self, range: Range<usize>) -> Self {
       self.slice(range)
     }
-    fn into_vec(self) -> Vec<u8> {
+    fn into_vec(self) -> StdVec<u8> {
       self.try_into_vec().expect("unique vector")
     }
   }
 
   impl Handle for Bytes {
-    fn from_vec(values: Vec<u8>) -> Result<Self, Vec<u8>> {
+    fn from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>> {
       Ok(Self::from(values))
     }
     fn as_bytes(&self) -> &[u8] {
@@ -72,8 +73,8 @@ mod ownership {
     fn range(&self, range: Range<usize>) -> Self {
       self.slice(range)
     }
-    fn into_vec(self) -> Vec<u8> {
-      Vec::from(self)
+    fn into_vec(self) -> StdVec<u8> {
+      StdVec::from(self)
     }
   }
 
