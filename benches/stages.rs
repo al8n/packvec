@@ -6,7 +6,7 @@ mod ownership {
   use criterion::{
     BatchSize, Bencher, BenchmarkGroup, BenchmarkId, Criterion, measurement::WallTime,
   };
-  use packvec::{AssocInlineSize, InlineSize, Vector, VectorN};
+  use packvec::{AssocInlineSize, InlineSize, Vec, VecN};
   use std::vec::Vec as StdVec;
   use std::{hint::black_box, mem::size_of, ops::Range};
 
@@ -42,7 +42,7 @@ mod ownership {
     fn into_vec(self) -> StdVec<u8>;
   }
 
-  impl<S: InlineSize> Handle for Vector<u8, S> {
+  impl<S: InlineSize> Handle for Vec<u8, S> {
     fn from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>> {
       Self::try_from_vec(values)
     }
@@ -246,17 +246,17 @@ mod ownership {
     [u8; N]: AssocInlineSize,
   {
     let expected = if N == 0 { size_of::<Bytes>() } else { N };
-    assert_eq!(size_of::<VectorN<u8, N>>(), expected);
-    assert_eq!(size_of::<Option<VectorN<u8, N>>>(), expected);
+    assert_eq!(size_of::<VecN<u8, N>>(), expected);
+    assert_eq!(size_of::<Option<VecN<u8, N>>>(), expected);
   }
 
   fn budget<const N: usize, const PAD: usize>(group: &mut BenchmarkGroup<'_, WallTime>)
   where
     [u8; N]: AssocInlineSize,
   {
-    let label = format!("n_{N}_handle_{}", size_of::<VectorN<u8, N>>());
+    let label = format!("n_{N}_handle_{}", size_of::<VecN<u8, N>>());
     for (len, capacity) in [(7, 7), (64, 64), (64, 65), (64, 128)] {
-      cases::<VectorN<u8, N>, PAD>(group, &label, len, capacity);
+      cases::<VecN<u8, N>, PAD>(group, &label, len, capacity);
     }
   }
 

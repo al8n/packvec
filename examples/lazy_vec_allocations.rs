@@ -8,7 +8,7 @@
 #[cfg(packvec_atomic)]
 mod measurement {
   use bytes::Bytes;
-  use packvec::{Vector, VectorN};
+  use packvec::{Vec, VecN};
   use std::hint::black_box;
   use std::vec::Vec as StdVec;
 
@@ -132,22 +132,22 @@ mod measurement {
     assert_eq!(measured.count_total, 1);
     drop(probe);
 
-    type DefaultVector = Vector<u8>;
-    type WideVector = VectorN<u8, 32>;
+    type DefaultVec = Vec<u8>;
+    type WideVec = VecN<u8, 32>;
     for kind in [Capacity::Exact, Capacity::Spare] {
       report(
         "vector_default",
         kind,
-        |values| DefaultVector::try_from_vec(values).unwrap(),
+        |values| DefaultVec::try_from_vec(values).unwrap(),
         |vector| vector.try_into_vec().expect("unique vector"),
-        DefaultVector::as_slice,
+        DefaultVec::as_slice,
       );
       report(
         "vector_32",
         kind,
-        |values| WideVector::try_from_vec(values).unwrap(),
+        |values| WideVec::try_from_vec(values).unwrap(),
         |vector| vector.try_into_vec().expect("unique vector"),
-        WideVector::as_slice,
+        WideVec::as_slice,
       );
       report("bytes", kind, Bytes::from, StdVec::from, Bytes::as_ref);
     }

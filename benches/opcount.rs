@@ -46,7 +46,7 @@
 #[cfg(packvec_atomic)]
 mod driver {
   use bytes::Bytes;
-  use packvec::{InlineSize, Vector, VectorN, typenum};
+  use packvec::{InlineSize, Vec, VecN, typenum};
   use std::vec::Vec as StdVec;
   use std::{
     hint::black_box,
@@ -91,7 +91,7 @@ mod driver {
     fn into_vec(self) -> StdVec<u8>;
   }
 
-  impl<S: InlineSize> Handle for Vector<u8, S> {
+  impl<S: InlineSize> Handle for Vec<u8, S> {
     fn from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>> {
       Self::try_from_vec(values)
     }
@@ -127,7 +127,7 @@ mod driver {
     fn try_from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>>;
   }
 
-  impl Adopt for Vector<u8, typenum::U0> {
+  impl Adopt for Vec<u8, typenum::U0> {
     fn try_from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>> {
       Ok(Self::from(values))
     }
@@ -367,16 +367,16 @@ mod driver {
     if case.op == "try_from_vec" {
       return match case.label {
         "bytes" => with_forget!(adopt, Bytes),
-        "n_0" => with_forget!(adopt, VectorN<u8, 0>),
+        "n_0" => with_forget!(adopt, VecN<u8, 0>),
         other => panic!("no try_from_vec case for {other}"),
       };
     }
     match case.label {
       "bytes" => with_forget!(run, Bytes),
-      "n_0" => with_forget!(run, VectorN<u8, 0>),
-      "n_16" => with_forget!(run, VectorN<u8, 16>),
-      "n_24" => with_forget!(run, VectorN<u8, 24>),
-      "n_32" => with_forget!(run, VectorN<u8, 32>),
+      "n_0" => with_forget!(run, VecN<u8, 0>),
+      "n_16" => with_forget!(run, VecN<u8, 16>),
+      "n_24" => with_forget!(run, VecN<u8, 24>),
+      "n_32" => with_forget!(run, VecN<u8, 32>),
       other => panic!("unknown label {other}"),
     }
   }

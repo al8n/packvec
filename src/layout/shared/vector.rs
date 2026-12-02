@@ -286,7 +286,7 @@ pub(super) unsafe fn publish<T>(
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::Vector;
+  use crate::Vec;
   use std::vec::Vec as StdVec;
 
   #[test]
@@ -339,7 +339,7 @@ mod tests {
         let spare = capacity - len;
         let tail = base.wrapping_add(len);
         let padding = tail.align_offset(align);
-        let source = Vector::<u8>::try_from_shared_vec(values).unwrap();
+        let source = Vec::<u8>::try_from_shared_vec(values).unwrap();
         let owner = source.layout.owner();
         assert!(!raw(owner));
         if padding <= spare && bytes <= spare - padding {
@@ -453,7 +453,7 @@ mod tests {
     for trim_front in [false, true] {
       let input = std::vec![3u8; MASK + 4];
       let (base, capacity) = (input.as_ptr(), input.capacity());
-      let mut source = Vector::<u8>::try_from_shared_vec(input).unwrap();
+      let mut source = Vec::<u8>::try_from_shared_vec(input).unwrap();
       assert_eq!(raw(source.layout.owner()), AVAILABLE);
       if trim_front {
         source.advance(MASK + 1);

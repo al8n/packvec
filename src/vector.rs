@@ -1,10 +1,10 @@
 use crate::{
-  InlineSize, Layout, Vector,
+  InlineSize, Layout, Vec,
   error::{OutOfBounds, TryPutError},
 };
 use core::{mem, ops::Range, ptr};
 
-impl<T, S: InlineSize> Vector<T, S> {
+impl<T, S: InlineSize> Vec<T, S> {
   /// Creates an empty vector without allocating, for any element type or size.
   pub const fn new() -> Self {
     Self {
@@ -422,7 +422,7 @@ impl<T, S: InlineSize> Vector<T, S> {
   }
 }
 
-impl<T, S: InlineSize> Default for Vector<T, S> {
+impl<T, S: InlineSize> Default for Vec<T, S> {
   fn default() -> Self {
     Self::new()
   }

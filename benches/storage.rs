@@ -2,7 +2,7 @@ use bytes::Bytes;
 use criterion::{
   Bencher, BenchmarkGroup, Criterion, criterion_group, criterion_main, measurement::WallTime,
 };
-use packvec::{AssocInlineSize, InlineSize, Vector, VectorN};
+use packvec::{AssocInlineSize, InlineSize, Vec, VecN};
 use std::vec::Vec as StdVec;
 use std::{
   hint::black_box,
@@ -130,11 +130,11 @@ fn clone_preflight<T: Clone>(source: &T, method: CloneMethod, empty: fn() -> T) 
   }
 }
 
-fn empty_vector<S: InlineSize>() -> Vector<u8, S> {
-  Vector::<u8, S>::try_from_slice(&[]).unwrap()
+fn empty_vector<S: InlineSize>() -> Vec<u8, S> {
+  Vec::<u8, S>::try_from_slice(&[]).unwrap()
 }
 
-fn vector_bytes<const N: usize>(source: &VectorN<u8, N>) -> &[u8]
+fn vector_bytes<const N: usize>(source: &VecN<u8, N>) -> &[u8]
 where
   [u8; N]: AssocInlineSize,
 {
@@ -190,18 +190,18 @@ where
   [u8; N]: AssocInlineSize,
 {
   let expected = if N == 0 { size_of::<Bytes>() } else { N };
-  assert_eq!(size_of::<VectorN<u8, N>>(), expected);
-  assert_eq!(size_of::<Option<VectorN<u8, N>>>(), expected);
+  assert_eq!(size_of::<VecN<u8, N>>(), expected);
+  assert_eq!(size_of::<Option<VecN<u8, N>>>(), expected);
 }
 
 fn budget<const N: usize>(group: &mut BenchmarkGroup<'_, WallTime>)
 where
   [u8; N]: AssocInlineSize,
 {
-  let label = format!("n_{N}_handle_{}", size_of::<VectorN<u8, N>>());
+  let label = format!("n_{N}_handle_{}", size_of::<VecN<u8, N>>());
   let empty = empty_vector::<<[u8; N] as AssocInlineSize>::Size>;
   let contents = &PAYLOAD[..7];
-  if let Some(source) = VectorN::<u8, N>::try_from_slice(contents) {
+  if let Some(source) = VecN::<u8, N>::try_from_slice(contents) {
     register_case(
       group,
       "inline",
@@ -213,11 +213,11 @@ where
       None,
     );
   } else {
-    assert!(VectorN::<u8, N>::INLINE_CAPACITY < contents.len());
+    assert!(VecN::<u8, N>::INLINE_CAPACITY < contents.len());
     eprintln!("storage: inline/{label} unsupported; skipped");
   }
 
-  if let Some(source) = VectorN::<u8, N>::try_from_static(&PAYLOAD) {
+  if let Some(source) = VecN::<u8, N>::try_from_static(&PAYLOAD) {
     register_case(
       group,
       "static",
@@ -232,10 +232,10 @@ where
     eprintln!("storage: static/{label} unsupported; skipped");
   }
 
-  assert!(PAYLOAD.len() > VectorN::<u8, N>::INLINE_CAPACITY);
+  assert!(PAYLOAD.len() > VecN::<u8, N>::INLINE_CAPACITY);
   let values = PAYLOAD.to_vec();
   let pointer = values.as_ptr();
-  match VectorN::<u8, N>::try_from_vec(values) {
+  match VecN::<u8, N>::try_from_vec(values) {
     Ok(owner) => {
       assert_eq!(owner.as_slice(), &PAYLOAD);
       assert_eq!(owner.as_slice().as_ptr(), pointer);

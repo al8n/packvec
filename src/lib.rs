@@ -18,7 +18,7 @@ use core::ops::{Bound, Range, RangeBounds};
 pub use error::{ByteEditError, OutOfBounds, RangeOutOfBounds, TryPutError, TryReserveError};
 use layout::Layout;
 #[cfg(any(feature = "std", feature = "alloc"))]
-pub use layout::local::{LocalVector, LocalVectorN};
+pub use layout::local::{LocalVec, LocalVecN};
 pub use layout::mutable::WritableSize;
 pub use layout::{AssocInlineSize, InlineSize, MAX_HANDLE_BYTES};
 pub use typenum;
@@ -40,16 +40,16 @@ pub type DefaultSize = typenum::U32;
 /// defaults to four machine words, the size of `bytes::Bytes` (16 bytes on
 /// 32-bit targets and 32 bytes on 64-bit targets). [`typenum::U0`] has the same
 /// size and disables inline elements.
-/// Use [`VectorN`] for a numeric byte budget.
+/// Use [`VecN`] for a numeric byte budget.
 /// An inline clone copies the whole handle. Static and heap-backed clones
 /// share their elements. Each clone has an independent cursor.
 #[repr(transparent)]
-pub struct Vector<T, S: InlineSize = DefaultSize> {
+pub struct Vec<T, S: InlineSize = DefaultSize> {
   layout: Layout<T, S>,
 }
 
-/// A [`Vector`] with byte budget `N`. Zero disables inline elements.
-pub type VectorN<T, const N: usize> = Vector<T, <[u8; N] as AssocInlineSize>::Size>;
+/// A [`Vec`] with byte budget `N`. Zero disables inline elements.
+pub type VecN<T, const N: usize> = Vec<T, <[u8; N] as AssocInlineSize>::Size>;
 
 #[track_caller]
 pub(crate) fn checked_range(range: impl RangeBounds<usize>, len: usize) -> Range<usize> {
@@ -96,7 +96,7 @@ pub(crate) fn try_checked_range(
   }
 }
 
-impl<T, S: InlineSize> Vector<T, S> {
+impl<T, S: InlineSize> Vec<T, S> {
   /// The maximum number of inline elements. Each zero-sized element counts as
   /// one payload byte. Nonzero-sized elements requiring greater alignment than
   /// the handle have capacity zero.
@@ -235,7 +235,7 @@ impl<T, S: InlineSize> Vector<T, S> {
 
 // Only the inline constructor copies elements, and it requires T: Copy.
 // Cloning an external window duplicates its descriptor regardless of T.
-impl<T, S: InlineSize> Clone for Vector<T, S> {
+impl<T, S: InlineSize> Clone for Vec<T, S> {
   #[inline]
   fn clone(&self) -> Self {
     if Layout::<T, S>::COMPACT_EXTERNAL || Layout::<T, S>::SPARSE_CLONE {
@@ -278,36 +278,35 @@ impl<T, S: InlineSize> Clone for Vector<T, S> {
 /// inline elements and can own a vector of any element type with `alloc` or
 /// `std`. The default and zero budgets use four machine words, the size of
 /// `bytes::Bytes` (16 bytes on 32-bit targets and 32 bytes on 64-bit targets).
-/// Use [`VectorMutN`] for a numeric byte budget.
-pub type VectorMut<T, S = DefaultSize> =
-  layout::mutable::Mutable<T, S, <S as InlineSize>::Mutable<T>>;
+/// Use [`VecMutN`] for a numeric byte budget.
+pub type VecMut<T, S = DefaultSize> = layout::mutable::Mutable<T, S, <S as InlineSize>::Mutable<T>>;
 
-/// A [`VectorMut`] with byte budget `N`. Zero disables inline elements.
-pub type VectorMutN<T, const N: usize> = VectorMut<T, <[u8; N] as AssocInlineSize>::Size>;
+/// A [`VecMut`] with byte budget `N`. Zero disables inline elements.
+pub type VecMutN<T, const N: usize> = VecMut<T, <[u8; N] as AssocInlineSize>::Size>;
 
-/// An immutable byte handle: a [`Vector`] of `u8` with the [`DefaultSize`] budget.
+/// An immutable byte handle: a [`Vec`] of `u8` with the [`DefaultSize`] budget.
 ///
 /// The alias has no budget parameter, so `Bytes::new()` needs no type annotation.
 /// [`BytesN`] names the other budgets.
-pub type Bytes = Vector<u8>;
+pub type Bytes = Vec<u8>;
 
 /// A [`Bytes`] with byte budget `N`. Zero disables inline elements.
-pub type BytesN<const N: usize> = VectorN<u8, N>;
+pub type BytesN<const N: usize> = VecN<u8, N>;
 
-/// A mutable byte buffer: a [`VectorMut`] of `u8` with the [`DefaultSize`] budget.
+/// A mutable byte buffer: a [`VecMut`] of `u8` with the [`DefaultSize`] budget.
 ///
 /// The alias has no budget parameter, so `BytesMut::new()` and `BytesMut::with_capacity(n)` need
 /// no type annotation. [`BytesMutN`] names the other budgets.
-pub type BytesMut = VectorMut<u8>;
+pub type BytesMut = VecMut<u8>;
 
 /// A [`BytesMut`] with byte budget `N`. Zero disables inline elements.
-pub type BytesMutN<const N: usize> = VectorMutN<u8, N>;
+pub type BytesMutN<const N: usize> = VecMutN<u8, N>;
 
 const _: () = {
-  assert!(size_of::<Vector<u32>>() == 4 * size_of::<usize>());
-  assert!(size_of::<VectorMut<u32>>() == 4 * size_of::<usize>());
-  assert!(size_of::<Option<Vector<u32>>>() == 4 * size_of::<usize>());
-  assert!(size_of::<Option<VectorMut<u32>>>() == 4 * size_of::<usize>());
+  assert!(size_of::<Vec<u32>>() == 4 * size_of::<usize>());
+  assert!(size_of::<VecMut<u32>>() == 4 * size_of::<usize>());
+  assert!(size_of::<Option<Vec<u32>>>() == 4 * size_of::<usize>());
+  assert!(size_of::<Option<VecMut<u32>>>() == 4 * size_of::<usize>());
 };
 
 #[cfg(test)]

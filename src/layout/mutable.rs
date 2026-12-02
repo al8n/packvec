@@ -1,6 +1,6 @@
 use super::{InlineSize, Layout};
 use crate::{
-  Vector, VectorMut,
+  Vec, VecMut,
   error::{ByteEditError, OutOfBounds, TryPutError, TryReserveError},
   try_checked_range,
 };
@@ -100,7 +100,7 @@ mod writable {
 ///
 /// Every positive budget implements this trait for `T: Copy`. The zero budget
 /// accepts every element type. Use this bound on code generic over the budget
-/// that calls `VectorMut::new`, `VectorMut::with_capacity`, or `VectorMut::freeze`.
+/// that calls `VecMut::new`, `VecMut::with_capacity`, or `VecMut::freeze`.
 ///
 /// ```compile_fail
 /// use packvec::{WritableSize, typenum::U24};
@@ -114,13 +114,13 @@ mod writable {
 ///
 /// ```compile_fail
 /// use core::marker::PhantomData;
-/// use packvec::VectorMut;
+/// use packvec::VecMut;
 /// struct Element<F>(u8, PhantomData<F>);
 /// impl Copy for Element<fn(&())> {}
 /// impl Clone for Element<fn(&())> { fn clone(&self) -> Self { *self } }
 /// let value = Element::<fn(&())>(1, PhantomData);
-/// let original = VectorMut::<_>::try_from_slice(&[value]).unwrap();
-/// let widened: VectorMut<Element<fn(&'static ())>> = original;
+/// let original = VecMut::<_>::try_from_slice(&[value]).unwrap();
+/// let widened: VecMut<Element<fn(&'static ())>> = original;
 /// let _ = widened.freeze();
 /// ```
 pub trait WritableSize<T>: InlineSize + writable::Sealed<T> {}
@@ -188,9 +188,9 @@ impl<T, S: InlineSize> Layout<T, S> {
   }
 }
 
-impl<T, S: InlineSize> VectorMut<T, S> {
-  /// The maximum number of inline elements, as in [`Vector::INLINE_CAPACITY`].
-  pub const INLINE_CAPACITY: usize = Vector::<T, S>::INLINE_CAPACITY;
+impl<T, S: InlineSize> VecMut<T, S> {
+  /// The maximum number of inline elements, as in [`Vec::INLINE_CAPACITY`].
+  pub const INLINE_CAPACITY: usize = Vec::<T, S>::INLINE_CAPACITY;
 
   const fn blank() -> Self {
     Self {
@@ -1121,7 +1121,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
     values
   }
 
-  fn freeze_inline(mut self) -> Vector<T, S>
+  fn freeze_inline(mut self) -> Vec<T, S>
   where
     S: WritableSize<T>,
   {
@@ -1131,7 +1131,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
     if layout.tag == EMPTY_WITHOUT_COPY {
       layout = Layout::empty_inline();
     }
-    Vector { layout }
+    Vec { layout }
   }
 
   /// Freezes this view and preserves the addresses of heap elements. Handles
@@ -1142,7 +1142,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
   /// window outside the immutable descriptor's limits. Positive budgets
   /// require the current element type to be `Copy`.
   #[cfg(packvec_atomic)]
-  pub fn try_freeze(self) -> Result<Vector<T, S>, Self>
+  pub fn try_freeze(self) -> Result<Vec<T, S>, Self>
   where
     S: WritableSize<T>,
     T: Send + Sync,
@@ -1161,7 +1161,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
   /// elements begin at the allocation base and their count fits the two-word
   /// vector descriptor. The visible window can start within that prefix.
   #[cfg(packvec_atomic)]
-  pub fn try_freeze_shared(mut self) -> Result<Vector<T, S>, Self>
+  pub fn try_freeze_shared(mut self) -> Result<Vec<T, S>, Self>
   where
     T: Send + Sync,
   {
@@ -1172,7 +1172,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
       else {
         return Err(self);
       };
-      let mut frozen = Vector::try_from_shared_vec(values)
+      let mut frozen = Vec::try_from_shared_vec(values)
         .unwrap_or_else(|_| unreachable!("the original vector fits in the two-word handle"));
       frozen.advance(start);
       return Ok(frozen);
@@ -1184,13 +1184,13 @@ impl<T, S: InlineSize> VectorMut<T, S> {
       Some(window) => *window,
       None => Window::from_vec(self.into_vec()),
     };
-    Vector::try_from_window(window).map_err(Self::from_window)
+    Vec::try_from_window(window).map_err(Self::from_window)
   }
 
   /// Freezes an inline view. Without a shared allocation owner, heap windows
   /// are returned intact.
   #[cfg(not(packvec_atomic))]
-  pub fn try_freeze(self) -> Result<Vector<T, S>, Self>
+  pub fn try_freeze(self) -> Result<Vec<T, S>, Self>
   where
     S: WritableSize<T>,
   {
@@ -1209,7 +1209,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
   /// a two-word heap window with live mutable siblings or a relinquished prefix.
   #[cfg(packvec_atomic)]
   #[track_caller]
-  pub fn freeze(self) -> Vector<T, S>
+  pub fn freeze(self) -> Vec<T, S>
   where
     S: WritableSize<T>,
     T: Send + Sync,
@@ -1227,7 +1227,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
   /// Panics if the view uses a heap allocation on a target without shared ownership.
   #[cfg(not(packvec_atomic))]
   #[track_caller]
-  pub fn freeze(self) -> Vector<T, S>
+  pub fn freeze(self) -> Vec<T, S>
   where
     S: WritableSize<T>,
   {
@@ -1238,7 +1238,7 @@ impl<T, S: InlineSize> VectorMut<T, S> {
   }
 }
 
-impl<S: InlineSize> VectorMut<u8, S> {
+impl<S: InlineSize> VecMut<u8, S> {
   /// Creates a buffer of `len` initialized zero bytes.
   ///
   /// # Panics
@@ -1278,14 +1278,14 @@ impl<S: InlineSize> VectorMut<u8, S> {
   }
 }
 
-impl<T> VectorMut<T, typenum::U0> {
+impl<T> VecMut<T, typenum::U0> {
   /// Creates an allocation-free four-word buffer for any element type.
   pub const fn empty() -> Self {
     Self::blank()
   }
 }
 
-impl<T, S: WritableSize<T>> Default for VectorMut<T, S> {
+impl<T, S: WritableSize<T>> Default for VecMut<T, S> {
   #[inline]
   fn default() -> Self {
     Self::new()
@@ -1294,7 +1294,7 @@ impl<T, S: WritableSize<T>> Default for VectorMut<T, S> {
 
 /// Clones the visible elements into a new buffer. An inline buffer clones into inline storage,
 /// and a heap buffer into a new allocation.
-impl<T: Clone, S: InlineSize> Clone for VectorMut<T, S> {
+impl<T: Clone, S: InlineSize> Clone for VecMut<T, S> {
   fn clone(&self) -> Self {
     let mut clone = self.empty_like();
     clone.extend(self.as_slice().iter().cloned());
@@ -1309,7 +1309,7 @@ impl<T: Clone, S: InlineSize> Clone for VectorMut<T, S> {
 /// Panics where `reserve` panics: when the elements exceed the room of a buffer that cannot grow.
 /// The elements appended before the panic stay in the buffer. `try_extend` returns an error
 /// instead, and leaves the elements unchanged.
-impl<T, S: InlineSize> Extend<T> for VectorMut<T, S> {
+impl<T, S: InlineSize> Extend<T> for VecMut<T, S> {
   #[track_caller]
   fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
     let iter = iter.into_iter();
@@ -1321,7 +1321,7 @@ impl<T, S: InlineSize> Extend<T> for VectorMut<T, S> {
 }
 
 /// Appends copies of the elements, as the `Extend<T>` implementation does.
-impl<'a, T: Copy + 'a, S: InlineSize> Extend<&'a T> for VectorMut<T, S> {
+impl<'a, T: Copy + 'a, S: InlineSize> Extend<&'a T> for VecMut<T, S> {
   #[track_caller]
   fn extend<I: IntoIterator<Item = &'a T>>(&mut self, iter: I) {
     self.extend(iter.into_iter().copied());
@@ -1329,9 +1329,9 @@ impl<'a, T: Copy + 'a, S: InlineSize> Extend<&'a T> for VectorMut<T, S> {
 }
 
 /// Appends the elements of each handle in turn, as `extend_from_slice` does.
-impl<T: Copy, S: InlineSize, R: InlineSize> Extend<Vector<T, R>> for VectorMut<T, S> {
+impl<T: Copy, S: InlineSize, R: InlineSize> Extend<Vec<T, R>> for VecMut<T, S> {
   #[track_caller]
-  fn extend<I: IntoIterator<Item = Vector<T, R>>>(&mut self, iter: I) {
+  fn extend<I: IntoIterator<Item = Vec<T, R>>>(&mut self, iter: I) {
     for vector in iter {
       self.extend_from_slice(vector.as_slice());
     }
@@ -1344,7 +1344,7 @@ impl<T: Copy, S: InlineSize, R: InlineSize> Extend<Vector<T, R>> for VectorMut<T
 ///
 /// Panics where `extend` panics: when the elements exceed the room of a buffer that cannot grow.
 /// `try_extend` on a new buffer returns an error instead.
-impl<T, S: WritableSize<T>> FromIterator<T> for VectorMut<T, S> {
+impl<T, S: WritableSize<T>> FromIterator<T> for VecMut<T, S> {
   fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
     let mut buffer = Self::new();
     buffer.extend(iter);
@@ -1353,7 +1353,7 @@ impl<T, S: WritableSize<T>> FromIterator<T> for VectorMut<T, S> {
 }
 
 /// Collects copies of the elements, as the `FromIterator<T>` implementation does.
-impl<'a, T: Copy + 'a, S: WritableSize<T>> FromIterator<&'a T> for VectorMut<T, S> {
+impl<'a, T: Copy + 'a, S: WritableSize<T>> FromIterator<&'a T> for VecMut<T, S> {
   fn from_iter<I: IntoIterator<Item = &'a T>>(iter: I) -> Self {
     iter.into_iter().copied().collect()
   }
@@ -1362,22 +1362,22 @@ impl<'a, T: Copy + 'a, S: WritableSize<T>> FromIterator<&'a T> for VectorMut<T, 
 /// Takes a vector of any element type with its original allocation.
 ///
 /// ```compile_fail
-/// use packvec::VectorMutN;
+/// use packvec::VecMutN;
 /// use std::rc::Rc;
 /// fn send<T: Send>(_: T) {}
-/// send(VectorMutN::<_, 0>::from(vec![Rc::new(1)]));
+/// send(VecMutN::<_, 0>::from(vec![Rc::new(1)]));
 /// ```
 ///
 /// ```compile_fail
 /// use core::cell::Cell;
-/// use packvec::VectorMutN;
+/// use packvec::VecMutN;
 /// fn sync<T: Sync>() {}
-/// sync::<VectorMutN<Cell<u8>, 0>>();
+/// sync::<VecMutN<Cell<u8>, 0>>();
 /// ```
 ///
 /// ```compile_fail
 /// use core::cell::Cell;
-/// use packvec::VectorMutN;
+/// use packvec::VecMutN;
 /// struct OnDrop<'a>(&'a Cell<bool>);
 /// impl Drop for OnDrop<'_> {
 ///     fn drop(&mut self) { self.0.set(true); }
@@ -1385,12 +1385,12 @@ impl<'a, T: Copy + 'a, S: WritableSize<T>> FromIterator<&'a T> for VectorMut<T, 
 /// let handle;
 /// {
 ///     let flag = Cell::new(false);
-///     handle = VectorMutN::<_, 0>::from(vec![OnDrop(&flag)]);
+///     handle = VecMutN::<_, 0>::from(vec![OnDrop(&flag)]);
 /// }
 /// drop(handle);
 /// ```
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<T> From<StdVec<T>> for VectorMut<T, typenum::U0> {
+impl<T> From<StdVec<T>> for VecMut<T, typenum::U0> {
   fn from(values: StdVec<T>) -> Self {
     Self::try_from_vec(values)
       .ok()

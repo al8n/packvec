@@ -27,12 +27,12 @@ unsafe trait Repr {
   const ZERO_CURSOR: Self::Cursor;
 }
 
-/// A type-level byte size for a [`Vector`](crate::Vector) or [`VectorMut`](crate::VectorMut).
+/// A type-level byte size for a [`Vec`](crate::Vec) or [`VecMut`](crate::VecMut).
 ///
 /// A positive size is a multiple of the target's word size through [`MAX_HANDLE_BYTES`]
 /// and counts all handle bytes, including the cursor. [`typenum::U0`] disables
 /// inline elements and uses a four-word handle. The trait is sealed.
-/// [`INLINE_CAPACITY`](crate::Vector::INLINE_CAPACITY) also depends on the element type.
+/// [`INLINE_CAPACITY`](crate::Vec::INLINE_CAPACITY) also depends on the element type.
 #[allow(
   private_bounds,
   reason = "the backing arrays are private to the layout"
@@ -54,7 +54,7 @@ const fn handle_bytes(budget: usize) -> usize {
 }
 
 /// Maps an array of `N` bytes to the type-level handle size used by
-/// [`VectorN`](crate::VectorN) and [`VectorMutN`](crate::VectorMutN).
+/// [`VecN`](crate::VecN) and [`VecMutN`](crate::VecMutN).
 ///
 /// Use `where [u8; N]: AssocInlineSize` in code generic over `const N: usize`.
 pub trait AssocInlineSize {
@@ -66,11 +66,11 @@ pub trait AssocInlineSize {
 // `class!` implements them for each budget by the class of its handle, and the
 // conversions in `traits` take them as bounds.
 pub(super) mod class {
-  /// A budget whose `VectorMut::freeze` cannot fail, so that its byte buffer
-  /// converts into a `Vector` with `From`.
+  /// A budget whose `VecMut::freeze` cannot fail, so that its byte buffer
+  /// converts into a `Vec` with `From`.
   pub trait InfallibleFreeze {}
 
-  /// A budget whose `VectorMut` can grow into a heap window, so that a byte
+  /// A budget whose `VecMut` can grow into a heap window, so that a byte
   /// buffer converts from any slice with `From`.
   #[cfg(any(feature = "std", feature = "alloc"))]
   pub trait Growable {}
@@ -155,7 +155,7 @@ include!(concat!(env!("OUT_DIR"), "/sizes.rs"));
   reason = "Rust 1.85 does not count calls from anonymous constants as use"
 )]
 const fn verify_size<S: InlineSize>(budget: usize) {
-  use crate::{Vector, VectorMut};
+  use crate::{Vec, VecMut};
 
   let bytes = S::HANDLE_BYTES;
   let payload = size_of::<S::Payload>();
@@ -194,14 +194,14 @@ const fn verify_size<S: InlineSize>(budget: usize) {
   assert!(core::mem::offset_of!(Layout<u8, S>, payload) == 0);
   assert!(core::mem::offset_of!(Layout<u8, S>, cursor) == payload);
   assert!(core::mem::offset_of!(Layout<u8, S>, tag) == bytes - 1);
-  assert!(align_of::<Vector<u8, S>>() == align_of::<usize>());
-  assert!(align_of::<VectorMut<u8, S>>() == align_of::<usize>());
-  assert!(size_of::<Vector<u8, S>>() == bytes);
-  assert!(size_of::<Option<Vector<u8, S>>>() == bytes);
-  assert!(size_of::<VectorMut<u8, S>>() == bytes);
-  assert!(size_of::<Option<VectorMut<u8, S>>>() == bytes);
+  assert!(align_of::<Vec<u8, S>>() == align_of::<usize>());
+  assert!(align_of::<VecMut<u8, S>>() == align_of::<usize>());
+  assert!(size_of::<Vec<u8, S>>() == bytes);
+  assert!(size_of::<Option<Vec<u8, S>>>() == bytes);
+  assert!(size_of::<VecMut<u8, S>>() == bytes);
+  assert!(size_of::<Option<VecMut<u8, S>>>() == bytes);
   if !cfg!(any(feature = "std", feature = "alloc")) || budget == size_of::<usize>() {
-    assert!(!core::mem::needs_drop::<VectorMut<u8, S>>());
+    assert!(!core::mem::needs_drop::<VecMut<u8, S>>());
   }
 }
 
@@ -606,7 +606,7 @@ impl<S: InlineSize> Layout<u8, S> {
   }
 }
 
-// A bare Layout describes a window. Its enclosing Vector manages the external owner.
+// A bare Layout describes a window. Its enclosing Vec manages the external owner.
 impl<T, S: InlineSize> Layout<T, S> {
   const fn set_external_len(&mut self, len: usize, kind: NonZeroU8) {
     assert!(Self::FITS_EXTERNAL);
