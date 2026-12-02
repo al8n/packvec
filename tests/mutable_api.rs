@@ -1,4 +1,5 @@
 use packvec::{VecMut, VecMutN, WritableSize, typenum};
+#[cfg(any(feature = "std", feature = "alloc"))]
 use std::vec::Vec as StdVec;
 
 #[test]

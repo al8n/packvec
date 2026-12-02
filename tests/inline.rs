@@ -2,6 +2,7 @@ use packvec::{
   AssocInlineSize, InlineSize, MAX_HANDLE_BYTES, Vec, VecMut, VecMutN, VecN,
   typenum::{Sum, U0, U8, U24, U4096, Unsigned},
 };
+#[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
 use std::vec::Vec as StdVec;
 
 #[test]

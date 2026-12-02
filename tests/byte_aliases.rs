@@ -4,6 +4,7 @@ use core::cmp::Ordering::{self, Equal, Greater, Less};
 use packvec::{
   Bytes, BytesMut, BytesMutN, BytesN, DefaultSize, InlineSize, Vec, VecMut, VecMutN, VecN,
 };
+#[cfg(any(feature = "std", feature = "alloc"))]
 use std::vec::Vec as StdVec;
 
 // Checks `==` and `partial_cmp` in both directions between a handle and another value.
