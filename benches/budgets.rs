@@ -7,9 +7,9 @@ mod ownership {
     BatchSize, Bencher, BenchmarkGroup, BenchmarkId, Criterion, measurement::WallTime,
   };
   use packvec::{
-    AssocInlineSize, DefaultSize, InlineSize, LocalVector, Vector, VectorMut, VectorN,
-    typenum::Unsigned,
+    AssocInlineSize, DefaultSize, InlineSize, LocalVec, Vec, VecMut, VecN, typenum::Unsigned,
   };
+  use std::vec::Vec as StdVec;
   use std::{hint::black_box, mem::size_of, ops::Range, rc::Rc};
 
   // A timed result is written to a stack temporary or an output slot whose alignment would
@@ -31,22 +31,22 @@ mod ownership {
     values
   };
 
-  fn input(len: usize) -> Vec<u8> {
-    let mut values = Vec::with_capacity(len);
+  fn input(len: usize) -> StdVec<u8> {
+    let mut values = StdVec::with_capacity(len);
     values.extend_from_slice(&CONTENTS[..len]);
     values
   }
 
   trait Handle: Clone + Sized {
-    fn from_vec(values: Vec<u8>) -> Result<Self, Vec<u8>>;
+    fn from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>>;
     fn as_bytes(&self) -> &[u8];
     fn is_unique(&self) -> bool;
     fn range(&self, range: Range<usize>) -> Self;
-    fn into_vec(self) -> Vec<u8>;
+    fn into_vec(self) -> StdVec<u8>;
   }
 
-  impl<S: InlineSize> Handle for Vector<u8, S> {
-    fn from_vec(values: Vec<u8>) -> Result<Self, Vec<u8>> {
+  impl<S: InlineSize> Handle for Vec<u8, S> {
+    fn from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>> {
       Self::try_from_vec(values)
     }
     fn as_bytes(&self) -> &[u8] {
@@ -58,13 +58,13 @@ mod ownership {
     fn range(&self, range: Range<usize>) -> Self {
       self.slice(range)
     }
-    fn into_vec(self) -> Vec<u8> {
+    fn into_vec(self) -> StdVec<u8> {
       self.try_into_vec().expect("unique vector")
     }
   }
 
   impl Handle for Bytes {
-    fn from_vec(values: Vec<u8>) -> Result<Self, Vec<u8>> {
+    fn from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>> {
       Ok(Self::from(values))
     }
     fn as_bytes(&self) -> &[u8] {
@@ -76,27 +76,27 @@ mod ownership {
     fn range(&self, range: Range<usize>) -> Self {
       self.slice(range)
     }
-    fn into_vec(self) -> Vec<u8> {
-      Vec::from(self)
+    fn into_vec(self) -> StdVec<u8> {
+      StdVec::from(self)
     }
   }
 
-  // `N = 0`'s own constructor, `From<Vec<T>>`, which reaches `adopt_wide_vec` as `try_from_vec`
-  // does. The row keeps the name it had when the constructor was `TryFrom<Vec<T>>`. `Bytes` has no
-  // fallible or shared-vector constructor: its nearest equivalent is `Bytes::from(Vec<u8>)`, the
+  // `N = 0`'s own constructor, `From<std::vec::Vec<T>>`, which reaches `adopt_wide_vec` as `try_from_vec`
+  // does. The row keeps the name it had when the constructor was `TryFrom<std::vec::Vec<T>>`. `Bytes` has no
+  // fallible or shared-vector constructor: its nearest equivalent is `Bytes::from(std::vec::Vec<u8>)`, the
   // same body as its `from_vec`.
   trait Adopt: Handle {
-    fn try_from_vec(values: Vec<u8>) -> Result<Self, Vec<u8>>;
+    fn try_from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>>;
   }
 
-  impl Adopt for Vector<u8, packvec::typenum::U0> {
-    fn try_from_vec(values: Vec<u8>) -> Result<Self, Vec<u8>> {
+  impl Adopt for Vec<u8, packvec::typenum::U0> {
+    fn try_from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>> {
       Ok(Self::from(values))
     }
   }
 
   impl Adopt for Bytes {
-    fn try_from_vec(values: Vec<u8>) -> Result<Self, Vec<u8>> {
+    fn try_from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>> {
       Ok(Self::from(values))
     }
   }
@@ -147,7 +147,7 @@ mod ownership {
     drop(window);
 
     // Separately check the unique consuming path and retained allocation when
-    // construction adopted the Vec; inline storage is equally valid here.
+    // construction adopted the std::vec::Vec; inline storage is equally valid here.
     let values = input(len);
     let pointer = values.as_ptr();
     let unique = T::from_vec(values).expect("preflight accepted this input");
@@ -255,9 +255,9 @@ mod ownership {
 
   // `N = 0` and `Bytes` are the same size, so one padding serves both.
   fn adoption<const PAD: usize>(group: &mut BenchmarkGroup<'_, WallTime>) {
-    let label = format!("n_0_handle_{}", size_of::<VectorN<u8, 0>>());
+    let label = format!("n_0_handle_{}", size_of::<VecN<u8, 0>>());
     for len in [0, 7, 64] {
-      adopt_cases::<VectorN<u8, 0>, PAD>(group, &label, len);
+      adopt_cases::<VecN<u8, 0>, PAD>(group, &label, len);
       adopt_cases::<Bytes, PAD>(group, "bytes", len);
     }
   }
@@ -267,23 +267,23 @@ mod ownership {
     [u8; N]: AssocInlineSize,
   {
     let expected = if N == 0 { size_of::<Bytes>() } else { N };
-    assert_eq!(size_of::<VectorN<u8, N>>(), expected);
-    assert_eq!(size_of::<Option<VectorN<u8, N>>>(), expected);
+    assert_eq!(size_of::<VecN<u8, N>>(), expected);
+    assert_eq!(size_of::<Option<VecN<u8, N>>>(), expected);
   }
 
   fn budget<const N: usize, const PAD: usize>(group: &mut BenchmarkGroup<'_, WallTime>)
   where
     [u8; N]: AssocInlineSize,
   {
-    let label = format!("n_{N}_handle_{}", size_of::<VectorN<u8, N>>());
+    let label = format!("n_{N}_handle_{}", size_of::<VecN<u8, N>>());
     for len in [7, 64] {
-      cases::<VectorN<u8, N>, PAD>(group, &label, len);
+      cases::<VecN<u8, N>, PAD>(group, &label, len);
     }
     if N == 0 {
-      cases::<VectorN<u8, N>, PAD>(group, &label, 0);
+      cases::<VecN<u8, N>, PAD>(group, &label, 0);
     }
     if N == size_of::<usize>() {
-      cases::<VectorN<u8, N>, PAD>(group, &label, 3);
+      cases::<VecN<u8, N>, PAD>(group, &label, 3);
     }
   }
 
@@ -293,8 +293,8 @@ mod ownership {
   // same input. An id's operation is `{form}/{method}`, `{form}` being the name of the panicking
   // method, so that the summary prints the two rows of a pair in adjacent columns. A twin's result
   // is unwrapped with `expect`. A group times one handle type at the default budget, and every
-  // input holds `TWIN_LEN` elements: a shared heap window for `Vector` and `LocalVector`, and for
-  // `VectorMut` a heap buffer with room for as many again, so that no append grows it.
+  // input holds `TWIN_LEN` elements: a shared heap window for `Vec` and `LocalVec`, and for
+  // `VecMut` a heap buffer with room for as many again, so that no append grows it.
   const TWIN_LEN: usize = 64;
   const TWIN_AT: usize = TWIN_LEN / 2;
   const TWIN_RANGE: Range<usize> = 1..TWIN_LEN - 1;
@@ -350,11 +350,11 @@ mod ownership {
   }
 
   fn vector_twins(c: &mut Criterion) {
-    let label = twin_label::<Vector<u8>>();
+    let label = twin_label::<Vec<u8>>();
     let bytes: &[u8] = &TWIN_BYTES;
     let values = input(TWIN_LEN);
     let pointer = values.as_ptr();
-    let source = Vector::<u8>::try_from_vec(values).expect("the default budget adopts a vector");
+    let source = Vec::<u8>::try_from_vec(values).expect("the default budget adopts a vector");
     assert_eq!(source.as_slice().as_ptr(), pointer);
     // The first clone shares the allocation, so that no row pays for it.
     let peer = source.clone();
@@ -386,7 +386,7 @@ mod ownership {
           b,
           bytes,
           #[inline(always)]
-          |values| Vector::<u8>::copy_from_slice(values),
+          |values| Vec::<u8>::copy_from_slice(values),
         );
       },
     );
@@ -400,9 +400,7 @@ mod ownership {
           b,
           bytes,
           #[inline(always)]
-          |values| {
-            Vector::<u8>::try_copy_from_slice(values).expect("shared storage holds the bytes")
-          },
+          |values| Vec::<u8>::try_copy_from_slice(values).expect("shared storage holds the bytes"),
         );
       },
     );
@@ -483,22 +481,22 @@ mod ownership {
   }
 
   // A heap buffer of `TWIN_LEN` bytes with room for as many again.
-  fn twin_buffer() -> VectorMut<u8> {
-    let mut values = Vec::with_capacity(2 * TWIN_LEN);
+  fn twin_buffer() -> VecMut<u8> {
+    let mut values = StdVec::with_capacity(2 * TWIN_LEN);
     values.extend_from_slice(&TWIN_BYTES);
-    VectorMut::<u8>::try_from_vec(values).expect("the default budget adopts a vector")
+    VecMut::<u8>::try_from_vec(values).expect("the default budget adopts a vector")
   }
 
   // `twin_buffer` with the range to copy beside it. The bounds come from the batch, not from two
   // `black_box` slots in the timed closure. Two adjacent slots are reloaded as one pair, and an
   // Apple core stalls on a pair that straddles a 16-byte boundary behind its two stores, which
   // made the two forms differ by where the compiler happened to put the slots.
-  fn twin_range_buffer() -> (VectorMut<u8>, Range<usize>) {
+  fn twin_range_buffer() -> (VecMut<u8>, Range<usize>) {
     (twin_buffer(), black_box(0..TWIN_LEN))
   }
 
   fn vector_mut_twins(c: &mut Criterion) {
-    let label = twin_label::<VectorMut<u8>>();
+    let label = twin_label::<VecMut<u8>>();
     let bytes: &[u8] = &TWIN_BYTES;
     let buffer = twin_buffer();
     assert_eq!(buffer.as_slice(), bytes);
@@ -682,7 +680,7 @@ mod ownership {
         b,
         || (),
         #[inline(always)]
-        |_| VectorMut::<u8>::with_capacity(black_box(TWIN_LEN)),
+        |_| VecMut::<u8>::with_capacity(black_box(TWIN_LEN)),
       );
     });
     twin(
@@ -695,7 +693,7 @@ mod ownership {
           b,
           || (),
           #[inline(always)]
-          |_| VectorMut::<u8>::try_with_capacity(black_box(TWIN_LEN)).expect("allocates"),
+          |_| VecMut::<u8>::try_with_capacity(black_box(TWIN_LEN)).expect("allocates"),
         );
       },
     );
@@ -704,7 +702,7 @@ mod ownership {
         b,
         || (),
         #[inline(always)]
-        |_| VectorMut::<u8>::zeroed(black_box(TWIN_LEN)),
+        |_| VecMut::<u8>::zeroed(black_box(TWIN_LEN)),
       );
     });
     twin(&mut group, "zeroed", "try_zeroed", &label, |b| {
@@ -712,15 +710,15 @@ mod ownership {
         b,
         || (),
         #[inline(always)]
-        |_| VectorMut::<u8>::try_zeroed(black_box(TWIN_LEN)).expect("allocates"),
+        |_| VecMut::<u8>::try_zeroed(black_box(TWIN_LEN)).expect("allocates"),
       );
     });
     group.finish();
   }
 
   fn local_vector_twins(c: &mut Criterion) {
-    let label = twin_label::<LocalVector<u8>>();
-    let source = LocalVector::<u8>::from_rc(Rc::from(&TWIN_BYTES[..]));
+    let label = twin_label::<LocalVec<u8>>();
+    let source = LocalVec::<u8>::from_rc(Rc::from(&TWIN_BYTES[..]));
     assert_eq!(source.as_slice(), &TWIN_BYTES[..]);
     let mut group = c.benchmark_group("budgets_twins_local_vector");
     twin(&mut group, "advance", "advance", &label, |b| {
@@ -775,7 +773,7 @@ mod ownership {
     }
     macro_rules! register_sizes {
       ($group:ident; $($n:literal),+ $(,)?) => {
-        $(budget::<$n, { STRIDE - size_of::<VectorN<u8, $n>>() }>(&mut $group);)+
+        $(budget::<$n, { STRIDE - size_of::<VecN<u8, $n>>() }>(&mut $group);)+
       };
     }
     macro_rules! register_native_sizes {

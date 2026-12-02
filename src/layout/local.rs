@@ -21,21 +21,21 @@ use std::rc::Rc;
 ///
 /// ```compile_fail
 /// fn send<T: Send>() {}
-/// send::<packvec::LocalVector<u8>>();
+/// send::<packvec::LocalVec<u8>>();
 /// ```
 ///
 /// ```compile_fail
 /// fn sync<T: Sync>() {}
-/// sync::<packvec::LocalVector<u8>>();
+/// sync::<packvec::LocalVec<u8>>();
 /// ```
 #[repr(transparent)]
-pub struct LocalVector<T, S: InlineSize = DefaultSize> {
+pub struct LocalVec<T, S: InlineSize = DefaultSize> {
   layout: Layout<T, S>,
   _owner: PhantomData<Rc<[T]>>,
 }
 
 /// A thread-local shared vector with byte budget `N`.
-pub type LocalVectorN<T, const N: usize> = LocalVector<T, <[u8; N] as AssocInlineSize>::Size>;
+pub type LocalVecN<T, const N: usize> = LocalVec<T, <[u8; N] as AssocInlineSize>::Size>;
 
 // Odd owner words encode the hidden prefix and suffix of a directly held
 // Rc<[T]>. Even words are real Rc::into_raw pointers to aligned metadata.
@@ -55,7 +55,7 @@ enum Backing<T> {
   Indirect(*const Owner<T>),
 }
 
-impl<T> LocalVector<T> {
+impl<T> LocalVec<T> {
   /// Takes a reference to the original `Rc` allocation in a four-word handle.
   ///
   /// # Panics
@@ -67,7 +67,7 @@ impl<T> LocalVector<T> {
   }
 }
 
-impl<T, S: InlineSize> LocalVector<T, S> {
+impl<T, S: InlineSize> LocalVec<T, S> {
   /// Adopts an existing strong reference without copying or allocating.
   /// Returns the original `Rc` if the handle is smaller than three words
   /// or the slice contains more than `isize::MAX` elements.
@@ -88,7 +88,7 @@ impl<T, S: InlineSize> LocalVector<T, S> {
   }
 
   fn owner_word(&self) -> *const () {
-    // SAFETY: LocalVector only constructs external descriptors. Its owner
+    // SAFETY: LocalVec only constructs external descriptors. Its owner
     // word never changes through a shared reference.
     unsafe { (*self.layout.external_ptr()).owner }
   }
@@ -291,7 +291,7 @@ impl<T, S: InlineSize> LocalVector<T, S> {
   }
 }
 
-impl<T, S: InlineSize> TryFrom<Rc<[T]>> for LocalVector<T, S> {
+impl<T, S: InlineSize> TryFrom<Rc<[T]>> for LocalVec<T, S> {
   type Error = Rc<[T]>;
 
   fn try_from(values: Rc<[T]>) -> Result<Self, Self::Error> {
@@ -299,7 +299,7 @@ impl<T, S: InlineSize> TryFrom<Rc<[T]>> for LocalVector<T, S> {
   }
 }
 
-impl<T, S: InlineSize> Clone for LocalVector<T, S> {
+impl<T, S: InlineSize> Clone for LocalVec<T, S> {
   fn clone(&self) -> Self {
     // SAFETY: The source pins the allocation that produced this raw pointer.
     // The new descriptor owns exactly the additional reference taken here.
@@ -316,7 +316,7 @@ impl<T, S: InlineSize> Clone for LocalVector<T, S> {
   }
 }
 
-impl<T, S: InlineSize> Drop for LocalVector<T, S> {
+impl<T, S: InlineSize> Drop for LocalVec<T, S> {
   fn drop(&mut self) {
     // SAFETY: This descriptor owns exactly one reference of the selected
     // type. Releasing the original Rc drops all of its initialized elements.

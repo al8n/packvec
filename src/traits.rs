@@ -4,7 +4,7 @@
 
 #[cfg(not(any(feature = "std", feature = "alloc")))]
 use crate::TryPutError;
-use crate::{InlineSize, Vector, VectorMut, WritableSize, layout::class};
+use crate::{InlineSize, Vec, VecMut, WritableSize, layout::class};
 use core::{
   borrow::{Borrow, BorrowMut},
   cmp::Ordering,
@@ -14,9 +14,9 @@ use core::{
   slice,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
-use std::{string::String, vec::Vec};
+use std::{string::String, vec::Vec as StdVec};
 
-impl<T, S: InlineSize> Deref for Vector<T, S> {
+impl<T, S: InlineSize> Deref for Vec<T, S> {
   type Target = [T];
 
   #[inline]
@@ -25,21 +25,21 @@ impl<T, S: InlineSize> Deref for Vector<T, S> {
   }
 }
 
-impl<T, S: InlineSize> AsRef<[T]> for Vector<T, S> {
+impl<T, S: InlineSize> AsRef<[T]> for Vec<T, S> {
   #[inline]
   fn as_ref(&self) -> &[T] {
     self.as_slice()
   }
 }
 
-impl<T, S: InlineSize> Borrow<[T]> for Vector<T, S> {
+impl<T, S: InlineSize> Borrow<[T]> for Vec<T, S> {
   #[inline]
   fn borrow(&self) -> &[T] {
     self.as_slice()
   }
 }
 
-impl<T, S: InlineSize> Deref for VectorMut<T, S> {
+impl<T, S: InlineSize> Deref for VecMut<T, S> {
   type Target = [T];
 
   #[inline]
@@ -48,35 +48,35 @@ impl<T, S: InlineSize> Deref for VectorMut<T, S> {
   }
 }
 
-impl<T, S: InlineSize> DerefMut for VectorMut<T, S> {
+impl<T, S: InlineSize> DerefMut for VecMut<T, S> {
   #[inline]
   fn deref_mut(&mut self) -> &mut [T] {
     self.as_mut_slice()
   }
 }
 
-impl<T, S: InlineSize> AsRef<[T]> for VectorMut<T, S> {
+impl<T, S: InlineSize> AsRef<[T]> for VecMut<T, S> {
   #[inline]
   fn as_ref(&self) -> &[T] {
     self.as_slice()
   }
 }
 
-impl<T, S: InlineSize> AsMut<[T]> for VectorMut<T, S> {
+impl<T, S: InlineSize> AsMut<[T]> for VecMut<T, S> {
   #[inline]
   fn as_mut(&mut self) -> &mut [T] {
     self.as_mut_slice()
   }
 }
 
-impl<T, S: InlineSize> Borrow<[T]> for VectorMut<T, S> {
+impl<T, S: InlineSize> Borrow<[T]> for VecMut<T, S> {
   #[inline]
   fn borrow(&self) -> &[T] {
     self.as_slice()
   }
 }
 
-impl<T, S: InlineSize> BorrowMut<[T]> for VectorMut<T, S> {
+impl<T, S: InlineSize> BorrowMut<[T]> for VecMut<T, S> {
   #[inline]
   fn borrow_mut(&mut self) -> &mut [T] {
     self.as_mut_slice()
@@ -201,7 +201,7 @@ macro_rules! element_traits {
     compare_elements!(
       #[cfg(any(feature = "std", feature = "alloc"))]
       $handle,
-      Vec<T>,
+      StdVec<T>,
       |value| value.as_slice()
     );
     compare_text!($handle, str);
@@ -232,33 +232,33 @@ macro_rules! element_traits {
   };
 }
 
-element_traits!(Vector);
-element_traits!(VectorMut);
+element_traits!(Vec);
+element_traits!(VecMut);
 
-impl<T: PartialEq, S: InlineSize> PartialEq<VectorMut<T, S>> for Vector<T, S> {
+impl<T: PartialEq, S: InlineSize> PartialEq<VecMut<T, S>> for Vec<T, S> {
   #[inline]
-  fn eq(&self, other: &VectorMut<T, S>) -> bool {
+  fn eq(&self, other: &VecMut<T, S>) -> bool {
     self.as_slice() == other.as_slice()
   }
 }
 
-impl<T: PartialEq, S: InlineSize> PartialEq<Vector<T, S>> for VectorMut<T, S> {
+impl<T: PartialEq, S: InlineSize> PartialEq<Vec<T, S>> for VecMut<T, S> {
   #[inline]
-  fn eq(&self, other: &Vector<T, S>) -> bool {
+  fn eq(&self, other: &Vec<T, S>) -> bool {
     self.as_slice() == other.as_slice()
   }
 }
 
-impl<T: PartialOrd, S: InlineSize> PartialOrd<VectorMut<T, S>> for Vector<T, S> {
+impl<T: PartialOrd, S: InlineSize> PartialOrd<VecMut<T, S>> for Vec<T, S> {
   #[inline]
-  fn partial_cmp(&self, other: &VectorMut<T, S>) -> Option<Ordering> {
+  fn partial_cmp(&self, other: &VecMut<T, S>) -> Option<Ordering> {
     self.as_slice().partial_cmp(other.as_slice())
   }
 }
 
-impl<T: PartialOrd, S: InlineSize> PartialOrd<Vector<T, S>> for VectorMut<T, S> {
+impl<T: PartialOrd, S: InlineSize> PartialOrd<Vec<T, S>> for VecMut<T, S> {
   #[inline]
-  fn partial_cmp(&self, other: &Vector<T, S>) -> Option<Ordering> {
+  fn partial_cmp(&self, other: &Vec<T, S>) -> Option<Ordering> {
     self.as_slice().partial_cmp(other.as_slice())
   }
 }
@@ -268,15 +268,15 @@ impl<T: PartialOrd, S: InlineSize> PartialOrd<Vector<T, S>> for VectorMut<T, S> 
 /// For bytes that is a list of numbers, where `bytes::Bytes` prints `b"…"`. That text is one call
 /// away through `Deref`, with `<[u8]>::escape_ascii`. Its escapes differ from those of `bytes`:
 /// `\x00` where `bytes` prints `\0`, and `\'` where it prints `'`.
-impl<T: fmt::Debug, S: InlineSize> fmt::Debug for Vector<T, S> {
+impl<T: fmt::Debug, S: InlineSize> fmt::Debug for Vec<T, S> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     fmt::Debug::fmt(self.as_slice(), f)
   }
 }
 
-/// Formats the elements as a list, as `[T]` does. The `Debug` of [`Vector`] says how to print
+/// Formats the elements as a list, as `[T]` does. The `Debug` of [`Vec`] says how to print
 /// bytes as text.
-impl<T: fmt::Debug, S: InlineSize> fmt::Debug for VectorMut<T, S> {
+impl<T: fmt::Debug, S: InlineSize> fmt::Debug for VecMut<T, S> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     fmt::Debug::fmt(self.as_slice(), f)
   }
@@ -291,7 +291,7 @@ impl<T: fmt::Debug, S: InlineSize> fmt::Debug for VectorMut<T, S> {
 ///
 /// One departure from `bytes`: an allocation that the allocator refuses returns [`fmt::Error`]
 /// here, where `bytes` aborts.
-impl<S: InlineSize> fmt::Write for VectorMut<u8, S> {
+impl<S: InlineSize> fmt::Write for VecMut<u8, S> {
   #[inline]
   fn write_str(&mut self, text: &str) -> fmt::Result {
     self
@@ -300,7 +300,7 @@ impl<S: InlineSize> fmt::Write for VectorMut<u8, S> {
   }
 }
 
-impl<'a, T, S: InlineSize> IntoIterator for &'a Vector<T, S> {
+impl<'a, T, S: InlineSize> IntoIterator for &'a Vec<T, S> {
   type Item = &'a T;
   type IntoIter = slice::Iter<'a, T>;
 
@@ -310,7 +310,7 @@ impl<'a, T, S: InlineSize> IntoIterator for &'a Vector<T, S> {
   }
 }
 
-impl<'a, T, S: InlineSize> IntoIterator for &'a VectorMut<T, S> {
+impl<'a, T, S: InlineSize> IntoIterator for &'a VecMut<T, S> {
   type Item = &'a T;
   type IntoIter = slice::Iter<'a, T>;
 
@@ -320,7 +320,7 @@ impl<'a, T, S: InlineSize> IntoIterator for &'a VectorMut<T, S> {
   }
 }
 
-impl<'a, T, S: InlineSize> IntoIterator for &'a mut VectorMut<T, S> {
+impl<'a, T, S: InlineSize> IntoIterator for &'a mut VecMut<T, S> {
   type Item = &'a mut T;
   type IntoIter = slice::IterMut<'a, T>;
 
@@ -330,14 +330,14 @@ impl<'a, T, S: InlineSize> IntoIterator for &'a mut VectorMut<T, S> {
   }
 }
 
-/// Borrows the static slice without copying, as [`Vector::from_static`] does.
+/// Borrows the static slice without copying, as [`Vec::from_static`] does.
 ///
 /// # Panics
 ///
 /// Panics where `from_static` panics: for a slice of zero-sized elements longer than
 /// `isize::MAX`, which the handle cannot describe, as the conversions of the standard library
-/// panic on a capacity overflow. [`Vector::try_from_static`] returns the slice instead.
-impl<T: Sync> From<&'static [T]> for Vector<T> {
+/// panic on a capacity overflow. [`Vec::try_from_static`] returns the slice instead.
+impl<T: Sync> From<&'static [T]> for Vec<T> {
   #[inline]
   #[track_caller]
   fn from(values: &'static [T]) -> Self {
@@ -345,17 +345,17 @@ impl<T: Sync> From<&'static [T]> for Vector<T> {
   }
 }
 
-/// Borrows the bytes of the static text without copying, as [`Vector::from_static`] does.
-impl From<&'static str> for Vector<u8> {
+/// Borrows the bytes of the static text without copying, as [`Vec::from_static`] does.
+impl From<&'static str> for Vec<u8> {
   #[inline]
   fn from(text: &'static str) -> Self {
     Self::from_static(text.as_bytes())
   }
 }
 
-/// Keeps the string's allocation, as the conversion from `Vec<u8>` does.
+/// Keeps the string's allocation, as the conversion from `std::vec::Vec<u8>` does.
 #[cfg(packvec_atomic)]
-impl From<String> for Vector<u8> {
+impl From<String> for Vec<u8> {
   #[inline]
   fn from(text: String) -> Self {
     Self::from(text.into_bytes())
@@ -386,19 +386,19 @@ impl From<String> for Vector<u8> {
 /// const TWO_WORDS: usize = 2 * size_of::<usize>();
 /// let frozen = BytesN::<TWO_WORDS>::from(BytesMutN::<TWO_WORDS>::new());
 /// ```
-impl<S: WritableSize<u8> + class::InfallibleFreeze> From<VectorMut<u8, S>> for Vector<u8, S> {
+impl<S: WritableSize<u8> + class::InfallibleFreeze> From<VecMut<u8, S>> for Vec<u8, S> {
   #[inline]
   #[track_caller]
-  fn from(buffer: VectorMut<u8, S>) -> Self {
+  fn from(buffer: VecMut<u8, S>) -> Self {
     buffer.freeze()
   }
 }
 
 /// Moves the elements into a vector, as the buffer's `into_vec` method does.
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<T, S: InlineSize> From<VectorMut<T, S>> for Vec<T> {
+impl<T, S: InlineSize> From<VecMut<T, S>> for StdVec<T> {
   #[inline]
-  fn from(buffer: VectorMut<T, S>) -> Self {
+  fn from(buffer: VecMut<T, S>) -> Self {
     buffer.into_vec()
   }
 }
@@ -410,7 +410,7 @@ impl<T, S: InlineSize> From<VectorMut<T, S>> for Vec<T> {
 /// `TryFrom<&[u8]>`, and `try_copy_from_slice` returns an error past its inline capacity. Without
 /// `alloc` and `std` no buffer grows, and every budget has `TryFrom<&[u8]>` in place of this
 /// conversion. Where the allocator refuses the memory, this conversion panics or aborts as the
-/// conversions of `Vec` do, and `try_copy_from_slice` returns the refusal.
+/// conversions of `std::vec::Vec` do, and `try_copy_from_slice` returns the refusal.
 ///
 /// ```
 /// use packvec::BytesMutN;
@@ -427,7 +427,7 @@ impl<T, S: InlineSize> From<VectorMut<T, S>> for Vec<T> {
 /// let buffer = BytesMutN::<ONE_WORD>::from(&b"bytes"[..]);
 /// ```
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<S: WritableSize<u8> + class::Growable> From<&[u8]> for VectorMut<u8, S> {
+impl<S: WritableSize<u8> + class::Growable> From<&[u8]> for VecMut<u8, S> {
   #[track_caller]
   fn from(bytes: &[u8]) -> Self {
     let mut buffer = Self::new();
@@ -439,7 +439,7 @@ impl<S: WritableSize<u8> + class::Growable> From<&[u8]> for VectorMut<u8, S> {
 /// Copies the bytes of the text into a new buffer, as the conversion from `&[u8]` does, on the
 /// same budgets.
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<S: WritableSize<u8> + class::Growable> From<&str> for VectorMut<u8, S> {
+impl<S: WritableSize<u8> + class::Growable> From<&str> for VecMut<u8, S> {
   #[inline]
   #[track_caller]
   fn from(text: &str) -> Self {
@@ -454,7 +454,7 @@ impl<S: WritableSize<u8> + class::Growable> From<&str> for VectorMut<u8, S> {
 /// Without `alloc` and `std` no buffer can grow, so every budget has this conversion in place of
 /// `From<&[u8]>`, which only the budgets that can grow have, with either feature.
 #[cfg(not(any(feature = "std", feature = "alloc")))]
-impl<S: WritableSize<u8>> TryFrom<&[u8]> for VectorMut<u8, S> {
+impl<S: WritableSize<u8>> TryFrom<&[u8]> for VecMut<u8, S> {
   type Error = TryPutError;
 
   fn try_from(bytes: &[u8]) -> Result<Self, TryPutError> {
@@ -469,7 +469,7 @@ impl<S: WritableSize<u8>> TryFrom<&[u8]> for VectorMut<u8, S> {
 
 /// Copies the bytes of the text into a new buffer, as the conversion from `&[u8]` does.
 #[cfg(not(any(feature = "std", feature = "alloc")))]
-impl<S: WritableSize<u8>> TryFrom<&str> for VectorMut<u8, S> {
+impl<S: WritableSize<u8>> TryFrom<&str> for VecMut<u8, S> {
   type Error = TryPutError;
 
   #[inline]
@@ -478,7 +478,7 @@ impl<S: WritableSize<u8>> TryFrom<&str> for VectorMut<u8, S> {
   }
 }
 
-/// Collects the elements into a [`VectorMut`] and freezes it.
+/// Collects the elements into a [`VecMut`] and freezes it.
 ///
 /// # Panics
 ///
@@ -486,8 +486,8 @@ impl<S: WritableSize<u8>> TryFrom<&str> for VectorMut<u8, S> {
 /// heap storage needs shared ownership, which targets without pointer-width atomics get only with
 /// the `extra-platforms` feature. `try_extend` and `try_freeze` on a new buffer report either
 /// failure instead.
-impl<T: Send + Sync, S: WritableSize<T>> FromIterator<T> for Vector<T, S> {
+impl<T: Send + Sync, S: WritableSize<T>> FromIterator<T> for Vec<T, S> {
   fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-    iter.into_iter().collect::<VectorMut<T, S>>().freeze()
+    iter.into_iter().collect::<VecMut<T, S>>().freeze()
   }
 }

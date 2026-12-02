@@ -1,5 +1,5 @@
 use super::vector::{self, AtomicPtr, VecHeader};
-use super::{HandleWord, InlineSize, Layout, Vector, VectorMut, Window};
+use super::{HandleWord, InlineSize, Layout, Vec, VecMut, Window};
 use core::{
   mem::{ManuallyDrop, MaybeUninit},
   num::NonZeroU8,
@@ -7,7 +7,7 @@ use core::{
   ptr, slice,
   sync::atomic::Ordering,
 };
-use std::{boxed::Box, vec::Vec};
+use std::{boxed::Box, vec::Vec as StdVec};
 
 // The last address byte is always nonzero. The low field is the visible
 // length. A full descriptor stores the original pointer's low bit. A window
@@ -101,7 +101,7 @@ impl<T, S: InlineSize> Layout<T, S> {
     layout
   }
 
-  pub(super) fn two_word_vec<const INLINE_EMPTY: bool>(mut values: Vec<T>) -> Self {
+  pub(super) fn two_word_vec<const INLINE_EMPTY: bool>(mut values: StdVec<T>) -> Self {
     let len = values.len();
     if values.capacity() != len {
       return Self::two_words(Self::two_word_spare(values), window(0, len));
@@ -124,14 +124,14 @@ impl<T, S: InlineSize> Layout<T, S> {
   }
 
   // A vector with spare capacity places its header out of line. Inlined into
-  // two_word_vec, the placement kept a second stack copy of the Vec, and the
+  // two_word_vec, the placement kept a second stack copy of the std::vec::Vec, and the
   // exact path then loaded its pointer and length with one pair load whose
   // halves came from two different stores. It returns the header pointer
   // alone: returning the handle sent the exact path's handle through the
   // call's return slot, a store and a reload, where both paths build it
   // in registers.
   #[inline(never)]
-  fn two_word_spare(values: Vec<T>) -> *mut () {
+  fn two_word_spare(values: StdVec<T>) -> *mut () {
     vector::place_header(values).1.cast_mut()
   }
 
@@ -166,7 +166,7 @@ impl<T, S: InlineSize> Layout<T, S> {
     let slot = self.two_word_slot();
     let state = slot.load(Ordering::Acquire);
     let owner = if state.addr() & 1 != 0 {
-      // SAFETY: The candidate covers the entire input Vec with one reference
+      // SAFETY: The candidate covers the entire input std::vec::Vec with one reference
       // each for the borrowed source and the new peer. Raw state can only be
       // replaced by an aligned header. The source pins the winner on a race.
       unsafe { vector::publish(slot, state, Self::two_word_header(state, meta, 2)) }
@@ -191,13 +191,13 @@ impl<T, S: InlineSize> Layout<T, S> {
     *self = Self::two_words(owner, new_meta);
   }
 
-  unsafe fn take_two_word_original(&mut self, meta: usize) -> Option<Vec<T>> {
+  unsafe fn take_two_word_original(&mut self, meta: usize) -> Option<StdVec<T>> {
     let state = self.exclusive_state();
     if state.addr() & 1 != 0 {
-      // SAFETY: The caller suppresses Drop and transfers the original Vec.
+      // SAFETY: The caller suppresses Drop and transfers the original std::vec::Vec.
       // Raw state is always a full descriptor with the actual input capacity.
       let len = meta & MAX_LEN;
-      return Some(unsafe { Vec::from_raw_parts(raw_base(state, meta), len, len) });
+      return Some(unsafe { StdVec::from_raw_parts(raw_base(state, meta), len, len) });
     }
     // SAFETY: Only a successful take consumes this strong reference.
     unsafe { VecHeader::<T>::try_take(state) }
@@ -206,10 +206,10 @@ impl<T, S: InlineSize> Layout<T, S> {
   pub(super) unsafe fn drop_two_word(&mut self) {
     let state = self.exclusive_state();
     if state.addr() & 1 != 0 {
-      // SAFETY: The caller transfers the unpromoted Vec exactly once.
+      // SAFETY: The caller transfers the unpromoted std::vec::Vec exactly once.
       let meta = self.two_word_meta();
       let len = meta & MAX_LEN;
-      unsafe { drop(Vec::<T>::from_raw_parts(raw_base(state, meta), len, len)) };
+      unsafe { drop(StdVec::<T>::from_raw_parts(raw_base(state, meta), len, len)) };
     } else {
       // SAFETY: The descriptor transfers its owned reference to the header.
       unsafe { VecHeader::<T>::release(state) };
@@ -217,9 +217,9 @@ impl<T, S: InlineSize> Layout<T, S> {
   }
 }
 
-impl<T, S: InlineSize> Vector<T, S> {
+impl<T, S: InlineSize> Vec<T, S> {
   #[inline]
-  pub(super) fn take_two_word_vec(self) -> Result<Vec<T>, Self> {
+  pub(super) fn take_two_word_vec(self) -> Result<StdVec<T>, Self> {
     let mut this = ManuallyDrop::new(self);
     let tag = this.layout.tag.get();
     let exact = if tag & 0xc0 == SHORT || tag & 0xfe == EVEN_FULL {
@@ -244,7 +244,7 @@ impl<T, S: InlineSize> Vector<T, S> {
       (data.cast(), len, len)
     } else if tag == Layout::<T, S>::empty_inline().tag.get() {
       // The initial inline tag describes a zero endpoint and owns no elements.
-      return Ok(Vec::new());
+      return Ok(StdVec::new());
     } else {
       let words = ptr::from_ref(&*this).cast::<HandleWord>();
       // SAFETY: The first word, remaining body bytes and niche tag together
@@ -258,13 +258,17 @@ impl<T, S: InlineSize> Vector<T, S> {
       let mut values = ManuallyDrop::new(values);
       (values.as_mut_ptr(), values.len(), values.capacity())
     };
-    // SAFETY: Both paths return every original Vec part, transfer the sole
-    // ownership to this Vec and suppress the old descriptor's destructor.
-    Ok(unsafe { Vec::from_raw_parts(data, len, capacity) })
+    // SAFETY: Both paths return every original std::vec::Vec part, transfer the sole
+    // ownership to this std::vec::Vec and suppress the old descriptor's destructor.
+    Ok(unsafe { StdVec::from_raw_parts(data, len, capacity) })
   }
 
   #[inline(never)]
-  unsafe fn take_two_words(first: HandleWord, tail: *const u8, tag: NonZeroU8) -> Option<Vec<T>> {
+  unsafe fn take_two_words(
+    first: HandleWord,
+    tail: *const u8,
+    tag: NonZeroU8,
+  ) -> Option<StdVec<T>> {
     let mut copy = MaybeUninit::<Self>::uninit();
     let dest = copy.as_mut_ptr().cast::<u8>();
     // SAFETY: The caller supplies the entire live handle. Bytewise copying
@@ -294,7 +298,7 @@ impl<T, S: InlineSize> Vector<T, S> {
     Some(original)
   }
 
-  pub(super) fn take_two_word_mut(self) -> Result<VectorMut<T, S>, Self> {
+  pub(super) fn take_two_word_mut(self) -> Result<VecMut<T, S>, Self> {
     let mut this = ManuallyDrop::new(self);
     let meta = this.layout.two_word_meta();
     // SAFETY: On success, the mutable window owns the complete original
@@ -304,7 +308,7 @@ impl<T, S: InlineSize> Vector<T, S> {
     };
     let start = start(meta);
     let range = start..start + (meta & MAX_LEN);
-    Ok(VectorMut::from_window(
+    Ok(VecMut::from_window(
       Window::from_vec(original).keep_range(range),
     ))
   }
@@ -313,10 +317,11 @@ impl<T, S: InlineSize> Vector<T, S> {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::VectorN;
+  use crate::VecN;
   use std::vec;
+  use std::vec::Vec as StdVec;
 
-  type TwoWord<T> = VectorN<T, { 2 * size_of::<usize>() }>;
+  type TwoWord<T> = VecN<T, { 2 * size_of::<usize>() }>;
 
   #[test]
   fn two_word_full_take_preserves_the_input_allocation() {
@@ -335,7 +340,7 @@ mod tests {
       (64, 1),
       (64, 64),
     ] {
-      let mut values = Vec::with_capacity(len + spare);
+      let mut values = StdVec::with_capacity(len + spare);
       values.extend(0..len);
       let (base, capacity) = (values.as_ptr(), values.capacity());
       let mut vector = TwoWord::try_from_vec(values).unwrap();
@@ -367,7 +372,7 @@ mod tests {
       for len in [0, 1, 64, 65] {
         for spare in [0, 1, 3, 4, 9] {
           for recover in [false, true] {
-            let mut values = Vec::with_capacity(len + spare);
+            let mut values = StdVec::with_capacity(len + spare);
             values.resize(len, element);
             let (base, capacity) = (values.as_ptr(), values.capacity());
             // The spare count selects the owner only at this exact capacity.
@@ -506,7 +511,7 @@ mod tests {
     }
 
     let referent = 19;
-    let mut original = Vec::with_capacity(32);
+    let mut original = StdVec::with_capacity(32);
     original.extend((0..6).map(|n| Padded {
       n,
       reference: &referent,
@@ -533,7 +538,7 @@ mod tests {
     let recovered = writable.into_vec();
     assert_eq!((recovered.as_ptr(), recovered.capacity()), (base, capacity));
     assert_eq!(
-      recovered.iter().map(|v| v.n).collect::<Vec<_>>(),
+      recovered.iter().map(|v| v.n).collect::<StdVec<_>>(),
       [2, 42, 4]
     );
   }
@@ -544,7 +549,7 @@ mod tests {
     if !vector::AVAILABLE {
       return;
     }
-    let mut original = Vec::with_capacity(64);
+    let mut original = StdVec::with_capacity(64);
     original.extend(0..64);
     let (base, capacity) = (original.as_ptr(), original.capacity());
     let source = TwoWord::try_from_vec(original).unwrap();
@@ -599,10 +604,10 @@ mod tests {
 
   #[test]
   fn two_word_empty_and_zst_inputs_retain_the_inline_rules() {
-    let empty = TwoWord::<u8>::try_from_vec(Vec::new()).unwrap();
+    let empty = TwoWord::<u8>::try_from_vec(StdVec::new()).unwrap();
     assert!(empty.layout.is_inline() && empty.is_empty());
     if vector::AVAILABLE {
-      let values = Vec::<u8>::with_capacity(3);
+      let values = StdVec::<u8>::with_capacity(3);
       let base = values.as_ptr();
       let empty = TwoWord::try_from_vec(values).unwrap();
       assert!(empty.is_empty() && empty.is_unique());
@@ -641,7 +646,7 @@ mod tests {
     for mode in [0, 1, 64, usize::MAX] {
       let counts: [AtomicUsize; 5] = core::array::from_fn(|_| AtomicUsize::new(0));
       let spare = if mode == usize::MAX { 0 } else { mode };
-      let mut values = Vec::with_capacity(5 + spare);
+      let mut values = StdVec::with_capacity(5 + spare);
       values.extend(counts.iter().map(Counted));
       let (base, capacity) = (values.as_ptr(), values.capacity());
       let source = if mode == usize::MAX {
@@ -663,7 +668,7 @@ mod tests {
       drop(returned);
       assert!(counts.iter().all(|v| v.load(Relaxed) == 1));
     }
-    for empty in [Vec::<Counted<'_>>::new(), Vec::with_capacity(7)] {
+    for empty in [StdVec::<Counted<'_>>::new(), StdVec::with_capacity(7)] {
       let (base, capacity) = (empty.as_ptr(), empty.capacity());
       let source = TwoWord::try_from_shared_vec(empty).ok().unwrap();
       let peer = source.clone();
@@ -750,7 +755,7 @@ mod tests {
       assert_eq!((returned.as_ptr(), returned.capacity()), (base, capacity));
     }
     let mut head =
-      crate::VectorMutN::<_, { 2 * size_of::<usize>() }>::try_from_vec(b"abcd".to_vec()).unwrap();
+      crate::VecMutN::<_, { 2 * size_of::<usize>() }>::try_from_vec(b"abcd".to_vec()).unwrap();
     let tail = head.split_off(2);
     let tail_base = tail.as_slice().as_ptr();
     drop(head);
@@ -765,7 +770,7 @@ mod tests {
       return;
     }
     for spare in [0, 1, 64] {
-      let mut values = Vec::with_capacity(MAX_LEN + spare);
+      let mut values = StdVec::with_capacity(MAX_LEN + spare);
       values.resize(MAX_LEN, 7u8);
       let (base, capacity) = (values.as_ptr(), values.capacity());
       let mut source = TwoWord::try_from_vec(values).unwrap();

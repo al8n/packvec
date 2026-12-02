@@ -2,9 +2,10 @@
 
 use core::cmp::Ordering::{self, Equal, Greater, Less};
 use packvec::{
-  Bytes, BytesMut, BytesMutN, BytesN, DefaultSize, InlineSize, Vector, VectorMut, VectorMutN,
-  VectorN,
+  Bytes, BytesMut, BytesMutN, BytesN, DefaultSize, InlineSize, Vec, VecMut, VecMutN, VecN,
 };
+#[cfg(any(feature = "std", feature = "alloc"))]
+use std::vec::Vec as StdVec;
 
 // Checks `==` and `partial_cmp` in both directions between a handle and another value.
 macro_rules! assert_compares {
@@ -41,10 +42,10 @@ fn the_default_aliases_need_no_type_annotation() {
 
 #[test]
 fn the_aliases_name_the_byte_handles() {
-  let read: Vector<u8, DefaultSize> = Bytes::new();
-  let write: VectorMut<u8, DefaultSize> = BytesMut::new();
-  let wide: VectorN<u8, 24> = BytesN::<24>::new();
-  let wide_write: VectorMutN<u8, 24> = BytesMutN::<24>::new();
+  let read: Vec<u8, DefaultSize> = Bytes::new();
+  let write: VecMut<u8, DefaultSize> = BytesMut::new();
+  let wide: VecN<u8, 24> = BytesN::<24>::new();
+  let wide_write: VecMutN<u8, 24> = BytesMutN::<24>::new();
   assert!(read.is_empty() && write.is_empty() && wide.is_empty() && wide_write.is_empty());
   assert_eq!(DefaultSize::HANDLE_BYTES, 4 * size_of::<usize>());
   assert_eq!(size_of::<Bytes>(), size_of::<bytes::Bytes>());
@@ -196,6 +197,6 @@ fn heap_buffers_and_strings_convert_without_copying() {
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[test]
 fn buffers_convert_into_byte_vectors() {
-  let values: Vec<u8> = BytesMut::from("xyz").into();
+  let values: StdVec<u8> = BytesMut::from("xyz").into();
   assert_eq!(values, b"xyz");
 }

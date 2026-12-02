@@ -4,7 +4,7 @@ use core::{
   ptr::{self, NonNull},
   slice,
 };
-use std::vec::Vec;
+use std::vec::Vec as StdVec;
 
 use crate::error::TryReserveError;
 
@@ -27,23 +27,23 @@ impl<T> Allocation<T> {
     }
   }
 
-  fn take(values: Vec<T>) -> Self {
+  fn take(values: StdVec<T>) -> Self {
     let mut values = ManuallyDrop::new(values);
     Self {
-      // SAFETY: Vec always provides a non-null, aligned pointer.
+      // SAFETY: std::vec::Vec always provides a non-null, aligned pointer.
       base: unsafe { NonNull::new_unchecked(values.as_mut_ptr()) },
       capacity: values.capacity(),
     }
   }
 
-  unsafe fn into_vec(self, len: usize) -> Vec<T> {
+  unsafe fn into_vec(self, len: usize) -> StdVec<T> {
     let allocation = ManuallyDrop::new(self);
     // SAFETY: The caller owns this entire allocation and the first len elements.
-    unsafe { Vec::from_raw_parts(allocation.base.as_ptr(), len, allocation.capacity) }
+    unsafe { StdVec::from_raw_parts(allocation.base.as_ptr(), len, allocation.capacity) }
   }
 
-  // The capacity grow asks for: Vec's amortized growth, twice the capacity
-  // and at least the required length and Vec's smallest non-zero capacity,
+  // The capacity grow asks for: std::vec::Vec's amortized growth, twice the capacity
+  // and at least the required length and std::vec::Vec's smallest non-zero capacity,
   // but capped at the length limit, as grown_capacity is. The caller keeps
   // `len + additional` within the limit.
   fn grown_capacity(&self, len: usize, additional: usize) -> usize {
@@ -75,10 +75,10 @@ impl<T> Allocation<T> {
   fn grow_to(&mut self, len: usize, capacity: usize) {
     // SAFETY: The window has exclusive use of the whole allocation. MaybeUninit
     // has T's layout and permits moving all the slots, including their padding.
-    // On capacity overflow reserve_exact panics with the original Vec still
+    // On capacity overflow reserve_exact panics with the original std::vec::Vec still
     // intact; ManuallyDrop leaves ownership with self on that path too.
     let mut buffer = ManuallyDrop::new(unsafe {
-      Vec::from_raw_parts(
+      StdVec::from_raw_parts(
         self.base.as_ptr().cast::<MaybeUninit<T>>(),
         len,
         self.capacity,
@@ -91,10 +91,10 @@ impl<T> Allocation<T> {
 
   // grow_to's twin: on failure the allocation and its contents are untouched.
   fn try_grow_to(&mut self, len: usize, capacity: usize) -> Result<(), TryReserveError> {
-    // SAFETY: As in grow_to. On failure try_reserve_exact leaves the Vec intact,
+    // SAFETY: As in grow_to. On failure try_reserve_exact leaves the std::vec::Vec intact,
     // and ManuallyDrop leaves ownership with self.
     let mut buffer = ManuallyDrop::new(unsafe {
-      Vec::from_raw_parts(
+      StdVec::from_raw_parts(
         self.base.as_ptr().cast::<MaybeUninit<T>>(),
         len,
         self.capacity,
@@ -131,14 +131,14 @@ pub(super) fn exact_error<T>(required: usize) -> TryReserveError {
 }
 
 // The capacity an amortized growth asks for: twice the old capacity, and at
-// least the required length, but never past the length limit. Vec doubles
+// least the required length, but never past the length limit. std::vec::Vec doubles
 // past it and then refuses, which made reserve panic, and its twin fail, on a
 // length that fits. `required` must not exceed the limit.
 fn grown_capacity<T>(capacity: usize, required: usize) -> usize {
   required.max(capacity.saturating_mul(2).min(max_len::<T>()))
 }
 
-// Vec's smallest non-zero capacity, the floor of its amortized growth.
+// std::vec::Vec's smallest non-zero capacity, the floor of its amortized growth.
 const fn min_non_zero_capacity<T>() -> usize {
   if size_of::<T>() == 1 {
     8
@@ -151,9 +151,9 @@ const fn min_non_zero_capacity<T>() -> usize {
 
 impl<T> Drop for Allocation<T> {
   fn drop(&mut self) {
-    // SAFETY: Allocation owns the original Vec allocation. Element destruction
-    // belongs to its windows; releasing a zero-length Vec only frees memory.
-    unsafe { drop(Vec::from_raw_parts(self.base.as_ptr(), 0, self.capacity)) };
+    // SAFETY: Allocation owns the original std::vec::Vec allocation. Element destruction
+    // belongs to its windows; releasing a zero-length std::vec::Vec only frees memory.
+    unsafe { drop(StdVec::from_raw_parts(self.base.as_ptr(), 0, self.capacity)) };
   }
 }
 
@@ -218,7 +218,7 @@ pub(crate) struct Window<T> {
 }
 
 impl<T> Window<T> {
-  pub(crate) fn from_vec(values: Vec<T>) -> Self {
+  pub(crate) fn from_vec(values: StdVec<T>) -> Self {
     let end = values.len();
     let limit = values.capacity();
     Self {
@@ -376,7 +376,7 @@ impl<T> Window<T> {
       self.compact(0, capacity);
     } else {
       let capacity = grown_capacity::<T>(self.capacity(), required);
-      let mut values = Vec::with_capacity(capacity);
+      let mut values = StdVec::with_capacity(capacity);
       self.move_visible(&mut values);
       *self = Self::from_vec(values);
     }
@@ -414,7 +414,7 @@ impl<T> Window<T> {
     // capacity reserve makes. It is made first, so a refusal leaves this
     // window as it was.
     let capacity = grown_capacity::<T>(visible, required);
-    let mut values = Vec::new();
+    let mut values = StdVec::new();
     values
       .try_reserve_exact(capacity)
       .map_err(|_| exact_error::<T>(capacity))?;
@@ -423,7 +423,7 @@ impl<T> Window<T> {
     Ok(())
   }
 
-  fn move_visible(&mut self, dst: &mut Vec<T>) {
+  fn move_visible(&mut self, dst: &mut StdVec<T>) {
     let len = self.len();
     assert!(dst.is_empty() && dst.capacity() >= len);
     // SAFETY: The fresh allocation cannot overlap our data. Transfer the
@@ -435,29 +435,29 @@ impl<T> Window<T> {
     self.end = self.start;
   }
 
-  pub(crate) fn into_vec(mut self) -> Vec<T> {
+  pub(crate) fn into_vec(mut self) -> StdVec<T> {
     if self.buffer.exclusive().is_some() {
       let capacity = self.buffer.allocation().capacity;
       self.compact(0, capacity);
       let len = mem::replace(&mut self.end, 0);
       let allocation = mem::replace(self.buffer.exclusive().unwrap(), Allocation::empty());
       // SAFETY: compact put the visible elements at the start of this exclusive
-      // allocation. Removing them from our drop range transfers them to Vec.
+      // allocation. Removing them from our drop range transfers them to std::vec::Vec.
       unsafe { allocation.into_vec(len) }
     } else {
-      let mut values = Vec::with_capacity(self.len());
+      let mut values = StdVec::with_capacity(self.len());
       self.move_visible(&mut values);
       values
     }
   }
 
-  // A complete initialized prefix can become a Vec without moving anything.
+  // A complete initialized prefix can become a std::vec::Vec without moving anything.
   // A former sibling may leave uninitialized slots before owned_start.
   #[cfg(packvec_atomic)]
   pub(super) fn take_vec_prefix(
     &mut self,
     fits: impl FnOnce(usize) -> bool,
-  ) -> Option<(Vec<T>, usize)> {
+  ) -> Option<(StdVec<T>, usize)> {
     if self.owned_start != 0 || !fits(self.end) {
       return None;
     }
@@ -489,7 +489,7 @@ impl<T> Window<T> {
       // Without a thread-safe shared allocation owner, move just the suffix.
       let len = self.end.saturating_sub(boundary);
       let capacity = self.limit - boundary;
-      let mut values = Vec::with_capacity(capacity);
+      let mut values = StdVec::with_capacity(capacity);
       // SAFETY: The fresh buffer cannot overlap. The two assignments below
       // remove ownership of these same elements from the old window.
       unsafe {

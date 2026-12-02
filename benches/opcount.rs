@@ -12,13 +12,13 @@
 //! bodies are `budgets.rs`'s own, at its native stride (no padding), so that a count corresponds to
 //! a criterion row. The setup is per iteration, inside the loop:
 //!
-//! - `from_vec`: the setup builds the input `Vec`; the routine adopts or copies it.
-//! - `try_from_vec`: as `from_vec`, through `N = 0`'s `From<Vec<u8>>`, which reaches
+//! - `from_vec`: the setup builds the input `std::vec::Vec`; the routine adopts or copies it.
+//! - `try_from_vec`: as `from_vec`, through `N = 0`'s `From<std::vec::Vec<u8>>`, which reaches
 //!   `adopt_wide_vec` as `from_vec` does. The case keeps the name it had when that constructor was
-//!   `TryFrom<Vec<u8>>`. `Bytes` has no fallible or shared-vector constructor, so its nearest
-//!   equivalent is `Bytes::from(Vec<u8>)`, the same body as its `from_vec`; the two `bytes` rows
+//!   `TryFrom<std::vec::Vec<u8>>`. `Bytes` has no fallible or shared-vector constructor, so its nearest
+//!   equivalent is `Bytes::from(std::vec::Vec<u8>)`, the same body as its `from_vec`; the two `bytes` rows
 //!   are a control for each other.
-//! - `consume`: the setup builds the handle from a `Vec`; the routine turns it back into a `Vec`.
+//! - `consume`: the setup builds the handle from a `std::vec::Vec`; the routine turns it back into a `std::vec::Vec`.
 //! - `warmed_clone`, `range`: nothing per iteration; the source handle, already cloned once so that
 //!   its owner exists, is built before the loop.
 //! - `try_range`: as `range`, through `try_slice`, the twin of the `slice` that `range` calls. Each
@@ -26,7 +26,7 @@
 //!   `budgets_twins_vector`'s `slice/try_slice`, which runs at the default budget and 64 bytes only.
 //!   `Bytes` has no twin, so its `try_range` is its `slice` again, and its two rows are a control
 //!   for each other.
-//! - `drop`: the setup builds the handle from a `Vec`; the routine drops it. A never-shared
+//! - `drop`: the setup builds the handle from a `std::vec::Vec`; the routine drops it. A never-shared
 //!   handle's drop goes through `release_owner`, and no criterion row times it. Its `@setup` loop
 //!   forgets the handle it built, so that the difference is the drop alone.
 //!
@@ -46,7 +46,8 @@
 #[cfg(packvec_atomic)]
 mod driver {
   use bytes::Bytes;
-  use packvec::{InlineSize, Vector, VectorN, typenum};
+  use packvec::{InlineSize, Vec, VecN, typenum};
+  use std::vec::Vec as StdVec;
   use std::{
     hint::black_box,
     ops::Range,
@@ -77,21 +78,21 @@ mod driver {
   const USAGE: &str =
     "usage: opcount [--forget] <case> <k> | opcount [--forget] <case>@setup <k> | opcount --list";
 
-  fn input(len: usize, capacity: usize) -> Vec<u8> {
-    let mut values = Vec::with_capacity(capacity);
+  fn input(len: usize, capacity: usize) -> StdVec<u8> {
+    let mut values = StdVec::with_capacity(capacity);
     values.extend_from_slice(&CONTENTS[..len]);
     values
   }
 
   trait Handle: Clone + Sized {
-    fn from_vec(values: Vec<u8>) -> Result<Self, Vec<u8>>;
+    fn from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>>;
     fn range(&self, range: Range<usize>) -> Self;
     fn try_range(&self, range: Range<usize>) -> Self;
-    fn into_vec(self) -> Vec<u8>;
+    fn into_vec(self) -> StdVec<u8>;
   }
 
-  impl<S: InlineSize> Handle for Vector<u8, S> {
-    fn from_vec(values: Vec<u8>) -> Result<Self, Vec<u8>> {
+  impl<S: InlineSize> Handle for Vec<u8, S> {
+    fn from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>> {
       Self::try_from_vec(values)
     }
     fn range(&self, range: Range<usize>) -> Self {
@@ -100,13 +101,13 @@ mod driver {
     fn try_range(&self, range: Range<usize>) -> Self {
       self.try_slice(range).expect("in bounds")
     }
-    fn into_vec(self) -> Vec<u8> {
+    fn into_vec(self) -> StdVec<u8> {
       self.try_into_vec().expect("unique vector")
     }
   }
 
   impl Handle for Bytes {
-    fn from_vec(values: Vec<u8>) -> Result<Self, Vec<u8>> {
+    fn from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>> {
       Ok(Self::from(values))
     }
     fn range(&self, range: Range<usize>) -> Self {
@@ -116,24 +117,24 @@ mod driver {
     fn try_range(&self, range: Range<usize>) -> Self {
       self.slice(range)
     }
-    fn into_vec(self) -> Vec<u8> {
-      Vec::from(self)
+    fn into_vec(self) -> StdVec<u8> {
+      StdVec::from(self)
     }
   }
 
-  /// The constructor of `N = 0`, which is `Bytes`' shape: `From<Vec<T>>`.
+  /// The constructor of `N = 0`, which is `Bytes`' shape: `From<std::vec::Vec<T>>`.
   trait Adopt: Handle {
-    fn try_from_vec(values: Vec<u8>) -> Result<Self, Vec<u8>>;
+    fn try_from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>>;
   }
 
-  impl Adopt for Vector<u8, typenum::U0> {
-    fn try_from_vec(values: Vec<u8>) -> Result<Self, Vec<u8>> {
+  impl Adopt for Vec<u8, typenum::U0> {
+    fn try_from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>> {
       Ok(Self::from(values))
     }
   }
 
   impl Adopt for Bytes {
-    fn try_from_vec(values: Vec<u8>) -> Result<Self, Vec<u8>> {
+    fn try_from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>> {
       Ok(Self::from(values))
     }
   }
@@ -155,8 +156,8 @@ mod driver {
     }
   }
 
-  fn cases() -> Vec<Case> {
-    let mut cases = Vec::new();
+  fn cases() -> StdVec<Case> {
+    let mut cases = StdVec::new();
     for label in LABELS {
       for op in OPS {
         for len in LENS {
@@ -366,16 +367,16 @@ mod driver {
     if case.op == "try_from_vec" {
       return match case.label {
         "bytes" => with_forget!(adopt, Bytes),
-        "n_0" => with_forget!(adopt, VectorN<u8, 0>),
+        "n_0" => with_forget!(adopt, VecN<u8, 0>),
         other => panic!("no try_from_vec case for {other}"),
       };
     }
     match case.label {
       "bytes" => with_forget!(run, Bytes),
-      "n_0" => with_forget!(run, VectorN<u8, 0>),
-      "n_16" => with_forget!(run, VectorN<u8, 16>),
-      "n_24" => with_forget!(run, VectorN<u8, 24>),
-      "n_32" => with_forget!(run, VectorN<u8, 32>),
+      "n_0" => with_forget!(run, VecN<u8, 0>),
+      "n_16" => with_forget!(run, VecN<u8, 16>),
+      "n_24" => with_forget!(run, VecN<u8, 24>),
+      "n_32" => with_forget!(run, VecN<u8, 32>),
       other => panic!("unknown label {other}"),
     }
   }
@@ -413,7 +414,7 @@ mod driver {
   }
 
   pub fn main() -> ExitCode {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: StdVec<String> = std::env::args().skip(1).collect();
     let forget = args.first().map(String::as_str) == Some("--forget");
     if forget {
       args.remove(0);

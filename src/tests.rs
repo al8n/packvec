@@ -1,13 +1,11 @@
-use super::{AssocInlineSize, MAX_HANDLE_BYTES, Vector, VectorMutN, VectorN};
+use super::{AssocInlineSize, MAX_HANDLE_BYTES, Vec, VecMutN, VecN};
 use core::{hint::black_box, ptr};
 
 #[test]
 fn only_heap_capable_mutable_handles_need_drop_glue() {
-  assert!(!core::mem::needs_drop::<
-    VectorMutN<u8, { size_of::<usize>() }>,
-  >());
+  assert!(!core::mem::needs_drop::<VecMutN<u8, { size_of::<usize>() }>>());
   assert_eq!(
-    core::mem::needs_drop::<VectorMutN<u8, 24>>(),
+    core::mem::needs_drop::<VecMutN<u8, 24>>(),
     cfg!(any(feature = "std", feature = "alloc"))
   );
 }
@@ -15,8 +13,8 @@ fn only_heap_capable_mutable_handles_need_drop_glue() {
 #[test]
 fn static_windows_keep_the_original_pointer_for_every_handle_width() {
   static DATA: [u8; 513] = [17; 513];
-  static DEFAULT: Vector<u8> = Vector::from_static(&DATA);
-  const TINY: Option<VectorN<u8, 8>> = VectorN::<u8, 8>::try_from_static(b"x");
+  static DEFAULT: Vec<u8> = Vec::from_static(&DATA);
+  const TINY: Option<VecN<u8, 8>> = VecN::<u8, 8>::try_from_static(b"x");
   assert!(TINY.is_none());
 
   fn check<const BYTES: usize>()
@@ -24,7 +22,7 @@ fn static_windows_keep_the_original_pointer_for_every_handle_width() {
     [u8; BYTES]: AssocInlineSize,
   {
     for data in [&DATA[..0], &DATA[1..2], &DATA[1..]] {
-      let mut first = VectorN::<u8, BYTES>::try_from_static(data).unwrap();
+      let mut first = VecN::<u8, BYTES>::try_from_static(data).unwrap();
       assert_eq!(first.as_slice().as_ptr(), data.as_ptr());
       first.advance(data.len() / 2);
       let mut other = black_box(Some(first.clone())).unwrap();
@@ -55,7 +53,7 @@ fn short_and_empty_static_ranges_keep_their_pointers_after_slicing() {
   where
     [u8; BYTES]: AssocInlineSize,
   {
-    let mut header = VectorN::<Field, BYTES>::try_from_static(&FIELDS).unwrap();
+    let mut header = VecN::<Field, BYTES>::try_from_static(&FIELDS).unwrap();
     header.advance(1);
     let pair = header.slice(1..=2);
     assert_eq!(pair.as_slice().as_ptr(), FIELDS[2..].as_ptr());
@@ -84,7 +82,7 @@ fn static_storage_supports_noncopy_and_overaligned_elements() {
     }
   }
   static DATA: [Aligned; 2] = [Aligned(3), Aligned(5)];
-  static HANDLE: Vector<Aligned> = Vector::from_static(&DATA);
+  static HANDLE: Vec<Aligned> = Vec::from_static(&DATA);
   let mut peer = HANDLE.clone();
   peer.advance(1);
   let last = peer.clone();
@@ -92,7 +90,7 @@ fn static_storage_supports_noncopy_and_overaligned_elements() {
   assert!(ptr::eq(&last.as_slice()[0], &DATA[1]));
   assert_eq!(HANDLE.len(), 2);
 
-  let source = VectorN::<Aligned, 64>::try_from_static(&DATA).unwrap();
+  let source = VecN::<Aligned, 64>::try_from_static(&DATA).unwrap();
   let mut replacement = source.slice(1..);
   replacement.clone_from(&source);
   assert_eq!(replacement.len(), 2);
@@ -108,8 +106,8 @@ fn static_zero_sized_windows_cover_the_external_length_limit() {
   struct Aligned;
   const MAX: usize = isize::MAX as usize;
   static VALUES: [Aligned; MAX + 1] = [Aligned; MAX + 1];
-  assert!(Vector::<Aligned>::try_from_static(&VALUES).is_none());
-  let mut values = Vector::from_static(&VALUES[..MAX]);
+  assert!(Vec::<Aligned>::try_from_static(&VALUES).is_none());
+  let mut values = Vec::from_static(&VALUES[..MAX]);
   assert_eq!(values.len(), MAX);
   let tail = values.slice(MAX - 2..=MAX - 1);
   assert_eq!(tail.len(), 2);
@@ -126,7 +124,7 @@ fn static_zero_sized_windows_cover_the_external_length_limit() {
 #[test]
 #[should_panic(expected = "static slice length exceeds isize::MAX")]
 fn default_static_rejects_oversized_zero_sized_slices() {
-  let _ = Vector::from_static(&[(); usize::MAX]);
+  let _ = Vec::from_static(&[(); usize::MAX]);
 }
 
 #[cfg(feature = "std")]
@@ -135,7 +133,7 @@ fn static_noncopy_elements_can_be_shared_across_threads() {
   use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
   static VALUES: [AtomicUsize; 1] = [AtomicUsize::new(0)];
-  let handle = Vector::from_static(&VALUES);
+  let handle = Vec::from_static(&VALUES);
   let worker = handle.clone();
   std::thread::spawn(move || worker.as_slice()[0].store(7, Relaxed))
     .join()
@@ -143,7 +141,7 @@ fn static_noncopy_elements_can_be_shared_across_threads() {
   assert_eq!(handle.as_slice()[0].load(Relaxed), 7);
 
   // MutexGuard is Sync but cannot be sent to its non-owning thread for release.
-  let borrowed = Vector::<std::sync::MutexGuard<'static, ()>>::from_static(&[]);
+  let borrowed = Vec::<std::sync::MutexGuard<'static, ()>>::from_static(&[]);
   assert!(borrowed.clone().is_empty());
 }
 
@@ -154,9 +152,9 @@ fn full_byte_windows_move_and_advance() {
     [u8; BYTES]: AssocInlineSize,
   {
     let source = core::array::from_fn::<_, BYTES, _>(|i| i as u8);
-    assert_eq!(VectorN::<u8, BYTES>::INLINE_CAPACITY, capacity);
-    assert!(VectorN::<u8, BYTES>::try_from_slice(&source[..=capacity]).is_none());
-    let mut bytes = VectorN::<u8, BYTES>::try_from_slice(&source[..capacity]).unwrap();
+    assert_eq!(VecN::<u8, BYTES>::INLINE_CAPACITY, capacity);
+    assert!(VecN::<u8, BYTES>::try_from_slice(&source[..=capacity]).is_none());
+    let mut bytes = VecN::<u8, BYTES>::try_from_slice(&source[..capacity]).unwrap();
     let base = bytes.as_slice().as_ptr();
     let start = capacity / 2;
     bytes.advance(start);
@@ -205,8 +203,8 @@ fn inline_clones_preserve_the_window_and_advance_independently() {
     [u8; BYTES]: AssocInlineSize,
   {
     let input = core::array::from_fn::<_, BYTES, _>(|i| i as u8);
-    let end = VectorN::<u8, BYTES>::INLINE_CAPACITY;
-    let mut original = VectorN::<u8, BYTES>::try_from_slice(&input[..end]).unwrap();
+    let end = VecN::<u8, BYTES>::INLINE_CAPACITY;
+    let mut original = VecN::<u8, BYTES>::try_from_slice(&input[..end]).unwrap();
     let start = end / 2;
     original.advance(start);
     let mut cloned = black_box(original.clone());
@@ -235,8 +233,8 @@ fn inline_ranges_preserve_absolute_cursors_and_own_their_elements() {
     [u8; BYTES]: AssocInlineSize,
   {
     let data = core::array::from_fn::<_, BYTES, _>(|i| i as u8);
-    let capacity = VectorN::<u8, BYTES>::INLINE_CAPACITY;
-    let mut source = VectorN::<u8, BYTES>::try_from_slice(&data[..capacity]).unwrap();
+    let capacity = VecN::<u8, BYTES>::INLINE_CAPACITY;
+    let mut source = VecN::<u8, BYTES>::try_from_slice(&data[..capacity]).unwrap();
     source.advance(start);
     let mut window = black_box(source.slice((Excluded(0), Included(end - start - 1))));
     assert_eq!(window.as_slice(), &data[start + 1..end]);
@@ -259,7 +257,7 @@ fn inline_ranges_preserve_absolute_cursors_and_own_their_elements() {
 #[test]
 fn large_payloads_are_inline_within_the_handle_budget() {
   let source = core::array::from_fn::<_, 8189, _>(|i| i as u8);
-  let mut four_kib = VectorMutN::<u8, 4104>::try_from_slice(&source[..4096]).unwrap();
+  let mut four_kib = VecMutN::<u8, 4104>::try_from_slice(&source[..4096]).unwrap();
   assert_eq!(
     four_kib.as_slice().as_ptr(),
     ptr::from_ref(&four_kib).cast::<u8>()
@@ -267,7 +265,7 @@ fn large_payloads_are_inline_within_the_handle_budget() {
   four_kib.advance(4095);
   assert_eq!(four_kib.as_mut_slice(), &source[4095..4096]);
 
-  let mut eight_kib = VectorMutN::<u8, MAX_HANDLE_BYTES>::try_from_slice(&source[..8188]).unwrap();
+  let mut eight_kib = VecMutN::<u8, MAX_HANDLE_BYTES>::try_from_slice(&source[..8188]).unwrap();
   assert_eq!(
     eight_kib.as_slice().as_ptr(),
     ptr::from_ref(&eight_kib).cast::<u8>()
@@ -284,12 +282,12 @@ fn large_payloads_are_inline_within_the_handle_budget() {
   moved.advance(4092);
   assert!(moved.is_empty());
 
-  assert!(VectorN::<u8, MAX_HANDLE_BYTES>::try_from_slice(&source).is_none());
-  assert!(VectorMutN::<u8, MAX_HANDLE_BYTES>::try_from_slice(&source).is_none());
-  assert_eq!(VectorN::<u32, MAX_HANDLE_BYTES>::INLINE_CAPACITY, 2047);
-  assert_eq!(VectorN::<(), MAX_HANDLE_BYTES>::INLINE_CAPACITY, 8188);
-  assert!(VectorN::<(), MAX_HANDLE_BYTES>::try_from_slice(&[(); 8189]).is_none());
-  let mut zsts = VectorMutN::<(), MAX_HANDLE_BYTES>::try_from_slice(&[(); 8188]).unwrap();
+  assert!(VecN::<u8, MAX_HANDLE_BYTES>::try_from_slice(&source).is_none());
+  assert!(VecMutN::<u8, MAX_HANDLE_BYTES>::try_from_slice(&source).is_none());
+  assert_eq!(VecN::<u32, MAX_HANDLE_BYTES>::INLINE_CAPACITY, 2047);
+  assert_eq!(VecN::<(), MAX_HANDLE_BYTES>::INLINE_CAPACITY, 8188);
+  assert!(VecN::<(), MAX_HANDLE_BYTES>::try_from_slice(&[(); 8189]).is_none());
+  let mut zsts = VecMutN::<(), MAX_HANDLE_BYTES>::try_from_slice(&[(); 8188]).unwrap();
   zsts.advance(8188);
   assert!(zsts.is_empty());
 }
@@ -301,9 +299,9 @@ fn tiny_cursors_represent_every_window() {
     [u8; BYTES]: AssocInlineSize,
   {
     let source = *b"abcdefg";
-    for end in 0..=VectorMutN::<u8, BYTES>::INLINE_CAPACITY {
+    for end in 0..=VecMutN::<u8, BYTES>::INLINE_CAPACITY {
       for start in 0..=end {
-        let mut values = VectorMutN::<u8, BYTES>::try_from_slice(&source[..end]).unwrap();
+        let mut values = VecMutN::<u8, BYTES>::try_from_slice(&source[..end]).unwrap();
         values.advance(start);
         assert_eq!(values.as_mut_slice(), &source[start..end]);
         assert_eq!(values.len(), end - start);
@@ -318,13 +316,13 @@ fn tiny_cursors_represent_every_window() {
 #[test]
 fn u32_capacity_and_alignment_follow_the_byte_budget() {
   #[cfg(target_pointer_width = "32")]
-  assert_eq!(VectorN::<u32, 4>::INLINE_CAPACITY, 0);
-  assert_eq!(VectorN::<u32, 8>::INLINE_CAPACITY, 1);
-  assert_eq!(VectorN::<u32, 24>::INLINE_CAPACITY, 5);
-  assert_eq!(VectorMutN::<u32, 32>::INLINE_CAPACITY, 7);
-  assert_eq!(VectorMutN::<u32, 64>::INLINE_CAPACITY, 15);
-  assert!(VectorN::<u32, 24>::try_from_slice(&[0; 6]).is_none());
-  let mut values = VectorMutN::<u32, 24>::try_from_slice(&[2, 3, 5, 7, 11]).unwrap();
+  assert_eq!(VecN::<u32, 4>::INLINE_CAPACITY, 0);
+  assert_eq!(VecN::<u32, 8>::INLINE_CAPACITY, 1);
+  assert_eq!(VecN::<u32, 24>::INLINE_CAPACITY, 5);
+  assert_eq!(VecMutN::<u32, 32>::INLINE_CAPACITY, 7);
+  assert_eq!(VecMutN::<u32, 64>::INLINE_CAPACITY, 15);
+  assert!(VecN::<u32, 24>::try_from_slice(&[0; 6]).is_none());
+  let mut values = VecMutN::<u32, 24>::try_from_slice(&[2, 3, 5, 7, 11]).unwrap();
   values.advance(2);
   values.as_mut_slice()[1] = 13;
   let moved = black_box(values);
@@ -340,12 +338,12 @@ fn over_aligned_elements_support_aligned_empty_windows() {
     _byte: u8,
   }
 
-  assert_eq!(size_of::<Option<VectorMutN<Aligned, 8>>>(), 8);
-  assert_eq!(size_of::<Option<VectorN<Aligned, 256>>>(), 256);
-  assert_eq!(VectorN::<Aligned, 256>::INLINE_CAPACITY, 0);
+  assert_eq!(size_of::<Option<VecMutN<Aligned, 8>>>(), 8);
+  assert_eq!(size_of::<Option<VecN<Aligned, 256>>>(), 256);
+  assert_eq!(VecN::<Aligned, 256>::INLINE_CAPACITY, 0);
   let value = Aligned { _byte: 3 };
-  assert!(VectorN::<Aligned, 256>::try_from_slice(&[value]).is_none());
-  let mut empty = VectorMutN::<Aligned, 8>::try_from_slice(&[]).unwrap();
+  assert!(VecN::<Aligned, 256>::try_from_slice(&[value]).is_none());
+  let mut empty = VecMutN::<Aligned, 8>::try_from_slice(&[]).unwrap();
   empty.advance(0);
   assert!(empty.is_empty());
   assert!(empty.as_slice().as_ptr().is_aligned());
@@ -358,9 +356,9 @@ fn aligned_zero_sized_elements_use_the_payload_byte_count() {
   #[derive(Clone, Copy)]
   struct AlignedZst;
 
-  assert_eq!(VectorN::<AlignedZst, 8>::INLINE_CAPACITY, 7);
-  assert!(VectorN::<AlignedZst, 8>::try_from_slice(&[AlignedZst; 8]).is_none());
-  let mut zsts = VectorMutN::<AlignedZst, 8>::try_from_slice(&[AlignedZst; 7]).unwrap();
+  assert_eq!(VecN::<AlignedZst, 8>::INLINE_CAPACITY, 7);
+  assert!(VecN::<AlignedZst, 8>::try_from_slice(&[AlignedZst; 8]).is_none());
+  let mut zsts = VecMutN::<AlignedZst, 8>::try_from_slice(&[AlignedZst; 7]).unwrap();
   assert!(zsts.as_slice().as_ptr().is_aligned());
   zsts.advance(2);
   assert_eq!(zsts.as_mut_slice().len(), 5);
@@ -372,7 +370,7 @@ fn aligned_zero_sized_elements_use_the_payload_byte_count() {
 #[test]
 fn pointer_elements_survive_moves_advances_and_writes() {
   let numbers = [2, 3];
-  let mut refs = VectorMutN::<&i32, 24>::try_from_slice(&[&numbers[0], &numbers[1]]).unwrap();
+  let mut refs = VecMutN::<&i32, 24>::try_from_slice(&[&numbers[0], &numbers[1]]).unwrap();
   refs.advance(1);
   assert_eq!(*refs.as_slice()[0], 3);
   refs.as_mut_slice()[0] = &numbers[0];
@@ -399,12 +397,12 @@ fn copies_preserve_pointer_fields_and_uninitialized_padding() {
     byte: 5,
     number: &numbers[1],
   };
-  let compact = VectorN::<Padded<'_>, 32>::try_from_slice(&[second]).unwrap();
+  let compact = VecN::<Padded<'_>, 32>::try_from_slice(&[second]).unwrap();
   let copy = black_box(compact.clone());
   assert_eq!(copy.as_slice()[0].byte, 5);
   assert!(ptr::eq(copy.as_slice()[0].number, &numbers[1]));
 
-  let mut values = VectorMutN::<Padded<'_>, 48>::try_from_slice(&[first, second]).unwrap();
+  let mut values = VecMutN::<Padded<'_>, 48>::try_from_slice(&[first, second]).unwrap();
   values.advance(1);
   let mut moved = black_box(Some(values)).unwrap();
   assert_eq!(moved.as_slice()[0].byte, 5);
@@ -414,7 +412,7 @@ fn copies_preserve_pointer_fields_and_uninitialized_padding() {
   assert!(ptr::eq(again.as_slice()[0].number, &numbers[0]));
   assert_eq!(*again.as_slice()[0].number, 13);
 
-  let mut original = VectorN::<Padded<'_>, 48>::try_from_slice(&[first, second]).unwrap();
+  let mut original = VecN::<Padded<'_>, 48>::try_from_slice(&[first, second]).unwrap();
   original.advance(1);
   let cloned = black_box(original.clone());
   let ranged = black_box(cloned.slice(..=0));
