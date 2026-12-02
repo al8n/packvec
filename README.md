@@ -202,7 +202,7 @@ For a compile-time length, use the original static slice's length. In core-only
 builds, a constant can also read the length from the static handle itself.
 
 With `std` or `alloc` and shared ownership available,
-`Vec::try_from_vec` takes a `Vec<T>` of `Copy + Send + Sync` elements. A
+`Vec::try_from_vec` takes a `std::vec::Vec<T>` of `Copy + Send + Sync` elements. A
 handle of at least three machine words keeps the vector's allocation, even for
 a short vector or an empty vector with spare capacity. On targets with suitable
 pointer alignment, a two-word handle also keeps an allocated vector of non-zero-sized
@@ -304,7 +304,7 @@ assert_eq!(whole.len(), 32);
 `Vec<T, U0>` and `VecN<T, 0>` have zero inline capacity for every `T`,
 including zero-sized types. `VecN::<T, 0>::empty()` uses only `core` and
 accepts any element type. `try_from_static` borrows a static slice of `Sync`
-elements. With shared ownership available, `From<Vec<T>>`
+elements. With shared ownership available, `From<std::vec::Vec<T>>`
 takes ownership of `Send + Sync` elements, including types that implement
 neither `Copy` nor `Clone`, at this budget and at the default one. It retains an
 empty vector's allocation when one exists. An empty vector without an allocation
@@ -341,7 +341,7 @@ inline or disjoint window may need a new vector.
 
 `VecMut<T, U0>` and `VecMutN<T, 0>` have zero inline capacity. Their
 `empty()` constructor works with only `core`. With `alloc` or `std`,
-`From<Vec<T>>` accepts any element type, including thread-local types and
+`From<std::vec::Vec<T>>` accepts any element type, including thread-local types and
 atomics, and preserves the vector's allocation and spare capacity. A vector
 with no capacity needs no heap window; an empty vector with spare capacity keeps
 that capacity. This storage also works on targets without pointer-width atomics.
@@ -426,7 +426,7 @@ type with shorter reference lifetimes. When the budget is still a generic
 The default `std` feature and the optional `alloc` feature support vector-backed
 mutable storage and Rc-backed `LocalVec`. Without `extra-platforms`, targets
 with native pointer-width
-compare-and-swap also enable shared ownership. Vec-backed storage uses a strong reference
+compare-and-swap also enable shared ownership. `std::vec::Vec`-backed storage uses a strong reference
 count, and custom owners and frozen mutable windows use the allocation library's
 `Arc`. With neither feature, inline and static operations use only `core`.
 

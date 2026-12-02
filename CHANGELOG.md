@@ -24,7 +24,7 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   for bytes, and `IntoIterator` by reference. `VecMut` adds `DerefMut`,
   `AsMut`, `BorrowMut`, `Default`, `Clone`, `Extend` and `FromIterator`, and
   `Vec` adds `FromIterator`. The conversions of `bytes` are added: from static
-  slices and text without copying, from `String`, from `VecMut` into `Vec`,
+  slices and text without copying, from `String`, from `VecMut` into `std::vec::Vec`,
   from `VecMut<u8>` into `Vec<u8>` on the budgets whose `freeze` cannot
   fail, which leaves out the two-word budget, and from `&[u8]` and `&str` into
   `VecMut<u8>` with `alloc` or `std` on the budgets that can grow, which
@@ -32,7 +32,7 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   implements `TryFrom<&[u8]>` and `TryFrom<&str>` instead, with `TryPutError`.
   `VecMut::try_copy_from_slice` copies a slice into a new buffer, growing it
   where it can, and returns an error where it cannot.
-- `From<Vec<T>>` replaces `TryFrom<Vec<T>>` for `Vec<T, U0>`, and the default
+- `From<std::vec::Vec<T>>` replaces `TryFrom<std::vec::Vec<T>>` for `Vec<T, U0>`, and the default
   budget has it too. It adopts the vector as `try_from_vec` does, so an
   unallocated empty vector now gives an inline empty handle. A vector of
   zero-sized elements longer than `isize::MAX` panics; `try_from_shared_vec`
