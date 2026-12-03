@@ -42,6 +42,24 @@ assert_eq!(&frozen[1..], b"ello");
 assert_eq!(Bytes::from("hello"), frozen);
 ```
 
+`Buf` and `BufMut`, in the `buf` module and at the root, are the traits of
+`bytes` for reading and writing bytes, with the same methods and a `try_*` twin
+for each method that can panic. A `Vec<u8>` reads from its cursor, and a
+`VecMut<u8>` writes after its elements, growing where it can.
+
+```rust
+use packvec::{Buf, BufMut, BytesMut};
+
+let mut buffer = BytesMut::new();
+buffer.put_u16(0x1234);
+buffer.put_slice(b"body");
+let mut frame = buffer.freeze();
+assert_eq!(frame.get_u16(), 0x1234);
+assert_eq!(frame.chunk(), b"body");
+assert!(frame.try_get_u64().is_err());
+assert_eq!(frame.remaining(), 4);
+```
+
 Positive budgets are multiples of 4 through 8192 on 32-bit targets,
 and multiples of 8 through 8192 on 64-bit targets.
 Advancing changes the cursor in constant time. Moving an inline handle moves
