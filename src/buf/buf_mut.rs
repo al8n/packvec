@@ -1,5 +1,7 @@
 #[cfg(feature = "std")]
 use super::Writer;
+#[cfg(any(feature = "std", feature = "alloc"))]
+use super::reserve_std_vec;
 use super::{Buf, Chain, Limit, UninitSlice, panic_advance, panic_does_not_fit, panic_put};
 use crate::error::{
   InvalidIntegerLength, TryGetError, TryPutError, TryPutIntegerCheckedError, TryPutIntegerError,
@@ -8,6 +10,8 @@ use core::{
   mem::{self, MaybeUninit},
   ptr,
 };
+#[cfg(any(feature = "std", feature = "alloc"))]
+use std::{boxed::Box, vec::Vec as StdVec};
 
 // The values an unsigned integer of `nbytes` bytes holds, as the checked putters of smol-bytes
 // check them: `0..=2^(8 * nbytes) - 1`, and only zero for zero bytes.
@@ -1155,6 +1159,403 @@ pub unsafe trait BufMut {
   {
     Chain::new(self, next)
   }
+}
+
+// Forwards every method of `BufMut` that a `?Sized` target can take, so that its overrides
+// survive the indirection.
+macro_rules! deref_forward_bufmut {
+  () => {
+    #[inline]
+    fn remaining_mut(&self) -> usize {
+      (**self).remaining_mut()
+    }
+
+    #[inline]
+    fn chunk_mut(&mut self) -> &mut UninitSlice {
+      (**self).chunk_mut()
+    }
+
+    #[inline]
+    unsafe fn advance_mut(&mut self, cnt: usize) {
+      // SAFETY: The caller keeps the contract of `advance_mut` for this chunk, which is the
+      // target's own `chunk_mut`.
+      unsafe { (**self).advance_mut(cnt) }
+    }
+
+    #[inline]
+    unsafe fn try_advance_mut(&mut self, cnt: usize) -> Result<(), TryPutError> {
+      // SAFETY: The caller keeps the contract of `try_advance_mut` for this chunk, which is the
+      // target's own `chunk_mut`.
+      unsafe { (**self).try_advance_mut(cnt) }
+    }
+
+    #[inline]
+    fn has_remaining_mut(&self) -> bool {
+      (**self).has_remaining_mut()
+    }
+
+    #[inline]
+    fn put_slice(&mut self, src: &[u8]) {
+      (**self).put_slice(src)
+    }
+
+    #[inline]
+    fn try_put_slice(&mut self, src: &[u8]) -> Result<(), TryPutError> {
+      (**self).try_put_slice(src)
+    }
+
+    #[inline]
+    fn put_bytes(&mut self, val: u8, cnt: usize) {
+      (**self).put_bytes(val, cnt)
+    }
+
+    #[inline]
+    fn try_put_bytes(&mut self, val: u8, cnt: usize) -> Result<(), TryPutError> {
+      (**self).try_put_bytes(val, cnt)
+    }
+
+    deref_forward_bufmut!(@put
+      put_u8 try_put_u8 u8, put_i8 try_put_i8 i8,
+      put_u16 try_put_u16 u16, put_u16_le try_put_u16_le u16, put_u16_ne try_put_u16_ne u16,
+      put_i16 try_put_i16 i16, put_i16_le try_put_i16_le i16, put_i16_ne try_put_i16_ne i16,
+      put_u32 try_put_u32 u32, put_u32_le try_put_u32_le u32, put_u32_ne try_put_u32_ne u32,
+      put_i32 try_put_i32 i32, put_i32_le try_put_i32_le i32, put_i32_ne try_put_i32_ne i32,
+      put_u64 try_put_u64 u64, put_u64_le try_put_u64_le u64, put_u64_ne try_put_u64_ne u64,
+      put_i64 try_put_i64 i64, put_i64_le try_put_i64_le i64, put_i64_ne try_put_i64_ne i64,
+      put_u128 try_put_u128 u128, put_u128_le try_put_u128_le u128,
+      put_u128_ne try_put_u128_ne u128,
+      put_i128 try_put_i128 i128, put_i128_le try_put_i128_le i128,
+      put_i128_ne try_put_i128_ne i128,
+      put_f32 try_put_f32 f32, put_f32_le try_put_f32_le f32, put_f32_ne try_put_f32_ne f32,
+      put_f64 try_put_f64 f64, put_f64_le try_put_f64_le f64, put_f64_ne try_put_f64_ne f64
+    );
+
+    deref_forward_bufmut!(@put_n
+      put_uint try_put_uint u64, put_uint_le try_put_uint_le u64,
+      put_uint_ne try_put_uint_ne u64,
+      put_int try_put_int i64, put_int_le try_put_int_le i64, put_int_ne try_put_int_ne i64
+    );
+
+    deref_forward_bufmut!(@put_checked
+      try_put_uint_checked u64, try_put_uint_checked_le u64, try_put_uint_checked_ne u64,
+      try_put_int_checked i64, try_put_int_checked_le i64, try_put_int_checked_ne i64
+    );
+  };
+  (@put $($put:ident $try_put:ident $typ:ident),* $(,)?) => {
+    $(
+      #[inline]
+      fn $put(&mut self, n: $typ) {
+        (**self).$put(n)
+      }
+
+      #[inline]
+      fn $try_put(&mut self, n: $typ) -> Result<(), TryPutError> {
+        (**self).$try_put(n)
+      }
+    )*
+  };
+  (@put_n $($put:ident $try_put:ident $typ:ident),* $(,)?) => {
+    $(
+      #[inline]
+      fn $put(&mut self, n: $typ, nbytes: usize) {
+        (**self).$put(n, nbytes)
+      }
+
+      #[inline]
+      fn $try_put(&mut self, n: $typ, nbytes: usize) -> Result<(), TryPutIntegerError> {
+        (**self).$try_put(n, nbytes)
+      }
+    )*
+  };
+  (@put_checked $($try_put:ident $typ:ident),* $(,)?) => {
+    $(
+      #[inline]
+      fn $try_put(&mut self, n: $typ, nbytes: usize) -> Result<(), TryPutIntegerCheckedError> {
+        (**self).$try_put(n, nbytes)
+      }
+    )*
+  };
+}
+
+// SAFETY: Each required method forwards to the target's, so the target's contract holds for this
+// handle unchanged: the chunk is the target's chunk, and its advance is the target's advance.
+unsafe impl<T: BufMut + ?Sized> BufMut for &mut T {
+  deref_forward_bufmut!();
+}
+
+// SAFETY: As for `&mut T`: every required method forwards to the boxed target's.
+#[cfg(any(feature = "std", feature = "alloc"))]
+unsafe impl<T: BufMut + ?Sized> BufMut for Box<T> {
+  deref_forward_bufmut!();
+}
+
+// SAFETY: The chunk is the whole slice, which is initialized, writable and borrowed exclusively.
+// `remaining_mut` is its length, so the chunk is empty exactly when that is zero. `advance_mut`
+// checks `cnt` against the length and then moves the start of the slice past the first `cnt`
+// bytes of the chunk.
+unsafe impl BufMut for &mut [u8] {
+  #[inline]
+  fn remaining_mut(&self) -> usize {
+    self.len()
+  }
+
+  #[inline]
+  fn chunk_mut(&mut self) -> &mut UninitSlice {
+    UninitSlice::new(self)
+  }
+
+  #[inline]
+  unsafe fn advance_mut(&mut self, cnt: usize) {
+    if self.len() < cnt {
+      panic_advance(&TryGetError {
+        requested: cnt,
+        available: self.len(),
+      });
+    }
+
+    // Lifetime dance taken from `impl Write for &mut [u8]`.
+    let (_, b) = mem::take(self).split_at_mut(cnt);
+    *self = b;
+  }
+
+  #[inline]
+  fn put_slice(&mut self, src: &[u8]) {
+    if self.len() < src.len() {
+      panic_advance(&TryGetError {
+        requested: src.len(),
+        available: self.len(),
+      });
+    }
+
+    self[..src.len()].copy_from_slice(src);
+    // SAFETY: We just initialized `src.len()` bytes.
+    unsafe { self.advance_mut(src.len()) };
+  }
+
+  #[inline]
+  fn put_bytes(&mut self, val: u8, cnt: usize) {
+    if self.len() < cnt {
+      panic_advance(&TryGetError {
+        requested: cnt,
+        available: self.len(),
+      });
+    }
+
+    self[..cnt].fill(val);
+    // SAFETY: We just initialized `cnt` bytes.
+    unsafe { self.advance_mut(cnt) };
+  }
+}
+
+// SAFETY: The chunk is the whole slice, which is writable and borrowed exclusively; its bytes
+// may be uninitialized, which `UninitSlice` allows. `remaining_mut` is its length, so the chunk
+// is empty exactly when that is zero. `advance_mut` checks `cnt` against the length and then
+// moves the start of the slice past the first `cnt` bytes of the chunk.
+unsafe impl BufMut for &mut [MaybeUninit<u8>] {
+  #[inline]
+  fn remaining_mut(&self) -> usize {
+    self.len()
+  }
+
+  #[inline]
+  fn chunk_mut(&mut self) -> &mut UninitSlice {
+    UninitSlice::uninit(self)
+  }
+
+  #[inline]
+  unsafe fn advance_mut(&mut self, cnt: usize) {
+    if self.len() < cnt {
+      panic_advance(&TryGetError {
+        requested: cnt,
+        available: self.len(),
+      });
+    }
+
+    // Lifetime dance taken from `impl Write for &mut [u8]`.
+    let (_, b) = mem::take(self).split_at_mut(cnt);
+    *self = b;
+  }
+
+  #[inline]
+  fn put_slice(&mut self, src: &[u8]) {
+    if self.len() < src.len() {
+      panic_advance(&TryGetError {
+        requested: src.len(),
+        available: self.len(),
+      });
+    }
+
+    UninitSlice::uninit(&mut self[..src.len()]).copy_from_slice(src);
+    // SAFETY: We just initialized `src.len()` bytes.
+    unsafe { self.advance_mut(src.len()) };
+  }
+
+  #[inline]
+  fn put_bytes(&mut self, val: u8, cnt: usize) {
+    if self.len() < cnt {
+      panic_advance(&TryGetError {
+        requested: cnt,
+        available: self.len(),
+      });
+    }
+
+    self[..cnt].fill(MaybeUninit::new(val));
+    // SAFETY: We just initialized `cnt` bytes.
+    unsafe { self.advance_mut(cnt) };
+  }
+}
+
+// SAFETY: The chunk is the vector's spare capacity: the slots past its initialized elements,
+// which the vector owns and borrows out exclusively. `advance_mut` checks `cnt` against that
+// spare capacity before `set_len` exposes its first `cnt` slots, which the caller initialized.
+// `remaining_mut` is `isize::MAX - len`, the most bytes an allocation holds, and `chunk_mut`
+// grows a full vector before it returns, so the chunk is empty only when that is zero. Growth
+// goes through `reserve_std_vec`, which never asks for more than `isize::MAX` bytes while the
+// length it makes room for fits.
+#[cfg(any(feature = "std", feature = "alloc"))]
+unsafe impl BufMut for StdVec<u8> {
+  #[inline]
+  fn remaining_mut(&self) -> usize {
+    // A vector can never have more than isize::MAX bytes
+    isize::MAX as usize - self.len()
+  }
+
+  #[inline]
+  unsafe fn advance_mut(&mut self, cnt: usize) {
+    let len = self.len();
+    let remaining = self.capacity() - len;
+
+    if remaining < cnt {
+      panic_advance(&TryGetError {
+        requested: cnt,
+        available: remaining,
+      });
+    }
+
+    // SAFETY: Addition will not overflow since the sum is at most the capacity, and the caller
+    // initialized the `cnt` slots after `len`, the start of the chunk.
+    unsafe { self.set_len(len + cnt) };
+  }
+
+  #[inline]
+  unsafe fn try_advance_mut(&mut self, cnt: usize) -> Result<(), TryPutError> {
+    let available = self.capacity() - self.len();
+    if cnt > available {
+      return Err(TryPutError {
+        requested: cnt,
+        available,
+      });
+    }
+    // SAFETY: The caller initialized the next `cnt` bytes of the chunk, and `cnt` is within the
+    // spare capacity that `advance_mut` checks it against.
+    unsafe { self.advance_mut(cnt) };
+    Ok(())
+  }
+
+  #[inline]
+  fn chunk_mut(&mut self) -> &mut UninitSlice {
+    if self.capacity() == self.len() {
+      // Grow the vec by 64 bytes, or by what remains below isize::MAX, so that this never
+      // panics on a capacity overflow.
+      reserve_std_vec(self, usize::min(64, isize::MAX as usize - self.len()));
+    }
+
+    self.spare_capacity_mut().into()
+  }
+
+  // Specialize these methods to write through the vector's own appends. Each reserves through
+  // `reserve_std_vec` before the append, which then does not grow, so that a write
+  // `remaining_mut` admits never panics on a capacity overflow. `put` and its twin share
+  // `put_std_vec`.
+
+  #[inline]
+  fn put<T: Buf>(&mut self, src: T)
+  where
+    Self: Sized,
+  {
+    if let Err(error) = put_std_vec(self, src) {
+      panic_put(error)
+    }
+  }
+
+  #[inline]
+  fn try_put<T: Buf>(&mut self, src: T) -> Result<(), TryPutError>
+  where
+    Self: Sized,
+  {
+    put_std_vec(self, src)
+  }
+
+  #[inline]
+  fn put_u8(&mut self, n: u8) {
+    reserve_std_vec(self, 1);
+    self.push(n);
+  }
+
+  #[inline]
+  fn put_i8(&mut self, n: i8) {
+    self.put_u8(n as u8);
+  }
+
+  #[inline]
+  fn put_slice(&mut self, src: &[u8]) {
+    reserve_std_vec(self, src.len());
+    self.extend_from_slice(src);
+  }
+
+  #[inline]
+  fn put_bytes(&mut self, val: u8, cnt: usize) {
+    // The reservation panics where `len + cnt` overflows. Otherwise it made room for `cnt`
+    // bytes, so the sum fits and the resize does not grow.
+    reserve_std_vec(self, cnt);
+    let new_len = self.len() + cnt;
+    self.resize(new_len, val);
+  }
+}
+
+// `put` and its twin on a standard vector, as the default `try_put` checks: a source that
+// `remaining_mut` cannot hold is refused before any byte moves, the copy takes no more than the
+// first count, and a source whose count does not fall by exactly the bytes it gave, or that
+// yields an empty chunk while it reports bytes, ends the copy with an error before the next
+// append.
+#[cfg(any(feature = "std", feature = "alloc"))]
+fn put_std_vec<T: Buf>(vec: &mut StdVec<u8>, mut src: T) -> Result<(), TryPutError> {
+  let requested = src.remaining();
+  let available = vec.remaining_mut();
+  // An empty first chunk while the source reports bytes is refused here as well, before the
+  // reservation.
+  if requested > available || (requested != 0 && src.chunk().is_empty()) {
+    return Err(TryPutError {
+      requested,
+      available,
+    });
+  }
+
+  // In case the src isn't contiguous, reserve upfront, as `bytes` does, so a source that
+  // misreports its count can have the vector reserve what it reported.
+  reserve_std_vec(vec, requested);
+
+  let mut left = requested;
+  while left != 0 {
+    let s = src.chunk();
+    let cnt = usize::min(s.len(), left);
+    if cnt == 0 {
+      return Err(TryPutError {
+        requested: src.remaining(),
+        available: vec.remaining_mut(),
+      });
+    }
+    vec.put_slice(&s[..cnt]);
+    src.advance(cnt);
+    left -= cnt;
+    if src.remaining() != left {
+      return Err(TryPutError {
+        requested: src.remaining(),
+        available: vec.remaining_mut(),
+      });
+    }
+  }
+  Ok(())
 }
 
 // The existence of this function makes the compiler catch if the BufMut
