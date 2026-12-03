@@ -760,6 +760,91 @@ mod ownership {
     group.finish();
   }
 
+  // `Buf` on the default budget's `Bytes` against `bytes::Bytes`, the parity rows of a parser's
+  // hot path: a loop of `get_u32` that reads the whole handle, one `advance` by half of it, and
+  // one `chunk`. Each side builds its handle with `copy_from_slice`, which holds the bytes inline
+  // where they fit, and copies it in the setup. The control label is `bytes`, as in `cases`. The
+  // loops are functions that carry `#[inline(always)]`, as the twins' closures do.
+  fn buf_rows(c: &mut Criterion) {
+    let label = twin_label::<Vec<u8>>();
+    let mut group = c.benchmark_group("budgets_buf");
+    for len in [7, 64] {
+      let source = Vec::<u8>::copy_from_slice(&CONTENTS[..len]);
+      let control = Bytes::copy_from_slice(&CONTENTS[..len]);
+      assert_eq!(source.as_slice(), &CONTENTS[..len]);
+      assert_eq!(control.as_ref(), &CONTENTS[..len]);
+      assert_eq!(
+        get_u32_loop(&mut source.clone()),
+        get_u32_loop_bytes(&mut control.clone())
+      );
+      bench(&mut group, "get_u32", &label, len, |b| {
+        on_input(b, || source.clone(), get_u32_loop);
+      });
+      bench(&mut group, "get_u32", "bytes", len, |b| {
+        on_input(b, || control.clone(), get_u32_loop_bytes);
+      });
+      bench(&mut group, "advance", &label, len, |b| {
+        on_input(
+          b,
+          || source.clone(),
+          #[inline(always)]
+          |handle| packvec::Buf::advance(handle, black_box(len / 2)),
+        );
+      });
+      bench(&mut group, "advance", "bytes", len, |b| {
+        on_input(
+          b,
+          || control.clone(),
+          #[inline(always)]
+          |handle| bytes::Buf::advance(handle, black_box(len / 2)),
+        );
+      });
+      bench(&mut group, "chunk", &label, len, |b| {
+        on_source(
+          b,
+          &source,
+          #[inline(always)]
+          |source| {
+            let chunk = packvec::Buf::chunk(source);
+            (chunk.as_ptr(), chunk.len())
+          },
+        );
+      });
+      bench(&mut group, "chunk", "bytes", len, |b| {
+        on_source(
+          b,
+          &control,
+          #[inline(always)]
+          |source| {
+            let chunk = bytes::Buf::chunk(source);
+            (chunk.as_ptr(), chunk.len())
+          },
+        );
+      });
+    }
+    group.finish();
+  }
+
+  // Reads every whole `u32` that `buf` holds, big-endian, and sums them.
+  #[inline(always)]
+  fn get_u32_loop(buf: &mut Vec<u8>) -> u32 {
+    let mut sum = 0_u32;
+    while packvec::Buf::remaining(buf) >= 4 {
+      sum = sum.wrapping_add(packvec::Buf::get_u32(buf));
+    }
+    sum
+  }
+
+  // `get_u32_loop` on `bytes::Bytes`.
+  #[inline(always)]
+  fn get_u32_loop_bytes(buf: &mut Bytes) -> u32 {
+    let mut sum = 0_u32;
+    while bytes::Buf::remaining(buf) >= 4 {
+      sum = sum.wrapping_add(bytes::Buf::get_u32(buf));
+    }
+    sum
+  }
+
   pub fn benchmarks(c: &mut Criterion) {
     macro_rules! each_budget {
       ($action:ident $(, $arg:ident)?) => {
@@ -803,6 +888,7 @@ mod ownership {
     vector_twins(c);
     vector_mut_twins(c);
     local_vector_twins(c);
+    buf_rows(c);
   }
 }
 
