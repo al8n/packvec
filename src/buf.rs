@@ -14,6 +14,44 @@
 //! `advance` to panic, past `remaining()`, even over a buffer whose `advance` clamps there
 //! instead, as the contract also allows. Such a buffer overrides `try_advance` to match, and
 //! [`Take`] and [`Chain`], which keep the default, refuse over it what their `advance` accepts.
+//!
+//! Code ported from `bytes` meets these differences:
+//!
+//! - The twins of the variable-width integer reads, such as [`Buf::try_get_uint`], return
+//!   [`TryGetIntegerError`] where those of `bytes` return `TryGetError`, and a byte count past 8
+//!   is an error where `bytes` panics. A caller handles both arms.
+//! - The default of [`Buf::copy_to_bytes`] calls [`Buf::try_copy_to_bytes`], the method to
+//!   override, so that the two cannot disagree. A type that overrides `copy_to_bytes` alone, as
+//!   code written for `bytes` does, keeps the copying default of the twin. So does the default
+//!   of [`BufMut::put`] call [`BufMut::try_put`].
+//! - [`BufMut::put`] refuses a source whose `remaining` is `usize::MAX`, a count that can be a
+//!   saturated one. The copies that pull a source chunk by chunk, `put`, `copy_to_slice`, the
+//!   reads that span chunks and the default `copy_to_bytes`, check that the source keeps its
+//!   contract: a chunk that is empty while bytes remain, or a `remaining` that does not fall by
+//!   exactly the bytes taken, stops the copy, with an error from the twin and a panic from the
+//!   form, where `bytes` copies the same bytes again or loops without end.
+//! - The `Write` of `Writer` keeps the default `write_all`, which calls `write` until every
+//!   byte is written. `bytes` overrides it to take `remaining_mut()` once, which fails part way
+//!   on a buffer that reports less room than it takes.
+//! - `BytesMut::put` never calls the source's `copy_to_bytes`, which `bytes` does to take over
+//!   a frame. With shared ownership it takes over the storage of a `Bytes` that owns it alone,
+//!   or of a heap-backed `BytesMut`, and it copies from every other source, and from every
+//!   source without shared ownership.
+//! - [`IntoIter`] is an `ExactSizeIterator` only over buffers whose count is exact, which a
+//!   [`Chain`] is not: its count saturates at `usize::MAX`.
+//! - A chunk longer than one `IoSlice` holds, past `u32::MAX` bytes on Windows and UEFI, goes out
+//!   of `chunks_vectored` in several slices, where `bytes` panics.
+//! - [`Take`] charges its limit `cnt` for an advance, as `bytes` does, except for an advance past
+//!   both the count and the chunk of its buffer, which it charges the count: a buffer that clamps
+//!   such an advance, as `Buf::advance` allows, is charged what it took.
+//! - An exhausted [`Limit`] returns an empty chunk from `chunk_mut` without asking its buffer,
+//!   which a full vector would grow to give. `bytes` asks it.
+//! - A [`Take`] over a buffer that breaks the `Buf` contract, with a chunk that is empty while
+//!   bytes remain or a count that does not fall by what is advanced, is a logic error: the limit
+//!   is then unspecified, and a later read may pass the end of the frame. It is never undefined
+//!   behavior.
+//!
+//! [`TryGetIntegerError`]: crate::error::TryGetIntegerError
 
 mod buf_impl;
 mod buf_mut;
