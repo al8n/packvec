@@ -10,6 +10,8 @@ use crate::{
     InvalidIntegerLength, OutOfBounds, TryCopyToBytesError, TryGetError, TryGetIntegerError,
   },
 };
+#[cfg(any(feature = "std", feature = "alloc"))]
+use std::boxed::Box;
 #[cfg(feature = "std")]
 use std::io::IoSlice;
 
@@ -1133,6 +1135,214 @@ pub trait Buf {
     Self: Sized,
   {
     Reader::new(self)
+  }
+}
+
+// Forwards every method of `Buf` that a `?Sized` target can take, so that its overrides survive
+// the indirection.
+macro_rules! deref_forward_buf {
+  () => {
+    #[inline]
+    fn remaining(&self) -> usize {
+      (**self).remaining()
+    }
+
+    #[inline]
+    fn chunk(&self) -> &[u8] {
+      (**self).chunk()
+    }
+
+    #[cfg(feature = "std")]
+    #[inline]
+    fn chunks_vectored<'b>(&'b self, dst: &mut [IoSlice<'b>]) -> usize {
+      (**self).chunks_vectored(dst)
+    }
+
+    #[inline]
+    fn advance(&mut self, cnt: usize) {
+      (**self).advance(cnt)
+    }
+
+    #[inline]
+    fn try_advance(&mut self, cnt: usize) -> Result<(), OutOfBounds> {
+      (**self).try_advance(cnt)
+    }
+
+    #[inline]
+    fn has_remaining(&self) -> bool {
+      (**self).has_remaining()
+    }
+
+    #[inline]
+    fn copy_to_slice(&mut self, dst: &mut [u8]) {
+      (**self).copy_to_slice(dst)
+    }
+
+    #[inline]
+    fn try_copy_to_slice(&mut self, dst: &mut [u8]) -> Result<(), TryGetError> {
+      (**self).try_copy_to_slice(dst)
+    }
+
+    #[inline]
+    fn copy_to_bytes(&mut self, len: usize) -> Bytes {
+      (**self).copy_to_bytes(len)
+    }
+
+    #[inline]
+    fn try_copy_to_bytes(&mut self, len: usize) -> Result<Bytes, TryCopyToBytesError> {
+      (**self).try_copy_to_bytes(len)
+    }
+
+    #[inline]
+    fn __move_into(&mut self, dst: &mut BytesMut, len: usize) -> bool {
+      (**self).__move_into(dst, len)
+    }
+
+    deref_forward_buf!(@get
+      get_u8 try_get_u8 u8, get_i8 try_get_i8 i8,
+      get_u16 try_get_u16 u16, get_u16_le try_get_u16_le u16, get_u16_ne try_get_u16_ne u16,
+      get_i16 try_get_i16 i16, get_i16_le try_get_i16_le i16, get_i16_ne try_get_i16_ne i16,
+      get_u32 try_get_u32 u32, get_u32_le try_get_u32_le u32, get_u32_ne try_get_u32_ne u32,
+      get_i32 try_get_i32 i32, get_i32_le try_get_i32_le i32, get_i32_ne try_get_i32_ne i32,
+      get_u64 try_get_u64 u64, get_u64_le try_get_u64_le u64, get_u64_ne try_get_u64_ne u64,
+      get_i64 try_get_i64 i64, get_i64_le try_get_i64_le i64, get_i64_ne try_get_i64_ne i64,
+      get_u128 try_get_u128 u128, get_u128_le try_get_u128_le u128,
+      get_u128_ne try_get_u128_ne u128,
+      get_i128 try_get_i128 i128, get_i128_le try_get_i128_le i128,
+      get_i128_ne try_get_i128_ne i128,
+      get_f32 try_get_f32 f32, get_f32_le try_get_f32_le f32, get_f32_ne try_get_f32_ne f32,
+      get_f64 try_get_f64 f64, get_f64_le try_get_f64_le f64, get_f64_ne try_get_f64_ne f64
+    );
+
+    deref_forward_buf!(@get_n
+      get_uint try_get_uint u64, get_uint_le try_get_uint_le u64,
+      get_uint_ne try_get_uint_ne u64,
+      get_int try_get_int i64, get_int_le try_get_int_le i64, get_int_ne try_get_int_ne i64
+    );
+  };
+  (@get $($get:ident $try_get:ident $typ:ident),* $(,)?) => {
+    $(
+      #[inline]
+      fn $get(&mut self) -> $typ {
+        (**self).$get()
+      }
+
+      #[inline]
+      fn $try_get(&mut self) -> Result<$typ, TryGetError> {
+        (**self).$try_get()
+      }
+    )*
+  };
+  (@get_n $($get:ident $try_get:ident $typ:ident),* $(,)?) => {
+    $(
+      #[inline]
+      fn $get(&mut self, nbytes: usize) -> $typ {
+        (**self).$get(nbytes)
+      }
+
+      #[inline]
+      fn $try_get(&mut self, nbytes: usize) -> Result<$typ, TryGetIntegerError> {
+        (**self).$try_get(nbytes)
+      }
+    )*
+  };
+}
+
+impl<T: Buf + ?Sized> Buf for &mut T {
+  deref_forward_buf!();
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<T: Buf + ?Sized> Buf for Box<T> {
+  deref_forward_buf!();
+}
+
+impl Buf for &[u8] {
+  #[inline]
+  fn remaining(&self) -> usize {
+    self.len()
+  }
+
+  #[inline]
+  fn chunk(&self) -> &[u8] {
+    self
+  }
+
+  #[inline]
+  fn advance(&mut self, cnt: usize) {
+    if self.len() < cnt {
+      panic_advance(&TryGetError {
+        requested: cnt,
+        available: self.len(),
+      });
+    }
+
+    *self = &self[cnt..];
+  }
+
+  #[inline]
+  fn copy_to_slice(&mut self, dst: &mut [u8]) {
+    if self.len() < dst.len() {
+      panic_advance(&TryGetError {
+        requested: dst.len(),
+        available: self.len(),
+      });
+    }
+
+    dst.copy_from_slice(&self[..dst.len()]);
+    self.advance(dst.len());
+  }
+}
+
+#[cfg(feature = "std")]
+impl<T: AsRef<[u8]>> Buf for std::io::Cursor<T> {
+  #[inline]
+  fn remaining(&self) -> usize {
+    saturating_sub_usize_u64(self.get_ref().as_ref().len(), self.position())
+  }
+
+  #[inline]
+  fn chunk(&self) -> &[u8] {
+    let slice = self.get_ref().as_ref();
+    let pos = min_u64_usize(self.position(), slice.len());
+    &slice[pos..]
+  }
+
+  #[inline]
+  fn advance(&mut self, cnt: usize) {
+    let len = self.get_ref().as_ref().len();
+    let pos = self.position();
+
+    // We intentionally allow `cnt == 0` here even if `pos > len`.
+    let max_cnt = saturating_sub_usize_u64(len, pos);
+    if cnt > max_cnt {
+      panic_advance(&TryGetError {
+        requested: cnt,
+        available: max_cnt,
+      });
+    }
+
+    // This will not overflow because either `cnt == 0` or the sum is not
+    // greater than `len`.
+    self.set_position(pos + cnt as u64);
+  }
+}
+
+#[cfg(feature = "std")]
+#[inline]
+fn saturating_sub_usize_u64(a: usize, b: u64) -> usize {
+  match usize::try_from(b) {
+    Ok(b) => a.saturating_sub(b),
+    Err(_) => 0,
+  }
+}
+
+#[cfg(feature = "std")]
+#[inline]
+fn min_u64_usize(a: u64, b: usize) -> usize {
+  match usize::try_from(a) {
+    Ok(a) => usize::min(a, b),
+    Err(_) => b,
   }
 }
 

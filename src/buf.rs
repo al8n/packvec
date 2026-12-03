@@ -24,6 +24,8 @@ mod limit;
 mod reader;
 mod take;
 mod uninit_slice;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod vec_deque;
 #[cfg(feature = "std")]
 mod writer;
 
@@ -45,7 +47,7 @@ use crate::{
 };
 #[cfg(feature = "std")]
 use std::io::IoSlice;
-#[cfg(packvec_atomic)]
+#[cfg(any(feature = "std", feature = "alloc"))]
 use std::vec::Vec as StdVec;
 
 // The panic of a read or write past the end, with the text of `bytes`.
@@ -243,6 +245,36 @@ fn stalled_copy(requested: usize, available: usize) -> TryCopyToBytesError {
     requested,
     available,
   })
+}
+
+// Makes room in `vec` for `additional` more bytes, as `Vec::reserve` does, except that it
+// reserves exactly where the doubling of `reserve` would pass `isize::MAX` bytes. `reserve`
+// panics there even when `len + additional` fits, and `remaining_mut` counts every length up to
+// that bound.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[inline]
+fn reserve_std_vec(vec: &mut StdVec<u8>, additional: usize) {
+  if additional > vec.capacity() - vec.len() {
+    grow_std_vec(vec, additional);
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cold]
+#[inline(never)]
+fn grow_std_vec(vec: &mut StdVec<u8>, additional: usize) {
+  if doubling_passes(vec.capacity(), isize::MAX as usize) {
+    vec.reserve_exact(additional);
+  } else {
+    vec.reserve(additional);
+  }
+}
+
+// Whether `Vec::reserve`, which grows a capacity to at least twice its size, asks for more than
+// `max` bytes when it grows `capacity`.
+#[cfg(any(feature = "std", feature = "alloc"))]
+const fn doubling_passes(capacity: usize, max: usize) -> bool {
+  capacity > max / 2
 }
 
 // The most bytes that one `IoSlice` holds. On Windows and UEFI its length is 32 bits wide, and

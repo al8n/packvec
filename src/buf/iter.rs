@@ -1,4 +1,6 @@
 use super::{Buf, Take};
+#[cfg(any(feature = "std", feature = "alloc"))]
+use std::{boxed::Box, collections::VecDeque};
 
 /// Iterator over the bytes contained by the buffer.
 ///
@@ -145,6 +147,19 @@ mod sealed {
 
 use sealed::ExactRemaining;
 
+impl ExactRemaining for &[u8] {}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl ExactRemaining for VecDeque<u8> {}
+
+#[cfg(feature = "std")]
+impl<T: AsRef<[u8]>> ExactRemaining for std::io::Cursor<T> {}
+
 impl<T: ExactRemaining> ExactRemaining for Take<T> {}
+
+impl<T: ExactRemaining + ?Sized> ExactRemaining for &mut T {}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<T: ExactRemaining + ?Sized> ExactRemaining for Box<T> {}
 
 impl<T: ExactRemaining> ExactSizeIterator for IntoIter<T> {}
