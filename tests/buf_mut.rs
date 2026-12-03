@@ -564,8 +564,7 @@ fn put_into_a_split_tail_keeps_its_window() {
 // Without shared ownership a split moves the rest of a heap window into a new allocation, so a
 // heap-backed source hands no frame over: `put` copies each frame and advances the source in
 // place, and taking frames one at a time costs each frame's bytes once. It runs only on a target
-// without pointer-width atomics, built with `alloc` and without `extra-platforms`, which no CI
-// lane tests.
+// without pointer-width atomics, built with `alloc` and without `extra-platforms`.
 #[cfg(all(any(feature = "std", feature = "alloc"), not(packvec_atomic)))]
 #[test]
 fn put_copies_from_a_heap_buffer_without_shared_ownership() {
