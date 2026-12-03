@@ -54,3 +54,34 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   and `try_extend` are the twins of `resize` and `Extend`, and `VecMut<u8>`
   implements `fmt::Write`, which returns `fmt::Error` and appends nothing where
   `try_extend_from_slice` returns an error.
+- The `buf` module adds `Buf` and `BufMut`, re-exported at the root: the traits
+  of `bytes` 1.12, with the same methods, defaults, panics and safety contract,
+  and with `UninitSlice` and the `Take`, `Chain`, `Limit` and `IntoIter`
+  adapters, plus `Reader` and `Writer` with `std`. Each method that panics on
+  its arguments has a `try_*` twin, from `try_advance` and `try_get_u8` to
+  `try_copy_to_bytes`, from `try_advance_mut` and `try_put` to `try_put_f64_ne`,
+  and `try_write_byte`, `try_copy_from_slice`, `try_index` and `try_index_mut`
+  on `UninitSlice`. The `try_put_*_checked` writes refuse a value that the byte
+  count cannot represent. The variable-width integer twins return
+  `TryGetIntegerError`, with an error for a byte count past 8 where those of
+  `bytes` panic. The default `copy_to_bytes` calls `try_copy_to_bytes`, and the
+  default `put` calls `try_put`, each the one method to override. `put` refuses
+  a source whose count is `usize::MAX`, which can be saturated. The copies that
+  pull a source chunk by chunk stop where it breaks its contract, with an empty
+  chunk or a count that does not fall by the bytes taken: the twins return the
+  error and the forms panic. `Writer` keeps the default `write_all` of `Write`.
+  `IntoIter` is an `ExactSizeIterator` only where the count of its buffer is
+  exact, which that of a `Chain` is not. The new errors are `TryGetError`,
+  `TryGetIntegerError`, `TryPutIntegerError`, `TryPutIntegerCheckedError`,
+  `InvalidIntegerLength`, `TryCopyToBytesError` and `LengthMismatch`. `Buf` is
+  implemented for `&[u8]`, for `Vec<u8>` from its cursor, for `VecMut<u8>` from
+  its front and for `&mut T`, and with `alloc` or `std` for `Box<T>` and
+  `VecDeque<u8>`, and with `std` for `std::io::Cursor`. `BufMut` is implemented
+  for `&mut [u8]`, `&mut [MaybeUninit<u8>]`, `VecMut<u8>` and `&mut T`, and with
+  `alloc` or `std` for `std::vec::Vec<u8>` and `Box<T>`. A `VecMut<u8>` that
+  cannot grow counts the room that reading freed before its cursor, which its
+  writes reclaim, and with shared ownership `put` into an empty inline
+  `BytesMut` takes over, without copying, the storage of a frame longer than
+  that buffer holds inline, from a `Bytes` that owns it alone or from a
+  heap-backed `BytesMut`; it never calls the source's `copy_to_bytes`. `Vec<u8>`
+  and `VecMut<u8>` iterate over their bytes by value.
