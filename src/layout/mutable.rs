@@ -192,6 +192,15 @@ impl<T, S: InlineSize> VecMut<T, S> {
   /// The maximum number of inline elements, as in [`Vec::INLINE_CAPACITY`].
   pub const INLINE_CAPACITY: usize = Vec::<T, S>::INLINE_CAPACITY;
 
+  // Whether `reserve` can grow this buffer past its inline storage into a heap
+  // window: with an allocator, on a budget whose payload holds the window's
+  // pointer. Otherwise the buffer is bounded by its inline storage, and
+  // `reserve` past it panics.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  pub(crate) const GROWS: bool = Layout::<T, S>::FITS_WINDOW;
+  #[cfg(not(any(feature = "std", feature = "alloc")))]
+  pub(crate) const GROWS: bool = false;
+
   const fn blank() -> Self {
     Self {
       storage: S::Mutable::EMPTY,
@@ -440,6 +449,32 @@ impl<T, S: InlineSize> VecMut<T, S> {
     }
     let layout = self.storage.layout();
     layout.inline_limit() - layout.writable_range().start
+  }
+
+  // The room of a buffer that cannot grow: its inline storage less its length. It counts the
+  // room before the cursor, which `try_reclaim` recovers by moving the elements to the front, so
+  // `reserve` makes room for this many elements without growing. A heap window, which only a
+  // buffer that grows has, counts its spare capacity.
+  pub(crate) fn bounded_room(&self) -> usize {
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    if let Some(window) = self.window() {
+      return window.capacity() - window.len();
+    }
+    let layout = self.storage.layout();
+    layout.inline_limit() - layout.writable_range().len()
+  }
+
+  // Whether the storage is this handle's own inline payload, rather than a heap window, which
+  // can share its allocation with the windows split from it.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  pub(crate) fn is_inline(&self) -> bool {
+    self.window().is_none()
+  }
+
+  // Without an allocator every buffer is inline.
+  #[cfg(not(any(feature = "std", feature = "alloc")))]
+  pub(crate) fn is_inline(&self) -> bool {
+    true
   }
 
   /// Skips the first `count` elements in constant time. Heap storage keeps
@@ -794,7 +829,7 @@ impl<T, S: InlineSize> VecMut<T, S> {
 
   // Appends one element, growing the storage as `reserve` does.
   #[track_caller]
-  fn push(&mut self, value: T) {
+  pub(crate) fn push(&mut self, value: T) {
     self.reserve(1);
     self.push_within(value);
   }

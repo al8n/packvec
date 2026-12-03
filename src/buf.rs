@@ -18,6 +18,7 @@
 mod buf_impl;
 mod buf_mut;
 mod chain;
+mod handle;
 mod iter;
 mod limit;
 #[cfg(feature = "std")]
