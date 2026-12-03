@@ -15,6 +15,7 @@ pub mod error;
 mod layout;
 mod traits;
 mod vector;
+pub use buf::{Buf, BufMut};
 use core::ops::{Bound, Range, RangeBounds};
 pub use error::{
   ByteEditError, InvalidIntegerLength, LengthMismatch, OutOfBounds, RangeOutOfBounds,

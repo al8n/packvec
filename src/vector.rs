@@ -374,7 +374,7 @@ impl<T, S: InlineSize> Vec<T, S> {
   }
 
   // The longest input that `copy_from_slice` accepts for this handle.
-  fn copy_limit() -> usize {
+  pub(crate) fn copy_limit() -> usize {
     #[cfg(packvec_atomic)]
     {
       if S::HANDLE_BYTES >= 3 * mem::size_of::<usize>() {
