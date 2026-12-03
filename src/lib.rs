@@ -15,7 +15,11 @@ mod layout;
 mod traits;
 mod vector;
 use core::ops::{Bound, Range, RangeBounds};
-pub use error::{ByteEditError, OutOfBounds, RangeOutOfBounds, TryPutError, TryReserveError};
+pub use error::{
+  ByteEditError, InvalidIntegerLength, LengthMismatch, OutOfBounds, RangeOutOfBounds,
+  TryCopyToBytesError, TryGetError, TryGetIntegerError, TryPutError, TryPutIntegerCheckedError,
+  TryPutIntegerError, TryReserveError,
+};
 use layout::Layout;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use layout::local::{LocalVec, LocalVecN};

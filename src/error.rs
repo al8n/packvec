@@ -1,7 +1,8 @@
 //! The errors that the non-panicking `try_*` operations return in place of a panic.
 //!
 //! Each error carries the numbers that its check compared. They count elements, which are bytes
-//! for [`Bytes`](crate::Bytes) and [`BytesMut`](crate::BytesMut).
+//! for [`Bytes`](crate::Bytes) and [`BytesMut`](crate::BytesMut). The errors of
+//! [`Buf`](crate::Buf) and [`BufMut`](crate::BufMut) count bytes.
 
 use core::fmt;
 
@@ -83,6 +84,34 @@ impl core::error::Error for RangeOutOfBounds {}
 #[cfg(feature = "std")]
 impl From<RangeOutOfBounds> for std::io::Error {
   fn from(error: RangeOutOfBounds) -> Self {
+    Self::new(std::io::ErrorKind::InvalidInput, error)
+  }
+}
+
+/// A source whose length differs from that of the destination it must fill exactly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LengthMismatch {
+  /// The length of the destination.
+  pub expected: usize,
+  /// The length of the source.
+  pub found: usize,
+}
+
+impl fmt::Display for LengthMismatch {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(
+      f,
+      "source slice length ({}) does not match destination slice length ({})",
+      self.found, self.expected
+    )
+  }
+}
+
+impl core::error::Error for LengthMismatch {}
+
+#[cfg(feature = "std")]
+impl From<LengthMismatch> for std::io::Error {
+  fn from(error: LengthMismatch) -> Self {
     Self::new(std::io::ErrorKind::InvalidInput, error)
   }
 }
@@ -197,5 +226,262 @@ impl From<RangeOutOfBounds> for ByteEditError {
 impl From<TryReserveError> for ByteEditError {
   fn from(error: TryReserveError) -> Self {
     Self::Capacity(error)
+  }
+}
+
+/// Too few bytes remain for a read: the error of the `try_get_*` methods of
+/// [`Buf`](crate::Buf) and of [`Buf::try_copy_to_slice`](crate::Buf::try_copy_to_slice).
+///
+/// Its fields and text are those of `bytes::TryGetError`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TryGetError {
+  /// The number of bytes necessary to get the value.
+  pub requested: usize,
+  /// The number of bytes available in the buffer.
+  pub available: usize,
+}
+
+impl fmt::Display for TryGetError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(
+      f,
+      "Not enough bytes remaining in buffer to read value (requested {} but only {} available)",
+      self.requested, self.available
+    )
+  }
+}
+
+impl core::error::Error for TryGetError {}
+
+#[cfg(feature = "std")]
+impl From<TryGetError> for std::io::Error {
+  fn from(error: TryGetError) -> Self {
+    Self::other(error)
+  }
+}
+
+/// A byte count past 8 for a variable-width integer, which is read into or written from a `u64`
+/// or an `i64`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InvalidIntegerLength(pub usize);
+
+impl fmt::Display for InvalidIntegerLength {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(
+      f,
+      "invalid integer length: {} (must be less or equal to 8)",
+      self.0
+    )
+  }
+}
+
+impl core::error::Error for InvalidIntegerLength {}
+
+#[cfg(feature = "std")]
+impl From<InvalidIntegerLength> for std::io::Error {
+  fn from(error: InvalidIntegerLength) -> Self {
+    Self::new(std::io::ErrorKind::InvalidInput, error)
+  }
+}
+
+/// The error of the variable-width integer reads of [`Buf`](crate::Buf): `try_get_uint`,
+/// `try_get_int` and their byte orders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TryGetIntegerError {
+  /// Not enough bytes remained to read the requested value.
+  NotEnoughBytes(TryGetError),
+  /// The requested integer width was outside the supported `0..=8` range.
+  InvalidLength(InvalidIntegerLength),
+}
+
+impl fmt::Display for TryGetIntegerError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::NotEnoughBytes(error) => fmt::Display::fmt(error, f),
+      Self::InvalidLength(error) => fmt::Display::fmt(error, f),
+    }
+  }
+}
+
+impl core::error::Error for TryGetIntegerError {
+  fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+    match self {
+      Self::NotEnoughBytes(error) => Some(error),
+      Self::InvalidLength(error) => Some(error),
+    }
+  }
+}
+
+impl From<TryGetError> for TryGetIntegerError {
+  fn from(error: TryGetError) -> Self {
+    Self::NotEnoughBytes(error)
+  }
+}
+
+impl From<InvalidIntegerLength> for TryGetIntegerError {
+  fn from(error: InvalidIntegerLength) -> Self {
+    Self::InvalidLength(error)
+  }
+}
+
+#[cfg(feature = "std")]
+impl From<TryGetIntegerError> for std::io::Error {
+  fn from(error: TryGetIntegerError) -> Self {
+    Self::other(error)
+  }
+}
+
+/// The error of the variable-width integer writes of [`BufMut`](crate::BufMut):
+/// `try_put_uint`, `try_put_int` and their byte orders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TryPutIntegerError {
+  /// Not enough space to write all bytes.
+  NotEnoughSpace(TryPutError),
+  /// The requested integer width was outside the supported `0..=8` range.
+  InvalidLength(InvalidIntegerLength),
+}
+
+impl fmt::Display for TryPutIntegerError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::NotEnoughSpace(error) => fmt::Display::fmt(error, f),
+      Self::InvalidLength(error) => fmt::Display::fmt(error, f),
+    }
+  }
+}
+
+impl core::error::Error for TryPutIntegerError {
+  fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+    match self {
+      Self::NotEnoughSpace(error) => Some(error),
+      Self::InvalidLength(error) => Some(error),
+    }
+  }
+}
+
+impl From<InvalidIntegerLength> for TryPutIntegerError {
+  fn from(error: InvalidIntegerLength) -> Self {
+    Self::InvalidLength(error)
+  }
+}
+
+#[cfg(feature = "std")]
+impl From<TryPutIntegerError> for std::io::Error {
+  fn from(error: TryPutIntegerError) -> Self {
+    Self::other(error)
+  }
+}
+
+/// The error of the checked variable-width integer writes of [`BufMut`](crate::BufMut):
+/// `try_put_uint_checked`, `try_put_int_checked` and their byte orders.
+///
+/// Unlike [`TryPutIntegerError`], it tells a value that the requested width cannot represent
+/// apart from a value that only needs more room.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TryPutIntegerCheckedError {
+  /// The requested integer width was outside the supported `0..=8` range.
+  InvalidLength(InvalidIntegerLength),
+  /// The value cannot be represented in the requested width.
+  OutOfRange {
+    /// The value supplied by the caller.
+    value: i128,
+    /// The smallest value representable by the requested width.
+    min: i128,
+    /// The largest value representable by the requested width.
+    max: i128,
+    /// The requested width in bytes.
+    nbytes: usize,
+  },
+  /// There was not enough writable capacity for the checked value.
+  NotEnoughSpace(TryPutError),
+}
+
+impl fmt::Display for TryPutIntegerCheckedError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::InvalidLength(error) => fmt::Display::fmt(error, f),
+      Self::OutOfRange {
+        value,
+        min,
+        max,
+        nbytes,
+      } => write!(
+        f,
+        "value {value} is out of range for a {nbytes}-byte integer ({min}..={max})"
+      ),
+      Self::NotEnoughSpace(error) => fmt::Display::fmt(error, f),
+    }
+  }
+}
+
+impl core::error::Error for TryPutIntegerCheckedError {
+  fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+    match self {
+      Self::InvalidLength(error) => Some(error),
+      Self::OutOfRange { .. } => None,
+      Self::NotEnoughSpace(error) => Some(error),
+    }
+  }
+}
+
+impl From<InvalidIntegerLength> for TryPutIntegerCheckedError {
+  fn from(error: InvalidIntegerLength) -> Self {
+    Self::InvalidLength(error)
+  }
+}
+
+impl From<TryPutError> for TryPutIntegerCheckedError {
+  fn from(error: TryPutError) -> Self {
+    Self::NotEnoughSpace(error)
+  }
+}
+
+/// The error of [`Buf::try_copy_to_bytes`](crate::Buf::try_copy_to_bytes): too few bytes remain,
+/// or a [`Bytes`](crate::Bytes) cannot hold the copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TryCopyToBytesError {
+  /// Fewer bytes remain than the copy asks for.
+  NotEnoughBytes(TryGetError),
+  /// The copy is longer than a newly copied [`Bytes`](crate::Bytes) can hold on this target and
+  /// feature set. Its `available` is the longest copy that
+  /// [`Bytes::try_copy_from_slice`](crate::Vec::try_copy_from_slice) accepts: the inline capacity
+  /// without shared storage, and `isize::MAX` with it.
+  Capacity(TryPutError),
+}
+
+impl fmt::Display for TryCopyToBytesError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::NotEnoughBytes(error) => fmt::Display::fmt(error, f),
+      Self::Capacity(error) => fmt::Display::fmt(error, f),
+    }
+  }
+}
+
+impl core::error::Error for TryCopyToBytesError {
+  fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+    match self {
+      Self::NotEnoughBytes(error) => Some(error),
+      Self::Capacity(error) => Some(error),
+    }
+  }
+}
+
+impl From<TryGetError> for TryCopyToBytesError {
+  fn from(error: TryGetError) -> Self {
+    Self::NotEnoughBytes(error)
+  }
+}
+
+impl From<TryPutError> for TryCopyToBytesError {
+  fn from(error: TryPutError) -> Self {
+    Self::Capacity(error)
+  }
+}
+
+#[cfg(feature = "std")]
+impl From<TryCopyToBytesError> for std::io::Error {
+  fn from(error: TryCopyToBytesError) -> Self {
+    Self::other(error)
   }
 }
