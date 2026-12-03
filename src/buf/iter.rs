@@ -1,4 +1,5 @@
 use super::{Buf, Take};
+use crate::{InlineSize, Vec, VecMut};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::{boxed::Box, collections::VecDeque};
 
@@ -148,6 +149,10 @@ mod sealed {
 use sealed::ExactRemaining;
 
 impl ExactRemaining for &[u8] {}
+
+impl<S: InlineSize> ExactRemaining for Vec<u8, S> {}
+
+impl<S: InlineSize> ExactRemaining for VecMut<u8, S> {}
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl ExactRemaining for VecDeque<u8> {}

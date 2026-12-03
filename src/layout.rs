@@ -43,6 +43,25 @@ pub trait InlineSize: Unsigned + Debug + Repr {
 
   #[doc(hidden)]
   type Mutable<T>: mutable::Storage<T, Self>;
+
+  // The vector as a default-budget one when this budget is `DefaultSize`, and `None` for every
+  // other budget. `size!` overrides it for `DefaultSize` alone, with the identity, which
+  // type-checks for no other budget. Code generic over the budget reaches the default budget's
+  // own methods through it, such as a `split_to` that returns a `Bytes`.
+  #[doc(hidden)]
+  #[inline]
+  fn as_default_vec<T>(vector: &mut crate::Vec<T, Self>) -> Option<&mut crate::Vec<T>> {
+    let _ = vector;
+    None
+  }
+
+  // `as_default_vec` for a mutable buffer.
+  #[doc(hidden)]
+  #[inline]
+  fn as_default_vec_mut<T>(buffer: &mut crate::VecMut<T, Self>) -> Option<&mut crate::VecMut<T>> {
+    let _ = buffer;
+    None
+  }
 }
 
 const fn handle_bytes(budget: usize) -> usize {
@@ -106,6 +125,10 @@ macro_rules! class {
 // concrete arrays generated for the target and verify every supported size.
 // Eight bytes are one word on 64-bit targets and two on 32-bit targets, and
 // sixteen bytes are two words and four.
+//
+// The last argument is a cfg that holds where the size is `DefaultSize`: four
+// words, sixteen bytes on 32-bit targets and thirty-two on 64-bit ones. Only
+// there does its impl of `InlineSize` override the `as_default_*` identities.
 macro_rules! size {
   (4, $size:ty, $cursor:literal) => {
     size!(4, $size, $cursor, Layout<T, $size>);
@@ -119,10 +142,14 @@ macro_rules! size {
     class!(two, $size);
   };
   (16, $size:ty, $cursor:literal) => {
-    size!(16, $size, $cursor, mutable::Spill<T, $size>);
+    size!(16, $size, $cursor, mutable::Spill<T, $size>, cfg(target_pointer_width = "32"));
     #[cfg(target_pointer_width = "64")]
     class!(two, $size);
     #[cfg(target_pointer_width = "32")]
+    class!(wide, $size);
+  };
+  (32, $size:ty, $cursor:literal) => {
+    size!(32, $size, $cursor, mutable::Spill<T, $size>, cfg(target_pointer_width = "64"));
     class!(wide, $size);
   };
   ($bytes:literal, $size:ty, $cursor:literal) => {
@@ -130,6 +157,9 @@ macro_rules! size {
     class!(wide, $size);
   };
   ($bytes:literal, $size:ty, $cursor:literal, $mutable:ty) => {
+    size!($bytes, $size, $cursor, $mutable, cfg(any()));
+  };
+  ($bytes:literal, $size:ty, $cursor:literal, $mutable:ty, $default:meta) => {
     // SAFETY: Both fields are byte arrays. verify_size checks their lengths
     // against the cursor encoding and the typenum value for every mapping.
     unsafe impl Repr for $size {
@@ -139,6 +169,20 @@ macro_rules! size {
     }
     impl InlineSize for $size {
       type Mutable<T> = $mutable;
+
+      #[$default]
+      #[inline]
+      fn as_default_vec<T>(vector: &mut crate::Vec<T, Self>) -> Option<&mut crate::Vec<T>> {
+        Some(vector)
+      }
+
+      #[$default]
+      #[inline]
+      fn as_default_vec_mut<T>(
+        buffer: &mut crate::VecMut<T, Self>,
+      ) -> Option<&mut crate::VecMut<T>> {
+        Some(buffer)
+      }
     }
     impl AssocInlineSize for [u8; $bytes] {
       type Size = $size;
