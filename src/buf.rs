@@ -24,6 +24,8 @@ mod limit;
 #[cfg(feature = "std")]
 mod reader;
 mod take;
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
+mod tests;
 mod uninit_slice;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod vec_deque;
