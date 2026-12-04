@@ -104,9 +104,11 @@ impl<S: InlineSize> Buf for Vec<u8, S> {
 /// Reads from the front, as `bytes::BytesMut` does: `advance` and `try_advance` are the buffer's
 /// own, and `chunk` is the elements.
 ///
-/// `copy_to_bytes` copies a frame that fits a `Bytes` inline. At the default budget, with shared
-/// ownership, it splits a longer frame off and freezes it without copying, as `bytes::BytesMut`
-/// does. Otherwise it copies.
+/// `copy_to_bytes` copies a frame that fits a `Bytes` inline. With shared ownership it splits a
+/// longer frame off a heap window and freezes it without copying, as `bytes::BytesMut` does, at
+/// every budget but the two-word one. A two-word buffer freezes only a window that owns its
+/// allocation alone from its start, which a split would give up, so it copies its frames and its
+/// `freeze` keeps working. Otherwise the frame is copied.
 impl<S: InlineSize> Buf for VecMut<u8, S> {
   #[inline]
   fn remaining(&self) -> usize {
@@ -136,11 +138,16 @@ impl<S: InlineSize> Buf for VecMut<u8, S> {
         available,
       });
     }
-    // The default budget freezes without failing where shared ownership exists.
+    // The default budget freezes without failing where shared ownership exists. Another budget
+    // splits its heap window as its own `split_to` does, and the frame freezes at the default
+    // budget.
     #[cfg(packvec_atomic)]
     if len > Bytes::INLINE_CAPACITY {
       if let Some(buffer) = S::as_default_vec_mut(self) {
         return buffer.split_to(len).freeze();
+      }
+      if let Some(frame) = self.split_to_default(len) {
+        return frame.freeze();
       }
     }
     match Bytes::try_copy_from_slice(&self.as_slice()[..len]) {
@@ -164,6 +171,9 @@ impl<S: InlineSize> Buf for VecMut<u8, S> {
     if len > Bytes::INLINE_CAPACITY {
       if let Some(buffer) = S::as_default_vec_mut(self) {
         return Ok(buffer.split_to(len).freeze());
+      }
+      if let Some(frame) = self.split_to_default(len) {
+        return Ok(frame.freeze());
       }
     }
     let copy = Bytes::try_copy_from_slice(&self.as_slice()[..len])?;
