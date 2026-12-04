@@ -989,8 +989,10 @@ pub trait Buf {
   /// shared storage otherwise. Shared storage needs `alloc` or `std` and shared ownership, which
   /// native pointer-width atomics or the `extra-platforms` feature provide. Without it a newly
   /// copied `Bytes` holds only the inline capacity. That limits a copy, not every `Bytes`: one
-  /// over static storage holds any length, and the `copy_to_bytes` of a byte handle of any budget
-  /// over static or shared storage splits a frame off it without copying.
+  /// over static storage holds any length, and the `copy_to_bytes` of a byte `Vec` of any budget
+  /// over static or shared storage splits a frame off it without copying. That of a `LocalVec`
+  /// copies, and that of a `VecMut` copies a frame that fits a `Bytes` inline, and every frame at
+  /// the two-word budget or without shared ownership.
   ///
   /// # Examples
   ///
