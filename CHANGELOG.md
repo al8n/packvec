@@ -75,13 +75,20 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   `TryGetIntegerError`, `TryPutIntegerError`, `TryPutIntegerCheckedError`,
   `InvalidIntegerLength`, `TryCopyToBytesError` and `LengthMismatch`. `Buf` is
   implemented for `&[u8]`, for `Vec<u8>` from its cursor, for `VecMut<u8>` from
-  its front and for `&mut T`, and with `alloc` or `std` for `Box<T>` and
-  `VecDeque<u8>`, and with `std` for `std::io::Cursor`. `BufMut` is implemented
-  for `&mut [u8]`, `&mut [MaybeUninit<u8>]`, `VecMut<u8>` and `&mut T`, and with
-  `alloc` or `std` for `std::vec::Vec<u8>` and `Box<T>`. A `VecMut<u8>` that
-  cannot grow counts the room that reading freed before its cursor, which its
-  writes reclaim, and with shared ownership `put` into an empty inline
-  `BytesMut` takes over, without copying, the storage of a frame longer than
-  that buffer holds inline, from a `Bytes` that owns it alone or from a
-  heap-backed `BytesMut`; it never calls the source's `copy_to_bytes`. `Vec<u8>`
-  and `VecMut<u8>` iterate over their bytes by value.
+  its front and for `&mut T`, and with `alloc` or `std` for `Box<T>`,
+  `VecDeque<u8>` and `LocalVec<u8>`, and with `std` for `std::io::Cursor`.
+  `BufMut` is implemented for `&mut [u8]`, `&mut [MaybeUninit<u8>]`,
+  `VecMut<u8>` and `&mut T`, and with `alloc` or `std` for `std::vec::Vec<u8>`
+  and `Box<T>`. A `VecMut<u8>` that cannot grow counts the room that reading
+  freed before its cursor, which its writes reclaim. `copy_to_bytes` returns a
+  `Bytes` on the same storage at every budget: a `Vec<u8>` splits a static or
+  heap window off as `split_to` does, so a long static frame needs no shared
+  ownership, and copies only an inline window; with shared ownership a
+  `VecMut<u8>` splits off and freezes a heap frame longer than a `Bytes` holds
+  inline, except at the two-word budget, and copies every other frame; a
+  `LocalVec<u8>` copies. With shared ownership `put` into an empty inline buffer
+  of the default budget or of three words or more takes over, without copying,
+  the storage of a frame longer than that buffer holds inline, from a `Vec<u8>`
+  of any budget that owns it alone or from a heap-backed `VecMut<u8>` of any
+  budget but the two-word one; it never calls the source's `copy_to_bytes`.
+  `Vec<u8>` and `VecMut<u8>` iterate over their bytes by value.
