@@ -4,7 +4,11 @@
 
 #![cfg(feature = "borsh")]
 
-use borsh::io::ErrorKind;
+use borsh::{
+  BorshDeserialize,
+  io::{ErrorKind, Read, Result},
+};
+use core::fmt;
 use packvec::{Bytes, BytesMut, BytesMutN, BytesN, TryReserveError};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use packvec::{InlineSize, LocalVec};
@@ -124,6 +128,55 @@ fn a_length_that_the_input_does_not_back_allocates_nothing_ahead() {
   assert!(borsh::from_slice::<BytesMut>(&prefix).is_err());
   #[cfg(any(feature = "std", feature = "alloc"))]
   assert!(borsh::from_slice::<LocalVec<u8>>(&prefix).is_err());
+}
+
+// A reader of a length alone, which fails the test when it is polled for any byte past it.
+struct Length {
+  bytes: [u8; 4],
+  read: usize,
+}
+
+impl Read for Length {
+  fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+    let left = &self.bytes[self.read..];
+    assert!(buf.is_empty() || !left.is_empty(), "polled past the length");
+    let len = buf.len().min(left.len());
+    buf[..len].copy_from_slice(&left[..len]);
+    self.read += len;
+    Ok(len)
+  }
+}
+
+// A length of `len` bytes is refused from the length alone, before the reader is polled again.
+fn refused_at_the_length<T: BorshDeserialize + fmt::Debug>(len: u32) {
+  let mut reader = Length {
+    bytes: len.to_le_bytes(),
+    read: 0,
+  };
+  let error = T::deserialize_reader(&mut reader).unwrap_err();
+  assert_eq!(error.kind(), ErrorKind::InvalidData);
+}
+
+#[test]
+fn a_length_past_what_the_handle_holds_is_refused_before_its_bytes() {
+  refused_at_the_length::<BytesN<WORD>>(WORD as u32);
+  refused_at_the_length::<BytesMutN<WORD>>(WORD as u32);
+  if !cfg!(packvec_atomic) {
+    refused_at_the_length::<Bytes>(Bytes::INLINE_CAPACITY as u32 + 1);
+  }
+  if !cfg!(any(feature = "std", feature = "alloc")) {
+    refused_at_the_length::<BytesMut>(BytesMut::INLINE_CAPACITY as u32 + 1);
+  }
+}
+
+// On a 32-bit target a `u32` length can be past the most bytes that an allocation holds.
+#[cfg(target_pointer_width = "32")]
+#[test]
+fn a_length_past_an_allocation_is_refused_before_its_bytes() {
+  refused_at_the_length::<Bytes>(u32::MAX);
+  refused_at_the_length::<BytesMut>(u32::MAX);
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  refused_at_the_length::<LocalVec<u8>>(u32::MAX);
 }
 
 #[test]
