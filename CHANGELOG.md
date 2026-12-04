@@ -93,3 +93,13 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   window without copying, or the front of a heap-backed `VecMut<u8>` of any
   budget but the two-word one. It never calls the source's `copy_to_bytes`.
   `Vec<u8>` and `VecMut<u8>` iterate over their bytes by value.
+- The integrations, each a feature that turns on its dependency alone, for
+  `Vec<u8, S>`, `VecMut<u8, S>` and `LocalVec<u8, S>` at every budget, as
+  smol-bytes implements them: `serde`, `Serialize` and `Deserialize` through
+  `serde_core`; `borsh`; `schemars`, `JsonSchema`; and `arbitrary`,
+  `quickcheck` and `proptest`, whose `packvec::proptest` module adds `bytes`,
+  `bytes_mut` and `local_bytes`, strategies at lengths in a range. Input past
+  what a budget holds is a deserialization error, and the generators draw
+  lengths on both sides of the inline capacity. A `LocalVec` holds an `Rc`
+  only on three machine words or more, so the impls that make one are on those
+  budgets. `LocalVec` implements `Debug`, as a slice prints.

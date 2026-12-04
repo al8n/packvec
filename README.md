@@ -476,6 +476,20 @@ choose a [critical-section implementation](https://docs.rs/critical-section/)
 and [portable-atomic configuration](https://docs.rs/portable-atomic/#optional-featurescfgs)
 appropriate to their platform. An allocator is also required for heap storage.
 
+The integrations are features of their own, each of which turns on its dependency and nothing
+else. They cover the byte handles, `Vec<u8, S>`, `VecMut<u8, S>` and `LocalVec<u8, S>`, at every
+budget, and follow smol-bytes. `serde` implements `Serialize` and `Deserialize` through
+`serde_core`: a handle serializes as its bytes, which a format without a byte type, such as JSON,
+writes as a sequence of numbers, and deserializes from bytes, from a string or from a sequence,
+refusing input past what its budget holds with the format's error. `borsh` reads and writes the
+bytes as borsh does a `[u8]`, and `schemars` states the serde form as a JSON schema, with the limit
+of a budget that has one. `arbitrary`, `quickcheck` and `proptest` generate handles at lengths on
+both sides of the inline capacity, so that inline and heap windows both occur, and `proptest` adds
+the `packvec::proptest` module, with a strategy for each handle at lengths in a range. A `LocalVec`
+holds nothing but an `Rc`, which only a handle of three machine words or more holds, so a
+`LocalVec` of one or two words has no value to deserialize or generate. `arbitrary`, `quickcheck`
+and `proptest` link the standard library whatever the tier.
+
 Host checks can exercise the feature combinations with `cargo test`,
 `cargo test --no-default-features`, `cargo test --no-default-features --features alloc`,
 and `cargo test --no-default-features --features extra-platforms`.
