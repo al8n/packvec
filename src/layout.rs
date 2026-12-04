@@ -100,7 +100,7 @@ pub(super) mod class {
   /// integrations that make one are implemented on them.
   #[cfg(all(
     any(feature = "std", feature = "alloc"),
-    any(feature = "serde", feature = "borsh")
+    any(feature = "serde", feature = "borsh", feature = "arbitrary")
   ))]
   pub trait External {}
 }
@@ -131,7 +131,7 @@ macro_rules! class {
     impl class::InfallibleFreeze for $size {}
     #[cfg(all(
       any(feature = "std", feature = "alloc"),
-      any(feature = "serde", feature = "borsh")
+      any(feature = "serde", feature = "borsh", feature = "arbitrary")
     ))]
     impl class::External for $size {}
   };
