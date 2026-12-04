@@ -7,7 +7,8 @@ mod ownership {
     BatchSize, Bencher, BenchmarkGroup, BenchmarkId, Criterion, measurement::WallTime,
   };
   use packvec::{
-    AssocInlineSize, DefaultSize, InlineSize, LocalVec, Vec, VecMut, VecN, typenum::Unsigned,
+    AssocInlineSize, DefaultSize, InlineSize, LocalVec, Vec, VecMut, VecMutN, VecN, WritableSize,
+    typenum::Unsigned,
   };
   use std::vec::Vec as StdVec;
   use std::{hint::black_box, mem::size_of, ops::Range, rc::Rc};
@@ -822,7 +823,206 @@ mod ownership {
         );
       });
     }
+    frame_rows(&mut group);
     group.finish();
+  }
+
+  // The frames of `VecMut` buffers: a little past the inline capacity of `Bytes`, and larger.
+  const BUFFER_FRAMES: [usize; 4] = [31, 64, 256, 4096];
+
+  // A counting sequence of `len` bytes, for inputs longer than `CONTENTS`.
+  fn long_input(len: usize) -> StdVec<u8> {
+    (0..len).map(|i| i as u8).collect()
+  }
+
+  // `copy_to_bytes` and `put` across budgets: the frames that a budget other than the default
+  // splits, freezes or hands over. Every input is built in the setup, as in `consume`: a 64-byte
+  // exact-capacity vector adopted as a heap window, a static window over the same 64 bytes, or a
+  // heap buffer 16 bytes longer than its frame. The control label is `bytes`, as in `cases`.
+  fn frame_rows(group: &mut BenchmarkGroup<'_, WallTime>) {
+    for frame in [3, 40, 64] {
+      bench(group, "copy_to_bytes", "bytes", frame, |b| {
+        on_input(
+          b,
+          || Bytes::from(input(64)),
+          #[inline(always)]
+          |handle| bytes::Buf::copy_to_bytes(handle, black_box(frame)),
+        );
+      });
+    }
+    vector_frame_rows::<0>(group);
+    vector_frame_rows::<16>(group);
+    vector_frame_rows::<24>(group);
+    vector_frame_rows::<32>(group);
+    vector_frame_rows::<40>(group);
+    vector_frame_rows::<136>(group);
+    static_frame_rows::<0>(group);
+    static_frame_rows::<24>(group);
+    static_frame_rows::<32>(group);
+    static_frame_rows::<40>(group);
+    static_frame_rows::<136>(group);
+    for frame in BUFFER_FRAMES {
+      bench(group, "bytes_mut_copy_to_bytes", "bytes", frame, |b| {
+        on_input(
+          b,
+          move || bytes::BytesMut::from(&long_input(frame + 16)[..]),
+          #[inline(always)]
+          |buffer| bytes::Buf::copy_to_bytes(buffer, black_box(frame)),
+        );
+      });
+    }
+    buffer_frame_rows::<0>(group);
+    buffer_frame_rows::<16>(group);
+    buffer_frame_rows::<24>(group);
+    buffer_frame_rows::<32>(group);
+    buffer_frame_rows::<40>(group);
+    bench(group, "put_vector", "bytes", 64, |b| {
+      on_input(
+        b,
+        || Bytes::from(input(64)),
+        #[inline(always)]
+        |source| {
+          let mut buffer = bytes::BytesMut::new();
+          bytes::BufMut::put(&mut buffer, source);
+          buffer
+        },
+      );
+    });
+    put_vector_row::<32, 32>(group);
+    put_vector_row::<40, 32>(group);
+    put_vector_row::<32, 24>(group);
+    put_vector_row::<0, 0>(group);
+    put_vector_row::<32, 16>(group);
+    put_vector_row::<32, 136>(group);
+    put_vector_row::<32, 8192>(group);
+    bench(group, "put_buffer", "bytes", 64, |b| {
+      on_input(
+        b,
+        || bytes::BytesMut::from(&long_input(128)[..]),
+        #[inline(always)]
+        |source| {
+          let mut buffer = bytes::BytesMut::new();
+          bytes::BufMut::put(&mut buffer, bytes::Buf::take(source, 64));
+          buffer
+        },
+      );
+    });
+    put_buffer_row::<32, 32>(group);
+    put_buffer_row::<40, 40>(group);
+    put_buffer_row::<16, 32>(group);
+    put_buffer_row::<136, 32>(group);
+    put_buffer_row::<8192, 32>(group);
+  }
+
+  fn budget_label<const N: usize>() -> String
+  where
+    [u8; N]: AssocInlineSize,
+  {
+    format!("n_{N}_handle_{}", size_of::<VecN<u8, N>>())
+  }
+
+  // `copy_to_bytes` of a frame of 3, 40 and 64 bytes from a 64-byte heap window.
+  fn vector_frame_rows<const N: usize>(group: &mut BenchmarkGroup<'_, WallTime>)
+  where
+    [u8; N]: AssocInlineSize,
+  {
+    let label = budget_label::<N>();
+    let source = VecN::<u8, N>::try_from_vec(input(64)).expect("a heap window");
+    for frame in [3, 40, 64] {
+      assert_eq!(
+        packvec::Buf::copy_to_bytes(&mut source.clone(), frame),
+        CONTENTS[..frame]
+      );
+      bench(group, "copy_to_bytes", &label, frame, |b| {
+        on_input(
+          b,
+          || VecN::<u8, N>::try_from_vec(input(64)).expect("a heap window"),
+          #[inline(always)]
+          |handle| packvec::Buf::copy_to_bytes(handle, black_box(frame)),
+        );
+      });
+    }
+  }
+
+  // `copy_to_bytes` of a frame of 3, 40 and 64 bytes from a static window of 64 bytes.
+  fn static_frame_rows<const N: usize>(group: &mut BenchmarkGroup<'_, WallTime>)
+  where
+    [u8; N]: AssocInlineSize,
+  {
+    let label = budget_label::<N>();
+    for frame in [3, 40, 64] {
+      bench(group, "copy_to_bytes_static", &label, frame, |b| {
+        on_input(
+          b,
+          || VecN::<u8, N>::try_from_static(&TWIN_BYTES).expect("a static window"),
+          #[inline(always)]
+          |handle| packvec::Buf::copy_to_bytes(handle, black_box(frame)),
+        );
+      });
+    }
+  }
+
+  // `copy_to_bytes` of each of `BUFFER_FRAMES` from a heap buffer 16 bytes longer.
+  fn buffer_frame_rows<const N: usize>(group: &mut BenchmarkGroup<'_, WallTime>)
+  where
+    [u8; N]: AssocInlineSize,
+  {
+    let label = budget_label::<N>();
+    for frame in BUFFER_FRAMES {
+      bench(group, "bytes_mut_copy_to_bytes", &label, frame, |b| {
+        on_input(
+          b,
+          move || VecMutN::<u8, N>::try_from_vec(long_input(frame + 16)).expect("a heap window"),
+          #[inline(always)]
+          |buffer| packvec::Buf::copy_to_bytes(buffer, black_box(frame)),
+        );
+      });
+    }
+  }
+
+  // `put` of a 64-byte heap window at budget `N` into a new buffer at budget `D`.
+  fn put_vector_row<const N: usize, const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>)
+  where
+    [u8; N]: AssocInlineSize,
+    [u8; D]: AssocInlineSize,
+    <[u8; D] as AssocInlineSize>::Size: WritableSize<u8>,
+  {
+    let label = format!("{}_into_{}", budget_label::<N>(), budget_label::<D>());
+    bench(group, "put_vector", &label, 64, |b| {
+      on_input(
+        b,
+        || VecN::<u8, N>::try_from_vec(input(64)).expect("a heap window"),
+        #[inline(always)]
+        |source| {
+          let mut buffer = VecMutN::<u8, D>::new();
+          packvec::BufMut::put(&mut buffer, source);
+          buffer
+        },
+      );
+    });
+  }
+
+  // `put` of the first 64 bytes of a 128-byte heap buffer at budget `N` into a new buffer at
+  // budget `D`.
+  fn put_buffer_row<const N: usize, const D: usize>(group: &mut BenchmarkGroup<'_, WallTime>)
+  where
+    [u8; N]: AssocInlineSize,
+    [u8; D]: AssocInlineSize,
+    <[u8; D] as AssocInlineSize>::Size: WritableSize<u8>,
+  {
+    let label = format!("{}_into_{}", budget_label::<N>(), budget_label::<D>());
+    bench(group, "put_buffer", &label, 64, |b| {
+      on_input(
+        b,
+        || VecMutN::<u8, N>::try_from_vec(long_input(128)).expect("a heap window"),
+        #[inline(always)]
+        |source| {
+          let mut buffer = VecMutN::<u8, D>::new();
+          packvec::BufMut::put(&mut buffer, packvec::Buf::take(source, 64));
+          buffer
+        },
+      );
+    });
   }
 
   // Reads every whole `u32` that `buf` holds, big-endian, and sums them.
