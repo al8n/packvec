@@ -97,7 +97,7 @@ pub(super) mod class {
 
   /// A budget whose handle holds an external window. A `LocalVec` holds
   /// nothing else, so it has values on these budgets alone, and the
-  /// integrations that make one are implemented on them.
+  /// integrations that make or describe one are implemented on them.
   #[cfg(all(
     any(feature = "std", feature = "alloc"),
     any(
@@ -105,7 +105,8 @@ pub(super) mod class {
       feature = "borsh",
       feature = "arbitrary",
       feature = "quickcheck",
-      feature = "proptest"
+      feature = "proptest",
+      feature = "schemars"
     )
   ))]
   pub trait External {}
@@ -142,7 +143,8 @@ macro_rules! class {
         feature = "borsh",
         feature = "arbitrary",
         feature = "quickcheck",
-        feature = "proptest"
+        feature = "proptest",
+        feature = "schemars"
       )
     ))]
     impl class::External for $size {}

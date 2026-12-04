@@ -5,9 +5,9 @@
 #[cfg(not(any(feature = "std", feature = "alloc")))]
 extern crate alloc as std;
 
-#[cfg(any(feature = "std", feature = "alloc"))]
-use crate::LocalVec;
 use crate::{DefaultSize, InlineSize, Vec, VecMut};
+#[cfg(any(feature = "std", feature = "alloc"))]
+use crate::{LocalVec, layout::class};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use std::borrow::Cow;
 
@@ -71,9 +71,11 @@ impl<S: InlineSize> JsonSchema for VecMut<u8, S> {
 /// value serializes to, and on input a string as well, whose UTF-8 bytes it takes.
 ///
 /// The default budget's schema is named `LocalBytes`, and each other budget's after its bytes,
-/// such as `LocalBytesN64` for [`LocalVecN<u8, 64>`](crate::LocalVecN).
+/// such as `LocalBytesN64` for [`LocalVecN<u8, 64>`](crate::LocalVecN). A `LocalVec` holds
+/// nothing but an `Rc`, which a handle of three machine words or more holds, so the budgets of one
+/// and two words, which have no `LocalVec` to deserialize, have no schema either.
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<S: InlineSize> JsonSchema for LocalVec<u8, S> {
+impl<S: InlineSize + class::External> JsonSchema for LocalVec<u8, S> {
   fn schema_name() -> Cow<'static, str> {
     name::<S>("LocalBytes")
   }
