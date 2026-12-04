@@ -531,7 +531,7 @@ fn put_buf<S: InlineSize, T: Buf>(
 // The frame that `src` hands over to an empty buffer whose storage is inline: `requested` bytes,
 // all of `src`, which `remaining_mut` was checked to hold. The hook writes a new buffer of the
 // default budget, the carrier, and this buffer is touched only once the hook's outcome is checked.
-// Every outcome of the hook, at every budget that asks it:
+// Every outcome of the hook, as `src` shows it, at every budget that asks it:
 //
 // | The hook                                     | What follows                                   |
 // |----------------------------------------------|------------------------------------------------|
@@ -547,12 +547,21 @@ fn put_buf<S: InlineSize, T: Buf>(
 // |                                              | anything the hook wrote into it, and this      |
 // |                                              | buffer, untouched, keeps its length and room   |
 //
-// A hook that breaks its contract may have taken bytes from `src`, so nothing is copied from it
-// after an error, as the copy stops at a source that breaks its contract. The hand-over: a buffer
-// of the default budget takes the carrier as it is, and another budget takes over its heap window
-// or copies the bytes of an inline one, which a default-budget `Vec` hands over to a buffer that
-// holds less inline than it does. A buffer of one or two words asks no hook and takes nothing
-// over. Without shared ownership no hook is asked: `put` copies.
+// The hook's contract (`Buf::__move_into`) allows the first and the third rows only: it accepts
+// with exactly `requested` bytes and advances `src` past them, or it declines with `src` as it
+// was. Any other outcome is a breach, a logic error that only an override of the hidden hook
+// outside packvec can commit: `put` and `try_put` may then copy bytes outside the requested frame,
+// or fail, and the contents of this buffer are unspecified, but nothing is ever memory-unsafe,
+// whatever the hook does. The checks of the other rows narrow a breach's effect where `src` shows
+// it, and do not make breaches supported: a breaching hook may have taken bytes from `src`, so
+// nothing is copied from it after an error, as the copy stops at a source that breaks its
+// contract. Adapters forward the hook without checking it, so a breach behind one can pass them:
+// a `Take` caps its count at its limit, which can hide its buffer's cursor.
+//
+// The hand-over: a buffer of the default budget takes the carrier as it is, and another budget
+// takes over its heap window or copies the bytes of an inline one, which a default-budget `Vec`
+// hands over to a buffer that holds less inline than it does. A buffer of one or two words asks
+// no hook and takes nothing over. Without shared ownership no hook is asked: `put` copies.
 #[cfg(packvec_atomic)]
 #[inline]
 fn take_frame<S: InlineSize, T: Buf>(
