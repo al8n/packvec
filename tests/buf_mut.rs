@@ -561,6 +561,32 @@ fn put_into_a_split_tail_keeps_its_window() {
   }
 }
 
+// The default budget's `put`: an empty buffer takes a unique `Bytes` over with the one box of its
+// thaw, and the frame of a heap `BytesMut` with the box for the rest and the allocation's shared
+// owner.
+#[cfg(all(feature = "std", packvec_atomic))]
+#[test]
+fn default_put_takes_frames_over_with_their_allocations() {
+  static BODY: [u8; 100] = [7; 100];
+
+  let frame = packvec::Bytes::from(BODY.to_vec());
+  let ptr = frame.as_ptr();
+  let mut buffer = BytesMut::new();
+  let thawed = allocation_counter::measure(|| buffer.put(frame));
+  assert_eq!(thawed.count_total, 1);
+  assert_eq!(buffer.as_ptr(), ptr);
+  assert_eq!(buffer.as_slice(), &BODY[..]);
+
+  let mut source = BytesMut::from(&BODY[..]);
+  let ptr = source.as_ptr();
+  let mut buffer = BytesMut::new();
+  let split = allocation_counter::measure(|| buffer.put(&mut source));
+  assert_eq!(split.count_total, 2);
+  assert_eq!(buffer.as_ptr(), ptr);
+  assert_eq!(buffer.as_slice(), &BODY[..]);
+  assert!(source.is_empty());
+}
+
 // Without shared ownership a split moves the rest of a heap window into a new allocation, so a
 // heap-backed source hands no frame over: `put` copies each frame and advances the source in
 // place, and taking frames one at a time costs each frame's bytes once. It runs only on a target

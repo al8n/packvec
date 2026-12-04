@@ -1277,6 +1277,52 @@ fn copy_to_bytes_allocates_once_for_a_long_frame() {
   assert_eq!(inline.count_total, 0);
 }
 
+// The default budget's frames: `copy_to_bytes` splits a heap window off without copying, and
+// publishes the header of a raw vector on its first split only; the whole window moves without
+// an allocation. A heap `BytesMut` freezes a long frame where it lies, with a box for the rest,
+// the allocation's shared owner and the frozen window's owner, and copies a short one inline.
+#[cfg(all(feature = "std", packvec_atomic))]
+#[test]
+fn default_frames_keep_their_storage_and_allocations() {
+  let mut source = Bytes::from(INPUT.to_vec());
+  let ptr = source.as_ptr();
+  let first = allocation_counter::measure(|| {
+    let head = source.copy_to_bytes(40);
+    assert_eq!(head.as_ptr(), ptr);
+    assert_eq!(head, INPUT[..40]);
+  });
+  assert_eq!(first.count_total, 1);
+  let second = allocation_counter::measure(|| {
+    let head = source.copy_to_bytes(4);
+    assert_eq!(head.as_ptr(), ptr.wrapping_add(40));
+  });
+  assert_eq!(second.count_total, 0);
+  let rest = source.remaining();
+  let whole = allocation_counter::measure(|| {
+    let tail = source.copy_to_bytes(rest);
+    assert_eq!(tail.as_ptr(), ptr.wrapping_add(44));
+    assert_eq!(tail, INPUT[44..]);
+  });
+  assert_eq!(whole.count_total, 0);
+  assert!(source.is_empty());
+
+  let mut buffer = BytesMut::from(INPUT);
+  let ptr = buffer.as_ptr();
+  let frozen = allocation_counter::measure(|| {
+    let frame = buffer.copy_to_bytes(40);
+    assert_eq!(frame.as_ptr(), ptr);
+    assert_eq!(frame, INPUT[..40]);
+  });
+  assert_eq!(frozen.count_total, 3);
+  let short = Bytes::INLINE_CAPACITY.min(buffer.len());
+  let copied = allocation_counter::measure(|| {
+    let frame = buffer.copy_to_bytes(short);
+    assert_ne!(frame.as_ptr(), ptr.wrapping_add(40));
+    assert_eq!(frame, INPUT[40..40 + short]);
+  });
+  assert_eq!(copied.count_total, 0);
+}
+
 #[test]
 fn byte_handles_iterate_by_value() {
   let bytes = Bytes::from_static(b"abc");
