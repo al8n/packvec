@@ -144,6 +144,18 @@ fn a_wide_budget_draws_past_the_default_size_range() {
   assert_eq!(longest > inline, grows);
 }
 
+#[test]
+fn an_empty_or_reversed_range_panics_before_any_draw() {
+  use std::panic::catch_unwind;
+
+  for (start, end) in [(1_usize, 0_usize), (5, 5)] {
+    assert!(catch_unwind(|| bytes::<packvec::DefaultSize>(start..end)).is_err());
+    assert!(catch_unwind(|| bytes_mut::<packvec::DefaultSize>(start..end)).is_err());
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    assert!(catch_unwind(|| local_bytes::<packvec::DefaultSize>(start..end)).is_err());
+  }
+}
+
 proptest::proptest! {
   #![proptest_config(Config::with_cases(if cfg!(miri) { 4 } else { 64 }))]
 

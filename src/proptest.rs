@@ -53,7 +53,9 @@ pub type LocalBytesStrategy<S> =
 ///
 /// # Panics
 ///
-/// Panics if `size` is empty, as `proptest::collection::vec` does.
+/// Panics if `size` is empty or reversed, a logic error of the caller's, as slicing with such a
+/// range panics. The panic comes when the strategy is made, before it draws any value.
+#[track_caller]
 pub fn bytes<S: InlineSize>(size: impl Into<SizeRange>) -> BytesStrategy<S> {
   let size = capped(size.into(), Vec::<u8, S>::copy_limit());
   collection::vec(any::<u8>(), size).prop_map(vector::<S> as fn(StdVec<u8>) -> Vec<u8, S>)
@@ -66,7 +68,9 @@ pub fn bytes<S: InlineSize>(size: impl Into<SizeRange>) -> BytesStrategy<S> {
 ///
 /// # Panics
 ///
-/// Panics if `size` is empty, as `proptest::collection::vec` does.
+/// Panics if `size` is empty or reversed, a logic error of the caller's, as slicing with such a
+/// range panics. The panic comes when the strategy is made, before it draws any value.
+#[track_caller]
 pub fn bytes_mut<S: WritableSize<u8>>(size: impl Into<SizeRange>) -> BytesMutStrategy<S> {
   let size = capped(size.into(), buffer_limit::<S>());
   collection::vec(any::<u8>(), size).prop_map(buffer::<S> as fn(StdVec<u8>) -> VecMut<u8, S>)
@@ -84,12 +88,14 @@ pub fn bytes_mut<S: WritableSize<u8>>(size: impl Into<SizeRange>) -> BytesMutStr
 ///
 /// # Panics
 ///
-/// Panics if `size` is empty, as `proptest::collection::vec` does.
+/// Panics if `size` is empty or reversed, a logic error of the caller's, as slicing with such a
+/// range panics. The panic comes when the strategy is made, before it draws any value.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[allow(
   private_bounds,
   reason = "the budgets that hold an `Rc` are a sealed class of the layout"
 )]
+#[track_caller]
 pub fn local_bytes<S: InlineSize + class::External>(
   size: impl Into<SizeRange>,
 ) -> LocalBytesStrategy<S> {
@@ -146,13 +152,13 @@ fn default_size(inline: usize) -> SizeRange {
 const MAX_TREES: usize = isize::MAX as usize / size_of::<<StrategyFor<u8> as Strategy>::Tree>();
 
 // `size` with each end cut at `limit`, the most bytes that the handle holds, and at `MAX_TREES`.
-// An empty range stays empty, for `collection::vec` to refuse.
+// An empty or reversed range panics: `collection::vec` refuses an empty one alone, and a reversed
+// one would make it draw lengths up to `usize::MAX`.
+#[track_caller]
 fn capped(size: SizeRange, limit: usize) -> SizeRange {
-  let limit = limit.min(MAX_TREES);
   let (start, end) = (size.start(), size.end_excl());
-  if start >= end {
-    return size;
-  }
+  assert!(start < end, "the size range {start}..{end} is empty");
+  let limit = limit.min(MAX_TREES);
   SizeRange::new(start.min(limit)..=(end - 1).min(limit))
 }
 
