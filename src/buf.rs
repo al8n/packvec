@@ -36,11 +36,12 @@
 //! - `put` into a byte buffer never calls the source's `copy_to_bytes`, which `bytes` does to take
 //!   over a frame, and then only into a buffer with no capacity. With shared ownership, an empty
 //!   buffer whose storage is inline, at the default budget or any budget of three words or more,
-//!   takes over the storage of a frame longer than its inline capacity: from a byte `Vec` of any
-//!   budget that owns its window alone, or from a heap-backed byte `VecMut` of any budget but the
-//!   two-word one. A two-word buffer neither takes a frame over nor hands one over, so that its
-//!   `freeze` keeps working. `put` copies from every other source, and from every source without
-//!   shared ownership.
+//!   takes over the storage of a frame longer than its inline capacity: the whole heap window of
+//!   a byte `Vec` of any budget, where its `try_into_mut` would take the window without copying,
+//!   or the front of a heap-backed byte `VecMut` of any budget but the two-word one. The inline
+//!   window of a `Vec`, and a part of its window that `Take` selects, are copied. A two-word
+//!   buffer neither takes a frame over nor hands one over, so that its `freeze` keeps working.
+//!   `put` copies from every other source, and from every source without shared ownership.
 //! - The `copy_to_bytes` of a byte `VecMut` copies a frame that fits a `Bytes` inline, and every
 //!   frame at the two-word budget or without shared ownership, where `bytes` splits every frame
 //!   off.
