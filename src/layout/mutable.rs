@@ -1273,6 +1273,56 @@ impl<T, S: InlineSize> VecMut<T, S> {
   }
 }
 
+// The moves of a heap window between budgets, for `Buf` and `BufMut`.
+impl<T, S: InlineSize> VecMut<T, S> {
+  /// Whether a heap window of this budget gives frames away by splitting, and takes them over:
+  /// where `freeze` adopts a window that shares its allocation, at three words or more. A two-word
+  /// buffer freezes only a window that owns its allocation alone from its start, which a split
+  /// gives up for good, so it copies its frames instead.
+  #[cfg(packvec_atomic)]
+  pub(crate) const SHARES_FRAMES: bool = Layout::<T, S>::FITS_EXTERNAL;
+
+  /// This buffer's heap window in a buffer of budget `R`, or this buffer back when its storage is
+  /// inline or `R` cannot hold a window. The window's box moves as it is: the heap tag holds a box
+  /// that this buffer owns alone, and every budget that holds a window stores it the same way.
+  #[cfg(packvec_atomic)]
+  #[inline]
+  pub(crate) fn try_into_budget<R: InlineSize>(self) -> Result<VecMut<T, R>, Self> {
+    if !Layout::<T, R>::FITS_WINDOW {
+      return Err(self);
+    }
+    let Some(window) = self.storage.layout().window_ptr() else {
+      return Err(self);
+    };
+    // Forgetting this buffer hands its box to the new one, which drops it once.
+    mem::forget(self);
+    Ok(VecMut::<T, R>::from_window_ptr(window))
+  }
+
+  /// The first `at` elements of a heap window as a default-budget buffer, split off as
+  /// `split_to` splits them, or `None`, with nothing changed, when the storage is inline or the
+  /// budget does not share frames.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `at` exceeds the length, as `split_to` does.
+  #[cfg(packvec_atomic)]
+  #[track_caller]
+  pub(crate) fn split_to_default(&mut self, at: usize) -> Option<crate::VecMut<T>> {
+    if !Self::SHARES_FRAMES || self.window().is_none() {
+      return None;
+    }
+    // `split_to`'s heap arm writes both halves as heap windows, and the default budget holds
+    // every heap window.
+    Some(
+      match self.split_to(at).try_into_budget::<crate::DefaultSize>() {
+        Ok(frame) => frame,
+        Err(_) => unreachable!("a split of a heap window is a heap window"),
+      },
+    )
+  }
+}
+
 impl<S: InlineSize> VecMut<u8, S> {
   /// Creates a buffer of `len` initialized zero bytes.
   ///
@@ -1569,3 +1619,6 @@ fn try_boxed<T>(make_window: impl FnOnce() -> Window<T>) -> Option<NonNull<Windo
 fn split_window<T>(window: &mut Window<T>, at: usize) -> NonNull<Window<T>> {
   boxed(|| window.split_off(at))
 }
+
+#[cfg(all(test, packvec_atomic))]
+mod tests;

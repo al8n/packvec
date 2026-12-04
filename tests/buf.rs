@@ -482,6 +482,27 @@ mod bytes_mut_inline {
   buf_tests!(make_input);
 }
 
+// A heap buffer at the three-word budget, which `copy_to_bytes` splits and freezes without
+// copying, with shared ownership, where its frame is longer than a `Bytes` holds inline.
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod bytes_mut_n_heap {
+  fn make_input(buf: &'static [u8]) -> impl Buf {
+    BytesMutN::<{ 3 * WORD }>::from(buf)
+  }
+
+  buf_tests!(make_input);
+}
+
+// A heap buffer at the two-word budget, which `copy_to_bytes` copies.
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod bytes_mut_two_word {
+  fn make_input(buf: &'static [u8]) -> impl Buf {
+    BytesMutN::<{ 2 * WORD }>::from(buf)
+  }
+
+  buf_tests!(make_input);
+}
+
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod vec_deque {
   use std::collections::VecDeque;
@@ -999,6 +1020,80 @@ fn copy_to_bytes_freezes_long_frames_of_the_default_buffer() {
     ptr.wrapping_add(Bytes::INLINE_CAPACITY + 4)
   );
   assert_eq!(buffer, INPUT[Bytes::INLINE_CAPACITY + 4..]);
+}
+
+// A frame longer than the inline capacity of `Bytes` freezes where it lies at every buffer budget
+// of three words or more, as at the default budget, and a shorter one is copied inline. A two-word
+// buffer copies every frame.
+#[cfg(packvec_atomic)]
+#[test]
+fn copy_to_bytes_freezes_long_frames_of_every_buffer_budget_but_two_words() {
+  fn check<const N: usize>(shares: bool)
+  where
+    [u8; N]: packvec::AssocInlineSize,
+  {
+    let mut buffer = BytesMutN::<N>::try_from_vec(INPUT.to_vec()).unwrap();
+    let ptr = buffer.as_ptr();
+    let long = Bytes::INLINE_CAPACITY + 1;
+    let frame = buffer.copy_to_bytes(long);
+    assert_eq!(frame, INPUT[..long]);
+    assert_eq!(frame.as_ptr() == ptr, shares);
+    assert_eq!(buffer.as_ptr(), ptr.wrapping_add(long));
+    let short = buffer.try_copy_to_bytes(3).unwrap();
+    assert_eq!(short, INPUT[long..long + 3]);
+    assert_eq!(buffer, INPUT[long + 3..]);
+  }
+  check::<0>(true);
+  check::<{ 3 * WORD }>(true);
+  check::<{ 6 * WORD }>(true);
+  check::<40>(true);
+  check::<136>(true);
+  check::<{ 2 * WORD }>(false);
+}
+
+// A two-word buffer copies its frames, so that its `freeze` keeps working after `copy_to_bytes`,
+// with the frame alive or dropped.
+#[cfg(packvec_atomic)]
+#[test]
+fn a_two_word_buffer_freezes_after_copy_to_bytes() {
+  let long = Bytes::INLINE_CAPACITY + 1;
+  for keep in [false, true] {
+    let mut buffer = BytesMutN::<{ 2 * WORD }>::try_from_vec(INPUT.to_vec()).unwrap();
+    let ptr = buffer.as_ptr();
+    let frame = buffer.copy_to_bytes(long);
+    assert_ne!(frame.as_ptr(), ptr);
+    if !keep {
+      drop(frame);
+    }
+    let frozen = buffer.try_freeze().ok().unwrap();
+    assert_eq!(frozen.as_ptr(), ptr.wrapping_add(long));
+    assert_eq!(frozen, INPUT[long..]);
+  }
+}
+
+// A long frame of a buffer of three words or more makes the default budget's allocations: a box
+// for the rest, the allocation's shared owner on its first split, and the frozen window's owner. A
+// two-word buffer makes the one allocation of its copy.
+#[cfg(all(feature = "std", packvec_atomic))]
+#[test]
+fn buffer_frames_allocate_at_every_budget_what_the_default_allocates() {
+  fn counts<const N: usize>() -> [u64; 2]
+  where
+    [u8; N]: packvec::AssocInlineSize,
+  {
+    let mut buffer = BytesMutN::<N>::try_from_vec(INPUT.to_vec()).unwrap();
+    let long = Bytes::INLINE_CAPACITY + 1;
+    let first = allocation_counter::measure(|| drop(buffer.copy_to_bytes(long)));
+    let second = allocation_counter::measure(|| drop(buffer.copy_to_bytes(long)));
+    [first.count_total, second.count_total]
+  }
+  let default = counts::<{ 4 * WORD }>();
+  assert_eq!(default, [3, 2]);
+  assert_eq!(counts::<0>(), default);
+  assert_eq!(counts::<{ 3 * WORD }>(), default);
+  assert_eq!(counts::<40>(), default);
+  assert_eq!(counts::<136>(), default);
+  assert_eq!(counts::<{ 2 * WORD }>(), [1, 1]);
 }
 
 // A buffer that forwards to a `Bytes` and specializes only `try_copy_to_bytes`.
