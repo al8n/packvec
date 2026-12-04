@@ -1,0 +1,269 @@
+//! `Serialize` and `Deserialize` for the byte handles, as smol-bytes implements them.
+//!
+//! A handle serializes with `serialize_bytes`, which a format without a byte type, such as JSON,
+//! writes as a sequence of numbers. It deserializes from bytes, from the UTF-8 bytes of a string,
+//! or from a sequence of numbers, and refuses input longer than the handle holds with the
+//! deserializer's custom error.
+
+use crate::{InlineSize, TryPutError, Vec, VecMut, WritableSize};
+#[cfg(any(feature = "std", feature = "alloc"))]
+use crate::{LocalVec, layout::class};
+use core::{fmt, marker::PhantomData};
+use serde_core::{
+  Deserialize, Deserializer, Serialize, Serializer,
+  de::{Error, SeqAccess, Visitor},
+};
+#[cfg(any(feature = "std", feature = "alloc"))]
+use std::{rc::Rc, string::String, vec::Vec as StdVec};
+
+// The most that a sequence's size hint preallocates, as in smol-bytes, so that a hint the input
+// does not back cannot make a deserialization allocate more.
+const PREALLOCATED: usize = 4096;
+
+/// Serializes the bytes with `serialize_bytes`, as smol-bytes does.
+impl<S: InlineSize> Serialize for Vec<u8, S> {
+  #[inline]
+  fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
+    serializer.serialize_bytes(self.as_slice())
+  }
+}
+
+/// Serializes the bytes with `serialize_bytes`, as smol-bytes does.
+impl<S: InlineSize> Serialize for VecMut<u8, S> {
+  #[inline]
+  fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
+    serializer.serialize_bytes(self.as_slice())
+  }
+}
+
+/// Serializes the bytes with `serialize_bytes`, as smol-bytes does.
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<S: InlineSize> Serialize for LocalVec<u8, S> {
+  #[inline]
+  fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
+    serializer.serialize_bytes(self.as_slice())
+  }
+}
+
+/// Deserializes from bytes, from the UTF-8 bytes of a string, or from a sequence of numbers, as
+/// smol-bytes does.
+///
+/// Bytes that fit inline are copied there, and longer ones are copied into shared storage as
+/// [`Vec::try_copy_from_slice`] copies them. A byte buffer or a string that the format hands over
+/// is kept without copying where shared ownership is available. Input longer than the most that
+/// `try_copy_from_slice` accepts is an error, whose message is the [`TryPutError`] it returns.
+impl<'de, S: WritableSize<u8>> Deserialize<'de> for Vec<u8, S> {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    deserializer.deserialize_byte_buf(BytesVisitor(PhantomData))
+  }
+}
+
+/// Deserializes from bytes, from the UTF-8 bytes of a string, or from a sequence of numbers, as
+/// smol-bytes does.
+///
+/// Bytes that fit inline are copied there, and longer ones into a heap window, as
+/// `VecMut::try_copy_from_slice` copies them. A byte buffer or a string that the format hands over
+/// becomes the heap window without copying. Input longer than a buffer that cannot grow holds
+/// inline is an error, whose message is a [`TryPutError`].
+impl<'de, S: WritableSize<u8>> Deserialize<'de> for VecMut<u8, S> {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    deserializer.deserialize_byte_buf(BytesMutVisitor(PhantomData))
+  }
+}
+
+/// Deserializes from bytes, from the UTF-8 bytes of a string, or from a sequence of numbers, as
+/// the `Deserialize` of [`Vec`] does, into a new `Rc`.
+///
+/// A `LocalVec` holds nothing but an `Rc`, which a handle of three machine words or more holds, so
+/// the budgets of one and two words have no `LocalVec` to deserialize.
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<'de, S: InlineSize + class::External> Deserialize<'de> for LocalVec<u8, S> {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    deserializer.deserialize_byte_buf(LocalBytesVisitor(PhantomData))
+  }
+}
+
+struct BytesVisitor<S>(PhantomData<S>);
+
+impl<'de, S: WritableSize<u8>> Visitor<'de> for BytesVisitor<S> {
+  type Value = Vec<u8, S>;
+
+  fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("byte array")
+  }
+
+  fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+    Vec::<u8, S>::try_copy_from_slice(bytes).map_err(E::custom)
+  }
+
+  fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
+    self.visit_bytes(text.as_bytes())
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  fn visit_byte_buf<E: Error>(self, bytes: StdVec<u8>) -> Result<Self::Value, E> {
+    adopt::<S>(bytes).map_err(E::custom)
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  fn visit_string<E: Error>(self, text: String) -> Result<Self::Value, E> {
+    self.visit_byte_buf(text.into_bytes())
+  }
+
+  fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+    let limit = Vec::<u8, S>::copy_limit();
+    // A buffer within the limit freezes: from inline storage where it fits there, and otherwise,
+    // where shared ownership makes the limit longer, from a heap window that it owns alone.
+    collect::<A, S>(seq, limit)?.try_freeze().map_err(|buffer| {
+      A::Error::custom(TryPutError {
+        requested: buffer.len(),
+        available: limit,
+      })
+    })
+  }
+}
+
+struct BytesMutVisitor<S>(PhantomData<S>);
+
+impl<'de, S: WritableSize<u8>> Visitor<'de> for BytesMutVisitor<S> {
+  type Value = VecMut<u8, S>;
+
+  fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("byte array")
+  }
+
+  fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+    VecMut::<u8, S>::try_copy_from_slice(bytes).map_err(E::custom)
+  }
+
+  fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
+    self.visit_bytes(text.as_bytes())
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  fn visit_byte_buf<E: Error>(self, bytes: StdVec<u8>) -> Result<Self::Value, E> {
+    // As smol-bytes' `From<Vec<u8>>`: bytes that fit inline are copied there, and a longer vector
+    // becomes the heap window, which only a one-word buffer cannot hold.
+    if let Some(inline) = VecMut::<u8, S>::try_from_slice(&bytes) {
+      return Ok(inline);
+    }
+    let requested = bytes.len();
+    VecMut::<u8, S>::try_from_vec(bytes).map_err(|_| {
+      E::custom(TryPutError {
+        requested,
+        available: VecMut::<u8, S>::INLINE_CAPACITY,
+      })
+    })
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  fn visit_string<E: Error>(self, text: String) -> Result<Self::Value, E> {
+    self.visit_byte_buf(text.into_bytes())
+  }
+
+  fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+    let limit = if VecMut::<u8, S>::GROWS {
+      usize::MAX
+    } else {
+      VecMut::<u8, S>::INLINE_CAPACITY
+    };
+    collect::<A, S>(seq, limit)
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+struct LocalBytesVisitor<S>(PhantomData<S>);
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<'de, S: InlineSize + class::External> Visitor<'de> for LocalBytesVisitor<S> {
+  type Value = LocalVec<u8, S>;
+
+  fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("byte array")
+  }
+
+  fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+    local::<S, E>(Rc::from(bytes))
+  }
+
+  fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
+    self.visit_bytes(text.as_bytes())
+  }
+
+  fn visit_byte_buf<E: Error>(self, bytes: StdVec<u8>) -> Result<Self::Value, E> {
+    local::<S, E>(Rc::from(bytes))
+  }
+
+  fn visit_string<E: Error>(self, text: String) -> Result<Self::Value, E> {
+    self.visit_byte_buf(text.into_bytes())
+  }
+
+  fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+    let bytes = collect::<A, typenum::U0>(seq, usize::MAX)?;
+    local::<S, A::Error>(Rc::from(bytes.into_vec()))
+  }
+}
+
+// The vector of a byte buffer that the format hands over, as smol-bytes' `From<Vec<u8>>` makes it:
+// bytes that fit inline are copied there, and a longer vector is kept without copying where shared
+// ownership is available and the budget holds its length.
+#[cfg(any(feature = "std", feature = "alloc"))]
+fn adopt<S: InlineSize>(bytes: StdVec<u8>) -> Result<Vec<u8, S>, TryPutError> {
+  if let Some(inline) = Vec::<u8, S>::try_from_slice(&bytes) {
+    return Ok(inline);
+  }
+  let requested = bytes.len();
+  #[cfg(packvec_atomic)]
+  if let Ok(vector) = Vec::<u8, S>::try_from_vec(bytes) {
+    return Ok(vector);
+  }
+  Err(TryPutError {
+    requested,
+    available: Vec::<u8, S>::copy_limit(),
+  })
+}
+
+// The `LocalVec` of a new `Rc`. Every budget of three words or more holds one of any length that
+// an allocation can have.
+#[cfg(any(feature = "std", feature = "alloc"))]
+fn local<S: InlineSize, E: Error>(bytes: Rc<[u8]>) -> Result<LocalVec<u8, S>, E> {
+  LocalVec::<u8, S>::try_from_rc(bytes).map_err(|bytes| {
+    E::custom(TryPutError {
+      requested: bytes.len(),
+      available: isize::MAX as usize,
+    })
+  })
+}
+
+// Collects a sequence of bytes into a new buffer, and refuses more than `limit` of them: at once
+// for a size hint past it, and otherwise at the first byte past it.
+fn collect<'de, A, S>(
+  mut seq: A,
+  limit: usize,
+) -> Result<VecMut<u8, S>, <A as SeqAccess<'de>>::Error>
+where
+  A: SeqAccess<'de>,
+  S: WritableSize<u8>,
+{
+  let hint = seq.size_hint().unwrap_or(0);
+  if hint > limit {
+    return Err(A::Error::custom(TryPutError {
+      requested: hint,
+      available: limit,
+    }));
+  }
+  let mut bytes =
+    VecMut::<u8, S>::try_with_capacity(hint.min(PREALLOCATED)).map_err(A::Error::custom)?;
+  while let Some(byte) = seq.next_element::<u8>()? {
+    if bytes.len() == limit {
+      return Err(A::Error::custom(TryPutError {
+        requested: limit.saturating_add(1),
+        available: limit,
+      }));
+    }
+    bytes
+      .try_extend_from_slice(&[byte])
+      .map_err(A::Error::custom)?;
+  }
+  Ok(bytes)
+}

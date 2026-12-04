@@ -13,6 +13,8 @@ extern crate std;
 pub mod buf;
 pub mod error;
 mod layout;
+#[cfg(feature = "serde")]
+mod serde;
 mod traits;
 mod vector;
 pub use buf::{Buf, BufMut};
