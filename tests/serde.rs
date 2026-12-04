@@ -1,0 +1,236 @@
+//! The `serde` integration. Each handle serializes its bytes with `serialize_bytes` and
+//! deserializes from every form they take, through serde_test's tokens and through JSON, at the
+//! default budget, at the one-word, two-word, zero and a wide budget, and as `LocalVec`. Input past
+//! what a budget holds is refused with the error of the handle's copying constructor.
+
+#![cfg(feature = "serde")]
+
+use core::fmt;
+use packvec::{Bytes, BytesMut, BytesMutN, BytesN, TryPutError, TryReserveError};
+#[cfg(any(feature = "std", feature = "alloc"))]
+use packvec::{InlineSize, LocalVec};
+use serde_core::{Deserialize, Serialize};
+#[cfg(any(feature = "std", feature = "alloc"))]
+use serde_core::{Deserializer, Serializer};
+use serde_test::{
+  Token, assert_de_tokens, assert_de_tokens_error, assert_ser_tokens, assert_tokens,
+};
+#[cfg(any(feature = "std", feature = "alloc"))]
+use std::rc::Rc;
+
+// A machine word: the budgets whose class depends on the target's width are written in words.
+const WORD: usize = size_of::<usize>();
+
+// Text that every budget but zero holds inline.
+const SHORT: &str = "abc";
+
+// Text past the inline capacity of every budget below 102 bytes.
+const LONG: &str = concat!(
+  "0123456789",
+  "0123456789",
+  "0123456789",
+  "0123456789",
+  "0123456789",
+  "0123456789",
+  "0123456789",
+  "0123456789",
+  "0123456789",
+  "0123456789",
+);
+
+// The tokens of a sequence of `bytes`, with its length or without it.
+fn seq(bytes: &[u8], with_len: bool) -> Vec<Token> {
+  let mut tokens = vec![Token::Seq {
+    len: with_len.then_some(bytes.len()),
+  }];
+  tokens.extend(bytes.iter().map(|&byte| Token::U8(byte)));
+  tokens.push(Token::SeqEnd);
+  tokens
+}
+
+// `value`, whose bytes are those of `text`, serializes as them and deserializes from each form they
+// take: bytes, borrowed or handed over, text in the same three ways, and a sequence with its
+// length or without it. It round-trips through JSON as well, and deserializes from a JSON string.
+fn round_trip<T>(value: &T, text: &'static str)
+where
+  T: Serialize + for<'de> Deserialize<'de> + PartialEq + fmt::Debug,
+{
+  let bytes = text.as_bytes();
+  assert_tokens(value, &[Token::Bytes(bytes)]);
+  assert_de_tokens(value, &[Token::BorrowedBytes(bytes)]);
+  assert_de_tokens(value, &[Token::ByteBuf(bytes)]);
+  assert_de_tokens(value, &[Token::Str(text)]);
+  assert_de_tokens(value, &[Token::BorrowedStr(text)]);
+  assert_de_tokens(value, &[Token::String(text)]);
+  assert_de_tokens(value, &seq(bytes, true));
+  assert_de_tokens(value, &seq(bytes, false));
+
+  let json = serde_json::to_string(value).unwrap();
+  assert_eq!(json, serde_json::to_string(bytes).unwrap());
+  assert_eq!(serde_json::from_str::<T>(&json).unwrap(), *value);
+  let string = serde_json::to_string(text).unwrap();
+  assert_eq!(serde_json::from_str::<T>(&string).unwrap(), *value);
+}
+
+// Each form of the bytes of `text` is refused with the message of `error`, which a handle's
+// copying constructor returned for them. A sequence with its length is refused at the length, and
+// one without it at the byte past the most the handle holds.
+fn refuses<T>(text: &'static str, error: TryPutError)
+where
+  T: for<'de> Deserialize<'de>,
+{
+  let bytes = text.as_bytes();
+  assert_eq!(error.requested, bytes.len());
+  let message = error.to_string();
+  assert_de_tokens_error::<T>(&[Token::Bytes(bytes)], &message);
+  assert_de_tokens_error::<T>(&[Token::BorrowedBytes(bytes)], &message);
+  assert_de_tokens_error::<T>(&[Token::ByteBuf(bytes)], &message);
+  assert_de_tokens_error::<T>(&[Token::Str(text)], &message);
+  assert_de_tokens_error::<T>(&[Token::BorrowedStr(text)], &message);
+  assert_de_tokens_error::<T>(&[Token::String(text)], &message);
+  assert_de_tokens_error::<T>(
+    &[Token::Seq {
+      len: Some(bytes.len()),
+    }],
+    &message,
+  );
+
+  let past = &bytes[..=error.available];
+  let message = TryPutError {
+    requested: past.len(),
+    available: error.available,
+  }
+  .to_string();
+  assert_de_tokens_error::<T>(&seq(past, false), &message);
+
+  let string = serde_json::to_string(text).unwrap();
+  assert!(serde_json::from_str::<T>(&string).is_err());
+  let array = serde_json::to_string(bytes).unwrap();
+  assert!(serde_json::from_str::<T>(&array).is_err());
+}
+
+// The vectors and buffers of a budget, at each length: those that the copying constructor builds
+// round-trip, and the others are refused with the error it returns.
+macro_rules! budget {
+  ($name:ident, $bytes:expr) => {
+    mod $name {
+      use super::*;
+
+      #[test]
+      fn vectors() {
+        for text in ["", SHORT, LONG] {
+          match BytesN::<{ $bytes }>::try_copy_from_slice(text.as_bytes()) {
+            Ok(value) => round_trip(&value, text),
+            Err(error) => refuses::<BytesN<{ $bytes }>>(text, error),
+          }
+        }
+      }
+
+      #[test]
+      fn buffers() {
+        for text in ["", SHORT, LONG] {
+          match BytesMutN::<{ $bytes }>::try_copy_from_slice(text.as_bytes()) {
+            Ok(value) => round_trip(&value, text),
+            Err(TryReserveError::Bounded(error)) => refuses::<BytesMutN<{ $bytes }>>(text, error),
+            Err(error) => panic!("{error}"),
+          }
+        }
+      }
+    }
+  };
+}
+
+budget!(default_budget, 4 * WORD);
+budget!(one_word, WORD);
+budget!(two_words, 2 * WORD);
+budget!(zero, 0);
+budget!(wide, 64);
+
+#[test]
+fn a_one_word_budget_holds_its_inline_bytes_alone() {
+  let text = &"aaaaaaaa"[..WORD];
+  let error = TryPutError {
+    requested: WORD,
+    available: WORD - 1,
+  };
+  refuses::<BytesN<WORD>>(text, error);
+  refuses::<BytesMutN<WORD>>(text, error);
+  round_trip(
+    &BytesN::<WORD>::from_slice(&text.as_bytes()[1..]),
+    &text[1..],
+  );
+}
+
+#[test]
+fn long_input_takes_shared_ownership_or_growth() {
+  let json = serde_json::to_string(LONG).unwrap();
+  let shared = cfg!(packvec_atomic);
+  let grows = cfg!(any(feature = "std", feature = "alloc"));
+  assert_eq!(serde_json::from_str::<Bytes>(&json).is_ok(), shared);
+  assert_eq!(serde_json::from_str::<BytesN<0>>(&json).is_ok(), shared);
+  assert_eq!(serde_json::from_str::<BytesMut>(&json).is_ok(), grows);
+  assert_eq!(serde_json::from_str::<BytesMutN<0>>(&json).is_ok(), grows);
+  assert!(serde_json::from_str::<BytesMutN<WORD>>(&json).is_err());
+}
+
+#[test]
+fn a_static_window_serializes_at_any_length() {
+  let value = Bytes::from_static(LONG.as_bytes());
+  assert_ser_tokens(&value, &[Token::Bytes(LONG.as_bytes())]);
+  assert_eq!(
+    serde_json::to_string(&value).unwrap(),
+    serde_json::to_string(LONG.as_bytes()).unwrap(),
+  );
+}
+
+// A `LocalVec` that compares and prints as its bytes, which the handle itself does not.
+#[cfg(any(feature = "std", feature = "alloc"))]
+struct Local<S: InlineSize>(LocalVec<u8, S>);
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<S: InlineSize> Local<S> {
+  fn new(text: &str) -> Self {
+    Self(LocalVec::try_from_rc(Rc::from(text.as_bytes())).unwrap())
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<S: InlineSize> PartialEq for Local<S> {
+  fn eq(&self, other: &Self) -> bool {
+    self.0.as_slice() == other.0.as_slice()
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<S: InlineSize> fmt::Debug for Local<S> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt::Debug::fmt(self.0.as_slice(), f)
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<S: InlineSize> Serialize for Local<S> {
+  fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
+    self.0.serialize(serializer)
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<'de, S: InlineSize> Deserialize<'de> for Local<S>
+where
+  LocalVec<u8, S>: Deserialize<'de>,
+{
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    LocalVec::<u8, S>::deserialize(deserializer).map(Self)
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[test]
+fn local_vectors() {
+  for text in ["", SHORT, LONG] {
+    round_trip(&Local::<packvec::DefaultSize>::new(text), text);
+    round_trip(&Local::<packvec::typenum::U0>::new(text), text);
+    round_trip(&Local::<packvec::typenum::U64>::new(text), text);
+  }
+}
