@@ -282,13 +282,14 @@ fn take_whole<S: InlineSize>(_: &mut Vec<u8, S>, _: &mut BytesMut) -> bool {
 ///
 /// `put` into an empty buffer whose storage is inline, at the default budget or any budget of
 /// three words or more, takes over the storage of a frame longer than its inline capacity,
-/// without copying: from a [`Vec`] of bytes at any budget that owns its window alone, or from a
-/// heap-backed `VecMut` of bytes at any budget but the two-word one, either directly or through
-/// `Take`, `&mut` or `Box`. That needs shared ownership: `alloc` or `std` with native
-/// pointer-width atomics or the `extra-platforms` feature. A two-word buffer neither takes a frame
-/// over nor hands one over, so that its `freeze` keeps a window that owns its allocation alone.
-/// Without shared ownership, and from other sources or for shorter frames, `put` copies the
-/// bytes.
+/// without copying: the whole heap window of a [`Vec`] of bytes at any budget, where
+/// [`Vec::try_into_mut`] would take it without copying, or the front of a heap-backed `VecMut` of
+/// bytes at any budget but the two-word one, either directly or through `Take`, `&mut` or `Box`.
+/// The inline window of a `Vec`, and a part of its window that `Take` selects, are copied. That
+/// needs shared ownership: `alloc` or `std` with native pointer-width atomics or the
+/// `extra-platforms` feature. A two-word buffer neither takes a frame over nor hands one over, so
+/// that its `freeze` keeps a window that owns its allocation alone. Without shared ownership, and
+/// from other sources or for shorter frames, `put` copies the bytes.
 ///
 /// ```
 /// use packvec::{BufMut, BytesMutN};

@@ -88,7 +88,8 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   inline, except at the two-word budget, and copies every other frame; a
   `LocalVec<u8>` copies. With shared ownership `put` into an empty inline buffer
   of the default budget or of three words or more takes over, without copying,
-  the storage of a frame longer than that buffer holds inline, from a `Vec<u8>`
-  of any budget that owns it alone or from a heap-backed `VecMut<u8>` of any
-  budget but the two-word one; it never calls the source's `copy_to_bytes`.
+  the storage of a frame longer than that buffer holds inline: the whole heap
+  window of a `Vec<u8>` of any budget, where its `try_into_mut` would take the
+  window without copying, or the front of a heap-backed `VecMut<u8>` of any
+  budget but the two-word one. It never calls the source's `copy_to_bytes`.
   `Vec<u8>` and `VecMut<u8>` iterate over their bytes by value.
