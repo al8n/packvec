@@ -41,13 +41,15 @@ pub type LocalVecN<T, const N: usize> = LocalVec<T, <[u8; N] as AssocInlineSize>
 // The most bytes that an `Rc<[u8]>` holds. Its allocation, as std lays it out,
 // holds its two counts and then the bytes, padded to the counts' alignment,
 // and `Rc::from` panics on a layout past `isize::MAX` bytes. The integrations
-// that make a `LocalVec` of bytes refuse a longer input.
+// that make a `LocalVec` of bytes refuse a longer input, and its schema states
+// this limit.
 #[cfg(any(
   feature = "serde",
   feature = "borsh",
   feature = "arbitrary",
   feature = "quickcheck",
-  feature = "proptest"
+  feature = "proptest",
+  feature = "schemars"
 ))]
 pub(crate) const MAX_RC_BYTES: usize =
   (isize::MAX as usize & !(align_of::<usize>() - 1)) - 2 * size_of::<usize>();

@@ -102,9 +102,15 @@ fn buffers() {
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[test]
 fn local_vectors() {
-  check::<LocalVec<u8>>("LocalBytes", None, None);
-  check::<LocalVecN<u8, 0>>("LocalBytesN0", None, None);
-  check::<LocalVecN<u8, 64>>("LocalBytesN64", None, None);
+  // The most bytes that an `Rc<[u8]>` holds: its two counts and the bytes, padded to the counts'
+  // alignment, within `isize::MAX`.
+  let rc = (isize::MAX as usize & !(align_of::<usize>() - 1)) - 2 * size_of::<usize>();
+  if cfg!(target_pointer_width = "32") {
+    assert_eq!(rc, 2_147_483_636);
+  }
+  check::<LocalVec<u8>>("LocalBytes", Some(rc), Some(rc));
+  check::<LocalVecN<u8, 0>>("LocalBytesN0", Some(rc), Some(rc));
+  check::<LocalVecN<u8, 64>>("LocalBytesN64", Some(rc), Some(rc));
 }
 
 #[test]
