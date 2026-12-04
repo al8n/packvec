@@ -29,6 +29,11 @@
 //! - `drop`: the setup builds the handle from a `std::vec::Vec`; the routine drops it. A never-shared
 //!   handle's drop goes through `release_owner`, and no criterion row times it. Its `@setup` loop
 //!   forgets the handle it built, so that the difference is the drop alone.
+//! - `copy_to_bytes`: the setup builds the handle from an exact-capacity vector of a counting
+//!   sequence; the routine takes its first half with `copy_to_bytes` and then the rest. The cases
+//!   run at 64 and 4096 bytes: a routine that copies no byte counts the same at both.
+//! - `put`: as `copy_to_bytes`, and the routine puts the whole handle into a new default-budget
+//!   buffer, which takes its storage over where it can.
 //!
 //! Every iteration also drops what the routine produced, which criterion keeps out of its timing
 //! and a count cannot. A `@setup` iteration drops what the setup produced. The difference of the
@@ -75,6 +80,8 @@ mod driver {
     "drop",
   ];
   const LENS: [usize; 3] = [0, 7, 64];
+  const FRAME_OPS: [&str; 2] = ["copy_to_bytes", "put"];
+  const FRAME_LENS: [usize; 2] = [64, 4096];
   const USAGE: &str =
     "usage: opcount [--forget] <case> <k> | opcount [--forget] <case>@setup <k> | opcount --list";
 
@@ -84,14 +91,26 @@ mod driver {
     values
   }
 
+  // An exact-capacity counting sequence of `len` bytes, for the frame ops, whose lengths pass
+  // `CONTENTS`.
+  fn long_input(len: usize) -> StdVec<u8> {
+    (0..len).map(|i| i as u8).collect()
+  }
+
   trait Handle: Clone + Sized {
+    type Frame;
+    type Buffer;
     fn from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>>;
     fn range(&self, range: Range<usize>) -> Self;
     fn try_range(&self, range: Range<usize>) -> Self;
     fn into_vec(self) -> StdVec<u8>;
+    fn frame(&mut self, len: usize) -> Self::Frame;
+    fn put_into_new(&mut self) -> Self::Buffer;
   }
 
   impl<S: InlineSize> Handle for Vec<u8, S> {
+    type Frame = packvec::Bytes;
+    type Buffer = packvec::BytesMut;
     fn from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>> {
       Self::try_from_vec(values)
     }
@@ -104,9 +123,19 @@ mod driver {
     fn into_vec(self) -> StdVec<u8> {
       self.try_into_vec().expect("unique vector")
     }
+    fn frame(&mut self, len: usize) -> packvec::Bytes {
+      packvec::Buf::copy_to_bytes(self, len)
+    }
+    fn put_into_new(&mut self) -> packvec::BytesMut {
+      let mut buffer = packvec::BytesMut::new();
+      packvec::BufMut::put(&mut buffer, self);
+      buffer
+    }
   }
 
   impl Handle for Bytes {
+    type Frame = Bytes;
+    type Buffer = bytes::BytesMut;
     fn from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>> {
       Ok(Self::from(values))
     }
@@ -119,6 +148,14 @@ mod driver {
     }
     fn into_vec(self) -> StdVec<u8> {
       StdVec::from(self)
+    }
+    fn frame(&mut self, len: usize) -> Bytes {
+      bytes::Buf::copy_to_bytes(self, len)
+    }
+    fn put_into_new(&mut self) -> bytes::BytesMut {
+      let mut buffer = bytes::BytesMut::new();
+      bytes::BufMut::put(&mut buffer, self);
+      buffer
     }
   }
 
@@ -182,6 +219,16 @@ mod driver {
           cases.push(Case {
             label,
             op: "try_from_vec",
+            len,
+            cap: len,
+          });
+        }
+      }
+      for op in FRAME_OPS {
+        for len in FRAME_LENS {
+          cases.push(Case {
+            label,
+            op,
             len,
             cap: len,
           });
@@ -319,9 +366,39 @@ mod driver {
     }
   }
 
+  #[inline(never)]
+  fn run_copy_to_bytes<T: Handle, const FORGET: bool>(len: usize, setup_only: bool, k: u64) {
+    for _ in 0..k {
+      let mut handle = black_box(T::from_vec(long_input(len)).expect("representable input"));
+      if !setup_only {
+        dispose::<FORGET, _>(black_box(handle.frame(black_box(len / 2))));
+        dispose::<FORGET, _>(black_box(handle.frame(black_box(len - len / 2))));
+      }
+      // Empty after the routine; the handle itself in a `@setup` loop.
+      dispose::<FORGET, _>(handle);
+    }
+  }
+
+  #[inline(never)]
+  fn run_put<T: Handle, const FORGET: bool>(len: usize, setup_only: bool, k: u64) {
+    for _ in 0..k {
+      let mut handle = black_box(T::from_vec(long_input(len)).expect("representable input"));
+      if !setup_only {
+        dispose::<FORGET, _>(black_box(handle.put_into_new()));
+      }
+      // Empty after the routine; the handle itself in a `@setup` loop.
+      dispose::<FORGET, _>(handle);
+    }
+  }
+
   /// Returns false when the handle cannot represent the input.
   fn run<T: Handle, const FORGET: bool>(case: &Case, setup_only: bool, k: u64) -> bool {
-    match T::from_vec(input(case.len, case.cap)) {
+    let values = if case.len <= CONTENTS.len() {
+      input(case.len, case.cap)
+    } else {
+      long_input(case.len)
+    };
+    match T::from_vec(values) {
       Ok(handle) => drop(handle),
       Err(_) => return false,
     }
@@ -332,6 +409,8 @@ mod driver {
       "range" => run_range::<T, FORGET>(case.len, setup_only, k),
       "try_range" => run_try_range::<T, FORGET>(case.len, setup_only, k),
       "drop" => run_drop::<T>(case.len, case.cap, setup_only, k),
+      "copy_to_bytes" => run_copy_to_bytes::<T, FORGET>(case.len, setup_only, k),
+      "put" => run_put::<T, FORGET>(case.len, setup_only, k),
       other => panic!("unknown operation {other}"),
     }
     true
