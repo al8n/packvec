@@ -38,6 +38,20 @@ pub struct LocalVec<T, S: InlineSize = DefaultSize> {
 /// A thread-local shared vector with byte budget `N`.
 pub type LocalVecN<T, const N: usize> = LocalVec<T, <[u8; N] as AssocInlineSize>::Size>;
 
+// The most bytes that an `Rc<[u8]>` holds. Its allocation, as std lays it out,
+// holds its two counts and then the bytes, padded to the counts' alignment,
+// and `Rc::from` panics on a layout past `isize::MAX` bytes. The integrations
+// that make a `LocalVec` of bytes refuse a longer input.
+#[cfg(any(
+  feature = "serde",
+  feature = "borsh",
+  feature = "arbitrary",
+  feature = "quickcheck",
+  feature = "proptest"
+))]
+pub(crate) const MAX_RC_BYTES: usize =
+  (isize::MAX as usize & !(align_of::<usize>() - 1)) - 2 * size_of::<usize>();
+
 // Odd owner words encode the hidden prefix and suffix of a directly held
 // Rc<[T]>. Even words are real Rc::into_raw pointers to aligned metadata.
 const DIRECT: *const () = ptr::without_provenance(1);

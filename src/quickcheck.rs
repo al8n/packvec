@@ -7,7 +7,10 @@ extern crate std;
 
 use crate::{InlineSize, Vec, VecMut, WritableSize};
 #[cfg(any(feature = "std", feature = "alloc"))]
-use crate::{LocalVec, layout::class};
+use crate::{
+  LocalVec,
+  layout::{class, local::MAX_RC_BYTES},
+};
 use quickcheck::{Arbitrary, Gen};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::rc::Rc;
@@ -58,7 +61,7 @@ impl<S: WritableSize<u8>> Arbitrary for VecMut<u8, S> {
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl<S: InlineSize + class::External> Arbitrary for LocalVec<u8, S> {
   fn arbitrary(g: &mut Gen) -> Self {
-    let bytes = draw(g, 0, isize::MAX as usize);
+    let bytes = draw(g, 0, MAX_RC_BYTES);
     Self::try_from_rc(Rc::from(bytes)).expect("an `Rc` fits a handle of three words or more")
   }
 

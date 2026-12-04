@@ -3,7 +3,10 @@
 
 use crate::{InlineSize, Vec, VecMut, WritableSize};
 #[cfg(any(feature = "std", feature = "alloc"))]
-use crate::{LocalVec, layout::class};
+use crate::{
+  LocalVec,
+  layout::{class, local::MAX_RC_BYTES},
+};
 use borsh::{
   BorshDeserialize, BorshSerialize,
   io::{Error, ErrorKind, Read, Result, Write},
@@ -82,14 +85,15 @@ impl<S: WritableSize<u8>> BorshDeserialize for VecMut<u8, S> {
 /// Reads a `u32` length and then that many bytes, as the `BorshDeserialize` of [`Vec`] does, into
 /// a new `Rc`.
 ///
-/// A length past the most bytes that an allocation holds is an [`ErrorKind::InvalidData`] error,
-/// returned before any of the bytes is read. A refused allocation aborts, as the collections of
-/// std do. A `LocalVec` holds nothing but an `Rc`, which a handle of three machine words or more
-/// holds, so the budgets of one and two words have no `LocalVec` to deserialize.
+/// A length past the most bytes that an `Rc` holds, its allocation's limit less its two counts, is
+/// an [`ErrorKind::InvalidData`] error, returned before any of the bytes is read. A refused
+/// allocation aborts, as the collections of std do. A `LocalVec` holds nothing but an `Rc`, which a
+/// handle of three machine words or more holds, so the budgets of one and two words have no
+/// `LocalVec` to deserialize.
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl<S: InlineSize + class::External> BorshDeserialize for LocalVec<u8, S> {
   fn deserialize_reader<R: Read>(reader: &mut R) -> Result<Self> {
-    let len = length(reader, ALLOCATION_LIMIT)?;
+    let len = length(reader, MAX_RC_BYTES)?;
     let bytes = read::<R, typenum::U0>(reader, len)?.into_vec();
     Self::try_from_rc(Rc::from(bytes)).map_err(|_| too_long())
   }

@@ -7,7 +7,10 @@
 
 use crate::{InlineSize, TryPutError, Vec, VecMut, WritableSize};
 #[cfg(any(feature = "std", feature = "alloc"))]
-use crate::{LocalVec, layout::class};
+use crate::{
+  LocalVec,
+  layout::{class, local::MAX_RC_BYTES},
+};
 use core::{fmt, marker::PhantomData};
 use serde_core::{
   Deserialize, Deserializer, Serialize, Serializer,
@@ -79,10 +82,10 @@ impl<'de, S: WritableSize<u8>> Deserialize<'de> for VecMut<u8, S> {
 /// Deserializes from bytes, from the UTF-8 bytes of a string, or from a sequence of numbers, as
 /// the `Deserialize` of [`Vec`] does, into a new `Rc`.
 ///
-/// Input past the most bytes that an allocation holds is an error, and a refused allocation
-/// aborts, as the collections of std do. A `LocalVec` holds nothing but an `Rc`, which a handle of
-/// three machine words or more holds, so the budgets of one and two words have no `LocalVec` to
-/// deserialize.
+/// Input past the most bytes that an `Rc` holds, its allocation's limit less its two counts, is an
+/// error, whose message is a [`TryPutError`], and a refused allocation aborts, as the collections
+/// of std do. A `LocalVec` holds nothing but an `Rc`, which a handle of three machine words or more
+/// holds, so the budgets of one and two words have no `LocalVec` to deserialize.
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl<'de, S: InlineSize + class::External> Deserialize<'de> for LocalVec<u8, S> {
   fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -185,7 +188,7 @@ impl<'de, S: InlineSize + class::External> Visitor<'de> for LocalBytesVisitor<S>
   }
 
   fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
-    local::<S, E>(Rc::from(bytes))
+    local::<S, E>(bytes)
   }
 
   fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
@@ -193,7 +196,7 @@ impl<'de, S: InlineSize + class::External> Visitor<'de> for LocalBytesVisitor<S>
   }
 
   fn visit_byte_buf<E: Error>(self, bytes: StdVec<u8>) -> Result<Self::Value, E> {
-    local::<S, E>(Rc::from(bytes))
+    local::<S, E>(&bytes)
   }
 
   fn visit_string<E: Error>(self, text: String) -> Result<Self::Value, E> {
@@ -201,8 +204,8 @@ impl<'de, S: InlineSize + class::External> Visitor<'de> for LocalBytesVisitor<S>
   }
 
   fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-    let bytes = collect::<A, typenum::U0>(seq, ALLOCATION_LIMIT)?;
-    local::<S, A::Error>(Rc::from(bytes.into_vec()))
+    let bytes = collect::<A, typenum::U0>(seq, MAX_RC_BYTES)?;
+    local::<S, A::Error>(&bytes)
   }
 }
 
@@ -225,16 +228,20 @@ fn adopt<S: InlineSize>(bytes: StdVec<u8>) -> Result<Vec<u8, S>, TryPutError> {
   })
 }
 
-// The `LocalVec` of a new `Rc`. Every budget of three words or more holds one of any length that
-// an allocation can have.
+// The `LocalVec` of `bytes`, copied into a new `Rc`, or the error that refuses more bytes than an
+// `Rc` holds. Every budget of three words or more holds an `Rc` of any length.
 #[cfg(any(feature = "std", feature = "alloc"))]
-fn local<S: InlineSize, E: Error>(bytes: Rc<[u8]>) -> Result<LocalVec<u8, S>, E> {
-  LocalVec::<u8, S>::try_from_rc(bytes).map_err(|bytes| {
+fn local<S: InlineSize, E: Error>(bytes: &[u8]) -> Result<LocalVec<u8, S>, E> {
+  let refused = |requested| {
     E::custom(TryPutError {
-      requested: bytes.len(),
-      available: ALLOCATION_LIMIT,
+      requested,
+      available: MAX_RC_BYTES,
     })
-  })
+  };
+  if bytes.len() > MAX_RC_BYTES {
+    return Err(refused(bytes.len()));
+  }
+  LocalVec::<u8, S>::try_from_rc(Rc::from(bytes)).map_err(|bytes| refused(bytes.len()))
 }
 
 // Collects a sequence of bytes into a new buffer, and refuses more than `limit` of them, which

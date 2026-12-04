@@ -2,7 +2,10 @@
 
 use crate::{InlineSize, Vec, VecMut, WritableSize};
 #[cfg(any(feature = "std", feature = "alloc"))]
-use crate::{LocalVec, layout::class};
+use crate::{
+  LocalVec,
+  layout::{class, local::MAX_RC_BYTES},
+};
 use arbitrary::{Arbitrary, Error, Result, Unstructured};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::rc::Rc;
@@ -49,7 +52,7 @@ impl<'a, S: WritableSize<u8>> Arbitrary<'a> for VecMut<u8, S> {
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl<'a, S: InlineSize + class::External> Arbitrary<'a> for LocalVec<u8, S> {
   fn arbitrary(u: &mut Unstructured<'a>) -> Result<Self> {
-    let bytes = draw(u, 0, isize::MAX as usize)?;
+    let bytes = draw(u, 0, MAX_RC_BYTES)?;
     Self::try_from_rc(Rc::from(bytes)).map_err(|_| Error::IncorrectFormat)
   }
 }

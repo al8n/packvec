@@ -130,16 +130,21 @@ fn a_length_that_the_input_does_not_back_allocates_nothing_ahead() {
   assert!(borsh::from_slice::<LocalVec<u8>>(&prefix).is_err());
 }
 
-// A reader of a length alone, which fails the test when it is polled for any byte past it.
+// A reader of a length alone. Polled for any byte past it, it fails the test where `strict`, and
+// otherwise reports the end of the input.
 struct Length {
   bytes: [u8; 4],
   read: usize,
+  strict: bool,
 }
 
 impl Read for Length {
   fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
     let left = &self.bytes[self.read..];
-    assert!(buf.is_empty() || !left.is_empty(), "polled past the length");
+    assert!(
+      !self.strict || buf.is_empty() || !left.is_empty(),
+      "polled past the length"
+    );
     let len = buf.len().min(left.len());
     buf[..len].copy_from_slice(&left[..len]);
     self.read += len;
@@ -152,9 +157,22 @@ fn refused_at_the_length<T: BorshDeserialize + fmt::Debug>(len: u32) {
   let mut reader = Length {
     bytes: len.to_le_bytes(),
     read: 0,
+    strict: true,
   };
   let error = T::deserialize_reader(&mut reader).unwrap_err();
   assert_eq!(error.kind(), ErrorKind::InvalidData);
+}
+
+// A length of `len` bytes is taken, and its bytes are read, which the input then lacks.
+#[cfg(all(target_pointer_width = "32", any(feature = "std", feature = "alloc")))]
+fn taken_at_the_length<T: BorshDeserialize + fmt::Debug>(len: u32) {
+  let mut reader = Length {
+    bytes: len.to_le_bytes(),
+    read: 0,
+    strict: false,
+  };
+  let error = T::deserialize_reader(&mut reader).unwrap_err();
+  assert_ne!(error.kind(), ErrorKind::InvalidData);
 }
 
 #[test]
@@ -177,6 +195,16 @@ fn a_length_past_an_allocation_is_refused_before_its_bytes() {
   refused_at_the_length::<BytesMut>(u32::MAX);
   #[cfg(any(feature = "std", feature = "alloc"))]
   refused_at_the_length::<LocalVec<u8>>(u32::MAX);
+}
+
+// On a 32-bit target an `Rc<[u8]>` holds at most 2,147,483,636 bytes: its two counts and the
+// bytes, padded to four, within `isize::MAX`. A `LocalVec` takes that length, and refuses one more
+// before the reader is polled for its bytes.
+#[cfg(all(target_pointer_width = "32", any(feature = "std", feature = "alloc")))]
+#[test]
+fn a_local_vector_takes_what_an_rc_holds() {
+  taken_at_the_length::<LocalVec<u8>>(2_147_483_636);
+  refused_at_the_length::<LocalVec<u8>>(2_147_483_637);
 }
 
 #[test]

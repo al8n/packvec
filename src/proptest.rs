@@ -19,7 +19,10 @@ extern crate std;
 
 use crate::{InlineSize, Vec, VecMut, WritableSize};
 #[cfg(any(feature = "std", feature = "alloc"))]
-use crate::{LocalVec, layout::class};
+use crate::{
+  LocalVec,
+  layout::{class, local::MAX_RC_BYTES},
+};
 use proptest::{
   arbitrary::{Arbitrary, StrategyFor, any},
   collection::{self, SizeRange, VecStrategy},
@@ -64,7 +67,8 @@ pub fn bytes_mut<S: WritableSize<u8>>(size: impl Into<SizeRange>) -> BytesMutStr
   collection::vec(any::<u8>(), size).prop_map(buffer::<S> as fn(StdVec<u8>) -> VecMut<u8, S>)
 }
 
-/// A strategy for `LocalVec`s of bytes on budget `S`, at lengths in `size`, each in a new `Rc`.
+/// A strategy for `LocalVec`s of bytes on budget `S`, at lengths in `size`, each in a new `Rc`, and
+/// each end of `size` cut at the most bytes that an `Rc` holds.
 ///
 /// A `LocalVec` holds nothing but an `Rc`, which a handle of three machine words or more holds, so
 /// the budgets of one and two words have no strategy. The bound that says so is a sealed class of
@@ -83,6 +87,7 @@ pub fn bytes_mut<S: WritableSize<u8>>(size: impl Into<SizeRange>) -> BytesMutStr
 pub fn local_bytes<S: InlineSize + class::External>(
   size: impl Into<SizeRange>,
 ) -> LocalBytesStrategy<S> {
+  let size = capped(size.into(), MAX_RC_BYTES);
   collection::vec(any::<u8>(), size).prop_map(local::<S> as fn(StdVec<u8>) -> LocalVec<u8, S>)
 }
 
