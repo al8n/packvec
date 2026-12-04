@@ -167,6 +167,13 @@ jobs:
       # profiles, and a suite that only runs in debug cannot see a divergence between them.
       - name: cargo test --release --all-features
         run: cargo test --release --all-features
+      # `alloc` without shared ownership is a target without pointer-width atomics, which no runner
+      # here is: `--cfg packvec_no_atomic` turns shared ownership off in `build.rs` for the file
+      # that tests those builds, and that file refuses to build where it stays on.
+      - name: cargo test --features alloc --test put_without_shared_ownership (no shared ownership)
+        env:
+          RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
+        run: cargo test --no-default-features --features alloc --test put_without_shared_ownership
 
   # A host build cannot show that a crate is `no_std`: `std` is linkable on the host whether or
   # not the crate reaches for it. These targets have no `std`, so a crate that links it does not

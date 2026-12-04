@@ -465,16 +465,11 @@ impl<T, S: InlineSize> VecMut<T, S> {
   }
 
   // Whether the storage is this handle's own inline payload, rather than a heap window, which
-  // can share its allocation with the windows split from it.
-  #[cfg(any(feature = "std", feature = "alloc"))]
+  // can share its allocation with the windows split from it. Only the hand-overs that shared
+  // ownership allows ask.
+  #[cfg(packvec_atomic)]
   pub(crate) fn is_inline(&self) -> bool {
     self.window().is_none()
-  }
-
-  // Without an allocator every buffer is inline.
-  #[cfg(not(any(feature = "std", feature = "alloc")))]
-  pub(crate) fn is_inline(&self) -> bool {
-    true
   }
 
   /// Skips the first `count` elements in constant time. Heap storage keeps
@@ -1279,13 +1274,13 @@ impl<T, S: InlineSize> VecMut<T, S> {
   /// where `freeze` adopts a window that shares its allocation, at three words or more. A two-word
   /// buffer freezes only a window that owns its allocation alone from its start, which a split
   /// gives up for good, so it copies its frames instead.
-  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg(packvec_atomic)]
   pub(crate) const SHARES_FRAMES: bool = Layout::<T, S>::FITS_EXTERNAL;
 
   /// This buffer's heap window in a buffer of budget `R`, or this buffer back when its storage is
   /// inline or `R` cannot hold a window. The window's box moves as it is: the heap tag holds a box
   /// that this buffer owns alone, and every budget that holds a window stores it the same way.
-  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg(packvec_atomic)]
   #[inline]
   pub(crate) fn try_into_budget<R: InlineSize>(self) -> Result<VecMut<T, R>, Self> {
     if !Layout::<T, R>::FITS_WINDOW {
@@ -1620,5 +1615,5 @@ fn split_window<T>(window: &mut Window<T>, at: usize) -> NonNull<Window<T>> {
   boxed(|| window.split_off(at))
 }
 
-#[cfg(all(test, any(feature = "std", feature = "alloc")))]
+#[cfg(all(test, packvec_atomic))]
 mod tests;

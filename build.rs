@@ -19,13 +19,19 @@ fn typenum(bytes: usize) -> String {
 fn main() {
   println!("cargo:rerun-if-changed=build.rs");
   println!("cargo:rustc-check-cfg=cfg(packvec_atomic)");
+  // `--cfg packvec_no_atomic` in RUSTFLAGS builds without shared ownership on a target that has
+  // it, as a target without native pointer-width atomics builds, so that the tests of those builds
+  // run on a runner with atomics: no target that CI tests lacks them. A testing aid, not a feature.
+  println!("cargo:rustc-check-cfg=cfg(packvec_no_atomic)");
   let alloc =
     env::var_os("CARGO_FEATURE_STD").is_some() || env::var_os("CARGO_FEATURE_ALLOC").is_some();
   let native_cas = env::var("CARGO_CFG_TARGET_HAS_ATOMIC")
     .unwrap_or_default()
     .split(',')
     .any(|width| width == "ptr");
-  if alloc && (native_cas || env::var_os("CARGO_FEATURE_EXTRA_PLATFORMS").is_some()) {
+  let shared_off = env::var_os("CARGO_CFG_PACKVEC_NO_ATOMIC").is_some();
+  if alloc && !shared_off && (native_cas || env::var_os("CARGO_FEATURE_EXTRA_PLATFORMS").is_some())
+  {
     println!("cargo:rustc-cfg=packvec_atomic");
   }
 
