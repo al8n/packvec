@@ -1043,20 +1043,28 @@ pub trait Buf {
     copy_bytes(self, len)
   }
 
-  /// Hands the next `len` bytes over to `dst` without copying them, or returns `false` and
-  /// changes nothing, as the default does. Not part of the public API.
+  /// Hands the next `len` bytes over to `dst` without copying them, or declines. Not part of the
+  /// public API: packvec's own buffers and adapters implement it, and an override outside packvec
+  /// is unsupported.
   ///
-  /// `dst` is an empty buffer of the default budget, and `len` is at most `self.remaining()`. A
-  /// buffer whose storage can go to `dst` as it is replaces `dst` with a handle on exactly those
-  /// `len` bytes of that storage, advances past them, and returns `true`. With shared ownership,
-  /// `put` into a byte buffer takes a frame this way, through a new buffer that it passes as
-  /// `dst`: a buffer of the default budget takes that buffer as it is, and one of another budget
-  /// takes over its heap window or copies the bytes of an inline one, and after `false` it drops
-  /// that buffer and copies. A frame of another length, a count that did not fall by `len`, or a
-  /// count that changed before `false`, breaks this contract: `put` drops that buffer with
-  /// anything written into it, leaves its own buffer as it was, and copies nothing, and `try_put`
-  /// returns an error where `put` panics. `bytes::BytesMut::put` calls `copy_to_bytes` instead;
-  /// this hook never calls into a buffer's own `copy_to_bytes`, which may call `put` again.
+  /// `dst` is an empty buffer of the default budget, and `len` is at most `self.remaining()`. The
+  /// hook has two outcomes and no other:
+  ///
+  /// - It accepts: it replaces `dst` with a handle on exactly the next `len` bytes, on storage
+  ///   that can go to `dst` as it is, advances `self` past exactly those `len` bytes, and returns
+  ///   `true`.
+  /// - It declines: it returns `false` with `self` as it was, as the default does. Anything it
+  ///   wrote into `dst` is dropped.
+  ///
+  /// With shared ownership, `put` into a byte buffer takes a frame this way, through a new buffer
+  /// that it passes as `dst`: a buffer of the default budget takes that buffer as it is, and one of
+  /// another budget takes over its heap window or copies the bytes of an inline one. After a
+  /// decline, `put` copies. Adapters such as `Take` forward the hook to their buffer without
+  /// checking it. Any other outcome is a breach of this contract, a logic error: `put` and
+  /// `try_put` may then copy bytes outside the requested frame, or fail, and the contents of the
+  /// buffer they write are unspecified, but nothing is ever memory-unsafe. `bytes::BytesMut::put`
+  /// calls `copy_to_bytes` instead; this hook never calls into a buffer's own `copy_to_bytes`,
+  /// which may call `put` again.
   #[doc(hidden)]
   #[inline]
   fn __move_into(&mut self, _dst: &mut BytesMut, _len: usize) -> bool {
