@@ -5,10 +5,10 @@
 //! the generator's own limit: `collection::vec` reserves a shrink tree for each byte of the length
 //! that it draws, so a length is at most `isize::MAX` over the size of a byte's tree, three bytes
 //! in proptest 1.11 and 1.12, which on a 32-bit target is 715,827,882. `any::<T>()` takes its
-//! lengths from proptest's default size range for collections, `0..100`
-//! unless it is configured, widened to twice the inline capacity of the budget, so that both
-//! inline and heap windows occur. Every strategy shrinks a value as a vector of its bytes shrinks:
-//! toward fewer bytes, and toward smaller ones.
+//! lengths from proptest's default size range for collections, `0..100` unless it is configured,
+//! widened to twice the inline capacity of the budget, so that both inline and heap windows occur.
+//! Every strategy shrinks a value as a vector of its bytes shrinks: toward fewer bytes, and toward
+//! smaller ones.
 //!
 //! The feature builds proptest with its `std` feature, and turns on neither `std` nor `alloc` of
 //! this crate. It needs Rust 1.88 under a resolution that ignores `rust-version`, which can take
