@@ -3,7 +3,7 @@
 //! A handle serializes with `serialize_bytes`, which a format without a byte type, such as JSON,
 //! writes as a sequence of numbers. It deserializes from bytes, from the UTF-8 bytes of a string,
 //! or from a sequence of numbers, and refuses input longer than the handle holds with the
-//! deserializer's custom error.
+//! deserializer's custom error. A refused allocation aborts, as the collections of std do.
 
 use crate::{InlineSize, TryPutError, Vec, VecMut, WritableSize};
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -19,6 +19,9 @@ use std::{rc::Rc, string::String, vec::Vec as StdVec};
 // The most that a sequence's size hint preallocates, as in smol-bytes, so that a hint the input
 // does not back cannot make a deserialization allocate more.
 const PREALLOCATED: usize = 4096;
+
+// The most bytes that an allocation holds.
+const ALLOCATION_LIMIT: usize = isize::MAX as usize;
 
 /// Serializes the bytes with `serialize_bytes`, as smol-bytes does.
 impl<S: InlineSize> Serialize for Vec<u8, S> {
@@ -51,7 +54,8 @@ impl<S: InlineSize> Serialize for LocalVec<u8, S> {
 /// Bytes that fit inline are copied there, and longer ones are copied into shared storage as
 /// [`Vec::try_copy_from_slice`] copies them. A byte buffer or a string that the format hands over
 /// is kept without copying where shared ownership is available. Input longer than the most that
-/// `try_copy_from_slice` accepts is an error, whose message is the [`TryPutError`] it returns.
+/// `try_copy_from_slice` takes is an error, whose message is the [`TryPutError`] it returns. A
+/// refused allocation aborts, as the collections of std do.
 impl<'de, S: WritableSize<u8>> Deserialize<'de> for Vec<u8, S> {
   fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
     deserializer.deserialize_byte_buf(BytesVisitor(PhantomData))
@@ -61,10 +65,11 @@ impl<'de, S: WritableSize<u8>> Deserialize<'de> for Vec<u8, S> {
 /// Deserializes from bytes, from the UTF-8 bytes of a string, or from a sequence of numbers, as
 /// smol-bytes does.
 ///
-/// Bytes that fit inline are copied there, and longer ones into a heap window, as
-/// `VecMut::try_copy_from_slice` copies them. A byte buffer or a string that the format hands over
-/// becomes the heap window without copying. Input longer than a buffer that cannot grow holds
-/// inline is an error, whose message is a [`TryPutError`].
+/// Bytes that fit inline are copied there, and longer ones into a heap window. A byte buffer or a
+/// string that the format hands over becomes the heap window without copying. Input past what the
+/// buffer holds, its inline capacity where it cannot grow and otherwise the most bytes that an
+/// allocation holds, is an error, whose message is a [`TryPutError`]. A refused allocation aborts,
+/// as the collections of std do.
 impl<'de, S: WritableSize<u8>> Deserialize<'de> for VecMut<u8, S> {
   fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
     deserializer.deserialize_byte_buf(BytesMutVisitor(PhantomData))
@@ -74,8 +79,10 @@ impl<'de, S: WritableSize<u8>> Deserialize<'de> for VecMut<u8, S> {
 /// Deserializes from bytes, from the UTF-8 bytes of a string, or from a sequence of numbers, as
 /// the `Deserialize` of [`Vec`] does, into a new `Rc`.
 ///
-/// A `LocalVec` holds nothing but an `Rc`, which a handle of three machine words or more holds, so
-/// the budgets of one and two words have no `LocalVec` to deserialize.
+/// Input past the most bytes that an allocation holds is an error, and a refused allocation
+/// aborts, as the collections of std do. A `LocalVec` holds nothing but an `Rc`, which a handle of
+/// three machine words or more holds, so the budgets of one and two words have no `LocalVec` to
+/// deserialize.
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl<'de, S: InlineSize + class::External> Deserialize<'de> for LocalVec<u8, S> {
   fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -133,7 +140,7 @@ impl<'de, S: WritableSize<u8>> Visitor<'de> for BytesMutVisitor<S> {
   }
 
   fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
-    VecMut::<u8, S>::try_copy_from_slice(bytes).map_err(E::custom)
+    buffer::<S>(bytes).map_err(E::custom)
   }
 
   fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
@@ -162,12 +169,7 @@ impl<'de, S: WritableSize<u8>> Visitor<'de> for BytesMutVisitor<S> {
   }
 
   fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-    let limit = if VecMut::<u8, S>::GROWS {
-      usize::MAX
-    } else {
-      VecMut::<u8, S>::INLINE_CAPACITY
-    };
-    collect::<A, S>(seq, limit)
+    collect::<A, S>(seq, buffer_limit::<S>())
   }
 }
 
@@ -199,7 +201,7 @@ impl<'de, S: InlineSize + class::External> Visitor<'de> for LocalBytesVisitor<S>
   }
 
   fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-    let bytes = collect::<A, typenum::U0>(seq, usize::MAX)?;
+    let bytes = collect::<A, typenum::U0>(seq, ALLOCATION_LIMIT)?;
     local::<S, A::Error>(Rc::from(bytes.into_vec()))
   }
 }
@@ -230,13 +232,13 @@ fn local<S: InlineSize, E: Error>(bytes: Rc<[u8]>) -> Result<LocalVec<u8, S>, E>
   LocalVec::<u8, S>::try_from_rc(bytes).map_err(|bytes| {
     E::custom(TryPutError {
       requested: bytes.len(),
-      available: isize::MAX as usize,
+      available: ALLOCATION_LIMIT,
     })
   })
 }
 
-// Collects a sequence of bytes into a new buffer, and refuses more than `limit` of them: at once
-// for a size hint past it, and otherwise at the first byte past it.
+// Collects a sequence of bytes into a new buffer, and refuses more than `limit` of them, which
+// the buffer holds: at once for a size hint past it, and otherwise at the first byte past it.
 fn collect<'de, A, S>(
   mut seq: A,
   limit: usize,
@@ -252,8 +254,7 @@ where
       available: limit,
     }));
   }
-  let mut bytes =
-    VecMut::<u8, S>::try_with_capacity(hint.min(PREALLOCATED)).map_err(A::Error::custom)?;
+  let mut bytes = VecMut::<u8, S>::with_capacity(hint.min(PREALLOCATED));
   while let Some(byte) = seq.next_element::<u8>()? {
     if bytes.len() == limit {
       return Err(A::Error::custom(TryPutError {
@@ -261,9 +262,31 @@ where
         available: limit,
       }));
     }
-    bytes
-      .try_extend_from_slice(&[byte])
-      .map_err(A::Error::custom)?;
+    bytes.extend_from_slice(&[byte]);
   }
   Ok(bytes)
+}
+
+// The most bytes that a buffer of `S` holds: its inline capacity where it cannot grow, and
+// otherwise the most that an allocation holds.
+fn buffer_limit<S: InlineSize>() -> usize {
+  if VecMut::<u8, S>::GROWS {
+    ALLOCATION_LIMIT
+  } else {
+    VecMut::<u8, S>::INLINE_CAPACITY
+  }
+}
+
+// A new buffer of `bytes`, or the error that refuses more bytes than it holds.
+fn buffer<S: WritableSize<u8>>(bytes: &[u8]) -> Result<VecMut<u8, S>, TryPutError> {
+  let limit = buffer_limit::<S>();
+  if bytes.len() > limit {
+    return Err(TryPutError {
+      requested: bytes.len(),
+      available: limit,
+    });
+  }
+  let mut copy = VecMut::<u8, S>::with_capacity(bytes.len());
+  copy.extend_from_slice(bytes);
+  Ok(copy)
 }
