@@ -277,4 +277,40 @@ mod tests {
     drop((tail, head, source, from_back));
     assert_eq!(Arc::strong_count(&arc), 1);
   }
+
+  // An Arc window of another budget moves into the default budget with its geometry and the
+  // reference that its budget's split took, an empty window included, and stays read-only there.
+  #[test]
+  fn arc_windows_move_into_the_default_budget() {
+    fn check<S: InlineSize>() {
+      let input = Arc::<[u8]>::from(vec![3u8, 5, 7, 11, 13, 17].into_boxed_slice());
+      let mut source = Vec::<u8, S>::try_from_arc(Arc::clone(&input)).unwrap();
+      let frame = source.split_to_default(2).unwrap();
+      assert_eq!(Arc::strong_count(&input), 3);
+      assert!(is_arc(frame.layout.owner()));
+      assert_eq!(frame.as_slice().as_ptr(), input.as_ptr());
+      assert_eq!(frame.as_slice(), &[3, 5]);
+      assert_eq!(source.as_slice().as_ptr(), input.as_ptr().wrapping_add(2));
+      let mut empty = source.slice(1..1);
+      assert_eq!(Arc::strong_count(&input), 4);
+      let moved = empty.split_to_default(0).unwrap();
+      assert!(empty.layout.is_inline());
+      assert!(moved.is_empty() && is_arc(moved.layout.owner()));
+      assert_eq!(moved.as_slice().as_ptr(), input.as_ptr().wrapping_add(3));
+      assert_eq!(Arc::strong_count(&input), 4);
+      let rest = source.split_to_default(source.len()).unwrap();
+      assert!(source.layout.is_inline());
+      assert!(!rest.is_unique());
+      let rest = rest.try_into_mut().err().unwrap();
+      let rest = rest.try_into_vec().err().unwrap();
+      assert_eq!(rest.as_slice(), &[7, 11, 13, 17]);
+      assert_eq!(Arc::strong_count(&input), 4);
+      drop((frame, moved, rest));
+      assert_eq!(Arc::strong_count(&input), 1);
+    }
+    check::<typenum::U0>();
+    check::<<[u8; 3 * size_of::<usize>()] as crate::AssocInlineSize>::Size>();
+    check::<<[u8; 40] as crate::AssocInlineSize>::Size>();
+    check::<<[u8; 136] as crate::AssocInlineSize>::Size>();
+  }
 }

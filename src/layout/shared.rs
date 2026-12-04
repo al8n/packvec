@@ -1228,6 +1228,77 @@ impl<T, S: InlineSize> Vec<T, S> {
   }
 }
 
+// The class that the moves into the default budget write: four words, with the length in a word
+// of its own and the tag alone in the last word, on both target widths.
+const _: () = {
+  assert!(<crate::DefaultSize as InlineSize>::HANDLE_BYTES == 4 * size_of::<usize>());
+  assert!(Layout::<u8, crate::DefaultSize>::COMPACT_EXTERNAL);
+  assert!(!Layout::<u8, crate::DefaultSize>::PACKED_LEN);
+};
+
+impl<S: InlineSize> Vec<u8, S> {
+  /// The first `at` bytes as a default-budget handle on this handle's static or heap storage, or
+  /// `None`, with nothing changed, when the window is inline. This budget's own `split_to` splits
+  /// the window, so the frame retains the owner, or promotes a raw vector, as this budget's clone
+  /// does, and then moves into the default budget with that reference.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `at` exceeds the length, as `split_to` does.
+  #[track_caller]
+  pub(crate) fn split_to_default(&mut self, at: usize) -> Option<crate::Bytes> {
+    if self.layout.is_inline() {
+      return None;
+    }
+    // `split_to` returns the whole handle when `at` is the length, a new empty handle when `at`
+    // is zero, and otherwise a range of this window, which is external as the window is. Only the
+    // new empty handle comes back inline.
+    Some(match self.split_to(at).try_into_default() {
+      Ok(frame) => frame,
+      Err(empty) => {
+        assert!(
+          empty.is_empty(),
+          "a split of an external window is external"
+        );
+        crate::Bytes::new()
+      }
+    })
+  }
+
+  /// This handle's window as a default-budget handle on the same storage, which takes over this
+  /// handle's reference to its owner, or this handle back when the window is inline.
+  ///
+  /// It belongs to `Vec`, never to `Layout`: a `LocalVec` writes the same descriptor with an owner
+  /// vocabulary of its own, whose direct owner word 1 would read here as the static owner.
+  fn try_into_default(self) -> Result<crate::Bytes, Self> {
+    if self.layout.is_inline() {
+      return Err(self);
+    }
+    // The handle's reference moves into the new handle, so this one is never dropped.
+    let mut this = ManuallyDrop::new(self);
+    #[cfg(packvec_atomic)]
+    if Layout::<u8, S>::TWO_WORD_VEC {
+      // SAFETY: The tag selects a two-word vector descriptor, which `this` gives up: it is never
+      // dropped or used again.
+      let (data, owner, len) = unsafe { this.layout.take_two_word_parts() };
+      return Ok(crate::Bytes {
+        layout: Layout::external(data, owner, len, NonZeroU8::new(EXTERNAL).unwrap()),
+      });
+    }
+    // An owner word means the same at every budget: its retains, releases and takes read only the
+    // owner, data and length words (`release_owner`). This budget's own decoders read the three,
+    // and the default budget encodes them, with the kind its own constructors give the owner. The
+    // handle is owned here, so no promotion can reach its owner slot.
+    let prefix = *this.layout.external_prefix_mut();
+    let len = this.layout.external_len();
+    debug_assert!(len <= isize::MAX as usize);
+    let kind = Layout::<u8, crate::DefaultSize>::external_kind(prefix.owner);
+    Ok(crate::Bytes {
+      layout: Layout::external(prefix.data.cast(), prefix.owner, len, kind),
+    })
+  }
+}
+
 #[cfg(packvec_atomic)]
 impl<T, S: InlineSize> Drop for Vec<T, S> {
   #[inline(always)]

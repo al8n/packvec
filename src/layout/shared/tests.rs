@@ -1918,3 +1918,307 @@ fn shared_windows_can_cross_threads_and_reject_invalid_advances() {
     assert!(ptr::eq(returned.as_slice()[0], &number));
   });
 }
+
+// The bytes 0 to 63, for the windows that move into the default budget.
+static BYTES: [u8; 64] = {
+  let mut values = [0; 64];
+  let mut i = 0;
+  while i < values.len() {
+    values[i] = i as u8;
+    i += 1;
+  }
+  values
+};
+
+// The budget of a handle of `N` bytes.
+type Budget<const N: usize> = <[u8; N] as crate::AssocInlineSize>::Size;
+
+// Runs `$check` at the budgets of three words or more other than the default: the packed three
+// words, the zero budget, a sparse budget and a wide one, and on 32-bit targets the compact
+// budgets of five to eight words, which 64-bit targets do not have.
+macro_rules! wide_budgets {
+  ($check:ident) => {{
+    $check::<Budget<{ 3 * size_of::<usize>() }>>();
+    $check::<typenum::U0>();
+    $check::<Budget<40>>();
+    $check::<Budget<136>>();
+    #[cfg(target_pointer_width = "32")]
+    {
+      $check::<Budget<20>>();
+      $check::<Budget<32>>();
+    }
+  }};
+}
+
+// A frame split from a window of another budget is a default-budget handle with the same data
+// word, owner word and length, and the reference that this budget's own split took for it. The
+// last handle of each storage releases it once, and recovers a vector's original allocation.
+#[test]
+fn split_windows_move_into_the_default_budget_with_their_owner() {
+  fn statics<S: InlineSize>() {
+    let mut source = Vec::<u8, S>::try_from_static(&BYTES).unwrap();
+    let frame = source.split_to_default(40).unwrap();
+    assert_eq!(
+      (frame.as_slice().as_ptr(), frame.len()),
+      (BYTES.as_ptr(), 40)
+    );
+    assert_eq!(frame.layout.owner(), STATIC_OWNER);
+    assert_eq!(final_word(&frame), tag_word(COMPACT_STATIC.get()));
+    assert_eq!(source.as_slice(), &BYTES[40..]);
+    assert_eq!(source.as_slice().as_ptr(), BYTES.as_ptr().wrapping_add(40));
+    let rest = source.split_to_default(source.len()).unwrap();
+    assert!(source.layout.is_inline());
+    assert!(!rest.is_unique());
+    let rest = rest.try_into_mut().err().unwrap();
+    let rest = rest.try_into_vec().err().unwrap();
+    assert_eq!(rest.as_slice(), &BYTES[40..]);
+  }
+
+  fn headers<S: InlineSize>() {
+    // Room for the header in the tail, and one spare byte, which boxes it.
+    for spare in [64, 1] {
+      for frame_first in [false, true] {
+        let mut values = StdVec::with_capacity(64 + spare);
+        values.extend_from_slice(&BYTES);
+        let (base, capacity) = (values.as_ptr(), values.capacity());
+        let mut source = Vec::<u8, S>::try_from_shared_vec(values).unwrap();
+        assert_eq!(header_refs(&source), 1);
+        let frame = source.split_to_default(40).unwrap();
+        assert_eq!(frame.layout.owner(), source.layout.owner());
+        assert_eq!((header_refs(&frame), header_refs(&source)), (2, 2));
+        assert_eq!(frame.as_slice().as_ptr(), base);
+        assert_eq!(frame.as_slice(), &BYTES[..40]);
+        assert_eq!(final_word(&frame), tag_word(EXTERNAL));
+        if frame_first {
+          drop(frame);
+          assert_eq!(header_refs(&source), 1);
+          let rest = source.try_into_vec().ok().unwrap();
+          assert_eq!((rest.as_ptr(), rest.capacity()), (base, capacity));
+          assert_eq!(rest, &BYTES[40..]);
+        } else {
+          drop(source);
+          assert_eq!(header_refs(&frame), 1);
+          assert!(frame.is_unique());
+          let head = frame.try_into_vec().ok().unwrap();
+          assert_eq!((head.as_ptr(), head.capacity()), (base, capacity));
+          assert_eq!(head, &BYTES[..40]);
+        }
+      }
+    }
+  }
+
+  fn raws<S: InlineSize>() {
+    for trim in [false, true] {
+      let values = BYTES.to_vec();
+      assert_eq!(values.capacity(), values.len());
+      let base = values.as_ptr();
+      let mut source = Vec::<u8, S>::try_from_shared_vec(values).unwrap();
+      let start = if trim {
+        source.advance(3);
+        source.truncate(57);
+        3
+      } else {
+        0
+      };
+      assert!(vector::raw(source.layout.owner()));
+      let frame = source.split_to_default(20).unwrap();
+      // The split promotes the raw vector to a header, as this budget's clone does.
+      assert!(!vector::raw(source.layout.owner()));
+      assert_eq!(frame.layout.owner(), source.layout.owner());
+      assert_eq!(header_refs(&frame), 2);
+      assert_eq!(frame.as_slice().as_ptr(), base.wrapping_add(start));
+      assert_eq!(frame.as_slice(), &BYTES[start..start + 20]);
+      drop(source);
+      let head = frame.try_into_vec().ok().unwrap();
+      assert_eq!((head.as_ptr(), head.capacity()), (base, 64));
+      assert_eq!(head, &BYTES[start..start + 20]);
+    }
+  }
+
+  fn opaques<S: InlineSize>() {
+    use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let drops = Arc::new(AtomicUsize::new(0));
+    let mut source = Vec::<u8, S>::try_from_owner(ArrayOwner::new(&drops))
+      .ok()
+      .unwrap();
+    let frame = source.split_to_default(6).unwrap();
+    assert_eq!(frame.as_slice(), b"custom");
+    assert_eq!(source.as_slice(), b" owner");
+    assert_eq!(
+      frame.as_slice().as_ptr().wrapping_add(6),
+      source.as_slice().as_ptr()
+    );
+    let rest = source.split_to_default(source.len()).unwrap();
+    assert!(source.layout.is_inline());
+    assert!(!rest.is_unique());
+    let rest = rest.try_into_mut().err().unwrap();
+    let rest = rest.try_into_vec().err().unwrap();
+    drop(frame);
+    assert_eq!(drops.load(Relaxed), 0);
+    drop(rest);
+    assert_eq!(drops.load(Relaxed), 1);
+  }
+
+  fn frozens<S: InlineSize>() {
+    let mut values = StdVec::with_capacity(80);
+    values.extend_from_slice(&BYTES);
+    let base = values.as_ptr();
+    let buffer = VecMut::<u8, S>::try_from_vec(values).ok().unwrap();
+    let mut source = buffer.try_freeze_shared().ok().unwrap();
+    let frame = source.split_to_default(40).unwrap();
+    assert_eq!(frame.as_slice().as_ptr(), base);
+    assert!(!frame.is_unique());
+    drop(source);
+    // The frame now holds the frozen window alone, and thaws in place.
+    assert!(frame.is_unique());
+    let thawed = frame.try_into_mut().ok().unwrap();
+    assert_eq!(thawed.as_slice().as_ptr(), base);
+    assert_eq!(thawed.as_slice(), &BYTES[..40]);
+  }
+
+  wide_budgets!(statics);
+  wide_budgets!(headers);
+  wide_budgets!(raws);
+  wide_budgets!(opaques);
+  wide_budgets!(frozens);
+}
+
+// A whole window moves with its raw owner, which nothing shares yet. The default budget then
+// promotes it on its first share from the window it was given, and recovers or thaws the original
+// vector from it.
+#[test]
+fn moved_raw_owners_promote_at_the_default_budget() {
+  fn check<S: InlineSize>() {
+    for trim in [false, true] {
+      for frame_first in [false, true] {
+        let values = BYTES.to_vec();
+        assert_eq!(values.capacity(), values.len());
+        let base = values.as_ptr();
+        let mut source = Vec::<u8, S>::try_from_shared_vec(values).unwrap();
+        let window = if trim {
+          source.advance(3);
+          source.truncate(57);
+          3..60
+        } else {
+          0..64
+        };
+        let owner = source.layout.owner();
+        assert!(vector::raw(owner));
+        assert_eq!(vector::full_len(owner).is_some(), !trim);
+        let mut moved = source.split_to_default(source.len()).unwrap();
+        assert!(source.layout.is_inline() && source.is_empty());
+        assert_eq!(moved.layout.owner(), owner);
+        assert!(moved.is_unique());
+        assert_eq!(moved.as_slice(), &BYTES[window.clone()]);
+        let peer = moved.clone();
+        assert!(!vector::raw(moved.layout.owner()));
+        let middle = moved.slice(10..20);
+        assert_eq!(header_refs(&moved), 3);
+        moved.advance(5);
+        assert_eq!(peer.as_slice(), &BYTES[window.clone()]);
+        assert_eq!(
+          middle.as_slice(),
+          &BYTES[window.start + 10..window.start + 20]
+        );
+        if frame_first {
+          drop(peer);
+          drop(middle);
+        } else {
+          drop(middle);
+          drop(peer);
+        }
+        assert_eq!(header_refs(&moved), 1);
+        let rest = moved.try_into_vec().ok().unwrap();
+        assert_eq!((rest.as_ptr(), rest.capacity()), (base, 64));
+        assert_eq!(rest, &BYTES[window.start + 5..window.end]);
+      }
+      let values = BYTES.to_vec();
+      let base = values.as_ptr();
+      let mut source = Vec::<u8, S>::try_from_shared_vec(values).unwrap();
+      let start = if trim {
+        source.advance(3);
+        3
+      } else {
+        0
+      };
+      let moved = source.split_to_default(source.len()).unwrap();
+      let thawed = moved.try_into_mut().ok().unwrap();
+      assert_eq!(thawed.as_slice().as_ptr(), base.wrapping_add(start));
+      assert_eq!(thawed.as_slice(), &BYTES[start..]);
+    }
+  }
+  wide_budgets!(check);
+}
+
+// An empty external window moves whole: the frame takes its reference, and the source is left an
+// empty inline handle.
+#[test]
+fn empty_external_windows_move_whole() {
+  fn check<S: InlineSize>() {
+    let mut values = StdVec::with_capacity(96);
+    values.extend_from_slice(&BYTES);
+    let base = values.as_ptr();
+    let source = Vec::<u8, S>::try_from_shared_vec(values).unwrap();
+    let mut empty = source.slice(10..10);
+    assert_eq!(header_refs(&source), 2);
+    let moved = empty.split_to_default(0).unwrap();
+    assert!(empty.layout.is_inline());
+    assert!(moved.is_empty() && !moved.layout.is_inline());
+    assert_eq!(moved.layout.owner(), source.layout.owner());
+    assert_eq!(moved.as_slice().as_ptr(), base.wrapping_add(10));
+    assert_eq!(header_refs(&source), 2);
+    drop(moved);
+    assert_eq!(header_refs(&source), 1);
+
+    let mut empty = Vec::<u8, S>::try_from_static(&[]).unwrap();
+    let moved = empty.split_to_default(0).unwrap();
+    assert!(empty.layout.is_inline());
+    assert!(moved.is_empty());
+    assert_eq!(moved.layout.owner(), STATIC_OWNER);
+
+    // The full raw marker of an empty vector, over its dangling pointer.
+    let mut empty = Vec::<u8, S>::try_from_shared_vec(StdVec::new()).unwrap();
+    assert_eq!(vector::full_len(empty.layout.owner()), Some(0));
+    let moved = empty.split_to_default(0).unwrap();
+    assert!(empty.layout.is_inline());
+    assert_eq!(vector::full_len(moved.layout.owner()), Some(0));
+    assert!(moved.is_unique());
+    assert_eq!(moved.try_into_vec().ok().unwrap().capacity(), 0);
+  }
+  wide_budgets!(check);
+}
+
+// A static window moves at every length, the packed three-word form whose length takes the tag's
+// byte included. Its data is null: no step reads an element.
+#[test]
+fn static_windows_move_into_the_default_budget_at_every_length() {
+  fn check<S: InlineSize>() {
+    let mut lengths = StdVec::new();
+    for bit in 0..usize::BITS - 1 {
+      let boundary = 1usize << bit;
+      lengths.extend([boundary - 1, boundary, boundary + 1]);
+    }
+    lengths.push(isize::MAX as usize);
+    for len in lengths {
+      if len == 0 {
+        continue;
+      }
+      let mut source = Vec::<u8, S> {
+        layout: Layout::try_static(ptr::null(), len).unwrap(),
+      };
+      let head = source.split_to_default(len / 2).unwrap();
+      assert_eq!((head.len(), source.len()), (len / 2, len - len / 2));
+      let tail = source.split_to_default(source.len()).unwrap();
+      assert!(source.layout.is_inline());
+      assert_eq!(tail.len(), len - len / 2);
+      for frame in [&head, &tail] {
+        if !frame.layout.is_inline() {
+          assert_eq!(frame.layout.owner(), STATIC_OWNER);
+          assert_eq!(final_word(frame), tag_word(COMPACT_STATIC.get()));
+        }
+      }
+    }
+  }
+  wide_budgets!(check);
+  check::<Budget<8192>>();
+}

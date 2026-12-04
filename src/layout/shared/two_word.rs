@@ -215,6 +215,45 @@ impl<T, S: InlineSize> Layout<T, S> {
       unsafe { VecHeader::<T>::release(state) };
     }
   }
+
+  /// The window of this two-word vector descriptor as the data word, owner word and length of a
+  /// wide external descriptor that owns what this one owns.
+  ///
+  /// # Safety
+  ///
+  /// The descriptor must be an external two-word vector, and the caller consumes it: it is never
+  /// dropped or used again, as the parts carry its one reference.
+  pub(super) unsafe fn take_two_word_parts(&mut self) -> (*const T, *const (), usize) {
+    const { assert!(MAX_LEN <= vector::MAX_FULL_LEN) };
+    // A full marker reads as a header where `AVAILABLE` is false, and a two-word vector exists only
+    // where it holds.
+    assert!(
+      vector::AVAILABLE && self.is_two_word_vec(),
+      "expected a two-word vector"
+    );
+    let meta = self.two_word_meta();
+    let len = meta & MAX_LEN;
+    let state = self.exclusive_state();
+    if state.addr() & 1 != 0 {
+      // A raw state is a full descriptor with the input's own capacity: `two_word_vec` takes it
+      // only at exact capacity, and a narrowing or a share installs a header first. The window is
+      // therefore the whole exact-capacity vector from its base, which is what a wide
+      // descriptor's full raw marker says, and `MAX_LEN` keeps the length within that marker.
+      debug_assert_eq!(start(meta), 0);
+      return (
+        raw_base::<T>(state, meta).cast_const(),
+        vector::full_owner(len),
+        len,
+      );
+    }
+    // SAFETY: An even state is the live header that this descriptor holds a strong reference
+    // to, and a header's base never changes. The exclusive borrow orders this read after the
+    // header's publication.
+    let base = unsafe { (*state.cast::<VecHeader<T>>()).base };
+    // A window starts `start(meta)` elements into the vector, and a full tag over a header, left
+    // by a share that has since been dropped, starts at zero.
+    (base.wrapping_add(start(meta)), state.cast_const(), len)
+  }
 }
 
 impl<T, S: InlineSize> Vec<T, S> {
@@ -791,5 +830,135 @@ mod tests {
       (returned.as_ptr(), returned.capacity(), returned.len()),
       (base, capacity, MAX_LEN + 1)
     );
+  }
+
+  // An exact-capacity vector of `len` bytes counting from zero.
+  fn counting(len: usize) -> StdVec<u8> {
+    let mut values = StdVec::with_capacity(len);
+    values.extend((0..len).map(|i| i as u8));
+    assert_eq!(values.capacity(), len);
+    values
+  }
+
+  // A raw two-word vector moves whole as the full raw marker of a wide descriptor, which the
+  // default budget promotes on its first share and from which it recovers or thaws the vector.
+  #[test]
+  fn raw_two_word_vectors_move_as_full_markers() {
+    if !vector::AVAILABLE {
+      return;
+    }
+    // Short and long exact vectors, under the short or the full tag.
+    for len in [2, 64, 65] {
+      for frame_first in [false, true] {
+        let values = counting(len);
+        let base = values.as_ptr();
+        let mut source = TwoWord::<u8>::try_from_shared_vec(values).unwrap();
+        assert_eq!(source.layout.exclusive_state().addr() & 1, 1);
+        let mut moved = source.split_to_default(len).unwrap();
+        assert!(source.layout.is_inline());
+        assert_eq!(vector::full_len(moved.layout.owner()), Some(len));
+        assert_eq!((moved.as_slice().as_ptr(), moved.len()), (base, len));
+        assert!(moved.is_unique());
+        let peer = moved.clone();
+        assert!(!vector::raw(moved.layout.owner()));
+        let middle = moved.slice(1..len);
+        moved.advance(1);
+        assert_eq!(peer.as_slice().as_ptr(), base);
+        assert_eq!(middle.as_slice().as_ptr(), base.wrapping_add(1));
+        if frame_first {
+          drop(peer);
+          drop(middle);
+        } else {
+          drop(middle);
+          drop(peer);
+        }
+        assert!(moved.is_unique());
+        let rest = moved.try_into_vec().ok().unwrap();
+        assert_eq!((rest.as_ptr(), rest.capacity()), (base, len));
+        assert!(rest.iter().copied().eq((1..len).map(|i| i as u8)));
+      }
+      let values = counting(len);
+      let base = values.as_ptr();
+      let mut source = TwoWord::<u8>::try_from_shared_vec(values).unwrap();
+      let moved = source.split_to_default(len).unwrap();
+      let thawed = moved.try_into_mut().ok().unwrap();
+      assert_eq!((thawed.as_slice().as_ptr(), thawed.capacity()), (base, len));
+    }
+  }
+
+  // A two-word header window moves with its start, from which the default budget's thaw and
+  // recovery read the window's place in the vector.
+  #[test]
+  fn a_two_word_header_moves_with_its_window_start() {
+    if !vector::AVAILABLE {
+      return;
+    }
+    for thaw in [false, true] {
+      let mut values = StdVec::with_capacity(96);
+      values.extend(0..64u8);
+      let (base, capacity) = (values.as_ptr(), values.capacity());
+      let mut source = TwoWord::<u8>::try_from_shared_vec(values).unwrap();
+      assert_eq!(source.layout.exclusive_state().addr() & 1, 0);
+      source.advance(5);
+      let moved = source.split_to_default(source.len()).unwrap();
+      assert!(source.layout.is_inline());
+      assert_eq!(moved.as_slice().as_ptr(), base.wrapping_add(5));
+      assert!(moved.as_slice().iter().copied().eq(5..64u8));
+      assert!(moved.is_unique());
+      if thaw {
+        let thawed = moved.try_into_mut().ok().unwrap();
+        assert_eq!(thawed.as_slice().as_ptr(), base.wrapping_add(5));
+        assert_eq!(thawed.capacity(), capacity - 5);
+      } else {
+        let rest = moved.try_into_vec().ok().unwrap();
+        assert_eq!((rest.as_ptr(), rest.capacity()), (base, capacity));
+        assert!(rest.iter().copied().eq(5..64u8));
+      }
+    }
+  }
+
+  // A share promotes a raw two-word vector in place, and the source keeps its full tag over the
+  // header once the share is dropped. That window starts at the vector's base, the empty vector's
+  // dangling one included.
+  #[test]
+  fn a_two_word_header_under_a_full_tag_moves_from_the_base() {
+    if !vector::AVAILABLE {
+      return;
+    }
+    for len in [10, 100] {
+      let values = counting(len);
+      let base = values.as_ptr();
+      let mut source = TwoWord::<u8>::try_from_shared_vec(values).unwrap();
+      drop(source.clone());
+      assert_eq!(source.layout.exclusive_state().addr() & 1, 0);
+      assert_ne!(source.layout.two_word_meta() & WINDOW, WINDOW);
+      let moved = source.split_to_default(len).unwrap();
+      assert_eq!((moved.as_slice().as_ptr(), moved.len()), (base, len));
+      let rest = moved.try_into_vec().ok().unwrap();
+      assert_eq!((rest.as_ptr(), rest.capacity()), (base, len));
+    }
+    let mut source = TwoWord::<u8>::try_from_shared_vec(StdVec::new()).unwrap();
+    assert_eq!(source.layout.tag.get(), ODD_FULL);
+    drop(source.clone());
+    assert_eq!(source.layout.exclusive_state().addr() & 1, 0);
+    let moved = source.split_to_default(0).unwrap();
+    assert!(moved.is_empty() && !moved.layout.is_inline());
+    assert!(moved.is_unique());
+  }
+
+  // The empty vector's raw state, over its dangling odd pointer, moves as a full marker of length
+  // zero.
+  #[test]
+  fn an_empty_raw_two_word_vector_moves_whole() {
+    if !vector::AVAILABLE {
+      return;
+    }
+    let mut source = TwoWord::<u8>::try_from_shared_vec(StdVec::new()).unwrap();
+    assert_eq!(source.layout.tag.get(), ODD_FULL);
+    let moved = source.split_to_default(0).unwrap();
+    assert!(source.layout.is_inline());
+    assert_eq!(vector::full_len(moved.layout.owner()), Some(0));
+    assert!(moved.is_empty() && moved.is_unique());
+    assert_eq!(moved.try_into_vec().ok().unwrap().capacity(), 0);
   }
 }
