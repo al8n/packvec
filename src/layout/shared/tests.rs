@@ -2222,3 +2222,39 @@ fn static_windows_move_into_the_default_budget_at_every_length() {
   wide_budgets!(check);
   check::<Budget<8192>>();
 }
+
+// The whole-window thaw refuses a window that another handle shares, a static one and an opaque
+// one, and leaves the source as it was. A window it owns alone thaws in place.
+#[test]
+fn the_whole_window_thaw_refuses_shared_and_read_only_windows() {
+  fn check<S: InlineSize>() {
+    use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    let mut values = StdVec::with_capacity(96);
+    values.extend_from_slice(&BYTES);
+    let mut source = Vec::<u8, S>::try_from_shared_vec(values).unwrap();
+    let ptr = source.as_slice().as_ptr();
+    let peer = source.clone();
+    assert!(source.take_mut_default().is_none());
+    assert_eq!((source.as_slice().as_ptr(), source.len()), (ptr, 64));
+    assert_eq!(header_refs(&source), 2);
+    drop(peer);
+    let thawed = source.take_mut_default().unwrap();
+    assert!(source.layout.is_inline() && source.is_empty());
+    assert_eq!(thawed.as_slice().as_ptr(), ptr);
+    assert_eq!(thawed.as_slice(), &BYTES[..]);
+
+    let mut fixed = Vec::<u8, S>::try_from_static(&BYTES).unwrap();
+    assert!(fixed.take_mut_default().is_none());
+    assert_eq!(fixed.as_slice().as_ptr(), BYTES.as_ptr());
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    let mut opaque = Vec::<u8, S>::try_from_owner(ArrayOwner::new(&drops))
+      .ok()
+      .unwrap();
+    assert!(opaque.take_mut_default().is_none());
+    assert_eq!(opaque.as_slice(), b"custom owner");
+    drop(opaque);
+    assert_eq!(drops.load(Relaxed), 1);
+  }
+  wide_budgets!(check);
+}

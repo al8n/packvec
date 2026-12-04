@@ -989,8 +989,8 @@ pub trait Buf {
   /// shared storage otherwise. Shared storage needs `alloc` or `std` and shared ownership, which
   /// native pointer-width atomics or the `extra-platforms` feature provide. Without it a newly
   /// copied `Bytes` holds only the inline capacity. That limits a copy, not every `Bytes`: one
-  /// over static storage holds any length, and its own `copy_to_bytes` splits a frame off it
-  /// without copying.
+  /// over static storage holds any length, and the `copy_to_bytes` of a byte handle of any budget
+  /// over static or shared storage splits a frame off it without copying.
   ///
   /// # Examples
   ///
@@ -1044,11 +1044,12 @@ pub trait Buf {
   /// Hands the next `len` bytes over to `dst` without copying them, or returns `false` and
   /// changes nothing, as the default does. Not part of the public API.
   ///
-  /// `dst` is empty, and `len` is at most `self.remaining()`. A buffer whose storage can go to
-  /// `dst` as it is replaces `dst` with a handle on that storage, advances past the bytes, and
-  /// returns `true`. `BytesMut::put` takes a frame this way, where `bytes::BytesMut::put` calls
-  /// `copy_to_bytes`, so that it never calls into a buffer's own `copy_to_bytes`, which may call
-  /// `put` again.
+  /// `dst` is an empty buffer of the default budget, and `len` is at most `self.remaining()`. A
+  /// buffer whose storage can go to `dst` as it is replaces `dst` with a handle on that storage,
+  /// advances past the bytes, and returns `true`. `put` into a byte buffer takes a frame this way:
+  /// a buffer of another budget then takes over the heap window that `dst` holds, or copies the
+  /// bytes of an inline one. `bytes::BytesMut::put` calls `copy_to_bytes` instead; this hook
+  /// never calls into a buffer's own `copy_to_bytes`, which may call `put` again.
   #[doc(hidden)]
   #[inline]
   fn __move_into(&mut self, _dst: &mut BytesMut, _len: usize) -> bool {

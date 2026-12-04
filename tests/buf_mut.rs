@@ -3,8 +3,10 @@
 //! panicking forms, and the surface of `UninitSlice`.
 
 use core::mem::MaybeUninit;
+#[cfg(packvec_atomic)]
+use packvec::BytesN;
 #[cfg(any(feature = "std", feature = "alloc"))]
-use packvec::BytesMut;
+use packvec::{AssocInlineSize, BytesMut, WritableSize};
 use packvec::{
   Buf, BufMut, BytesMutN, InlineSize, InvalidIntegerLength, TryPutError, TryPutIntegerCheckedError,
   TryPutIntegerError, VecMut, buf::UninitSlice,
@@ -22,6 +24,10 @@ fn panic_message(operation: impl FnOnce()) -> String {
 
 // The one-word budget: a buffer that never grows, with every feature set.
 type Tiny = BytesMutN<{ size_of::<usize>() }>;
+
+// A machine word: the budgets whose class depends on the target's width are written in words.
+#[cfg(any(feature = "std", feature = "alloc"))]
+const WORD: usize = size_of::<usize>();
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[test]
@@ -386,11 +392,11 @@ fn bytes_mut_put_bytes_specialization() {
   assert_eq!(bytes_mut.capacity(), BytesMut::INLINE_CAPACITY);
 }
 
-// `put` takes the storage of a frame only when the buffer is empty and inline at the default
-// budget, and the frame is longer than its inline capacity and can be handed over: a `Bytes`
-// that owns its window alone, or a heap-backed `BytesMut`, directly or through `Take`, `&mut` or
-// `Box`. A shared or static frame, a buffer with elements, another budget, and a source that
-// cannot hand its storage over copy the bytes.
+// `put` takes the storage of a frame only when the buffer is empty and inline, and the frame is
+// longer than its inline capacity and can be handed over: a `Bytes` that owns its window alone,
+// or a heap-backed `BytesMut`, directly or through `Take`, `&mut` or `Box`. A shared or static
+// frame, a buffer with elements, and a source that cannot hand its storage over copy the bytes.
+// `put_takes_over_frames_from_and_into_every_budget` covers the other budgets.
 #[cfg(packvec_atomic)]
 #[test]
 fn put_takes_over_the_storage_that_a_source_can_hand_over() {
@@ -434,7 +440,7 @@ fn put_takes_over_the_storage_that_a_source_can_hand_over() {
   assert_eq!(buffer.as_slice(), &BODY[..]);
 }
 
-// A shared or static frame, a buffer with elements and another budget copy the bytes.
+// A shared or static frame, a buffer with elements and a two-word buffer copy the bytes.
 #[cfg(packvec_atomic)]
 #[test]
 fn put_copies_a_frame_it_cannot_adopt() {
@@ -466,10 +472,352 @@ fn put_copies_a_frame_it_cannot_adopt() {
 
   let frame = packvec::Bytes::from(BODY.to_vec());
   let ptr = frame.as_ptr();
-  let mut buffer = BytesMutN::<24>::new();
+  let mut buffer = BytesMutN::<{ 2 * WORD }>::new();
   buffer.put(frame);
   assert_eq!(buffer.as_slice(), &BODY[..]);
   assert_ne!(buffer.as_ptr(), ptr);
+}
+
+// The frames of the hand-over tests: longer than any buffer below holds inline.
+#[cfg(packvec_atomic)]
+const FRAME_LEN: usize = 200;
+
+// A counting frame of `FRAME_LEN` bytes, in an exact-capacity vector or with room for as many
+// again.
+#[cfg(packvec_atomic)]
+fn counting_frame(spare: bool) -> Vec<u8> {
+  let mut values = Vec::with_capacity(if spare { 2 * FRAME_LEN } else { FRAME_LEN });
+  values.extend((0..FRAME_LEN).map(|i| i as u8));
+  values
+}
+
+// Whether an empty inline buffer at `budget` takes a frame over, with shared ownership, and a heap
+// buffer at `budget` hands one over: the default budget and every budget of three words or more,
+// the zero budget included, and never a buffer of one or two words.
+#[cfg(packvec_atomic)]
+fn shares_frames(budget: usize) -> bool {
+  budget == 0 || budget >= 3 * WORD
+}
+
+// Puts `source` into a new buffer at budget `D`, checks the frame's bytes there, and returns
+// whether the buffer took the frame's storage over, which starts at `ptr`.
+#[cfg(packvec_atomic)]
+fn put_frame<const D: usize, T: Buf>(source: T, ptr: *const u8) -> bool
+where
+  [u8; D]: AssocInlineSize,
+  <[u8; D] as AssocInlineSize>::Size: WritableSize<u8>,
+{
+  let mut buffer = BytesMutN::<D>::new();
+  buffer.put(source);
+  assert!(buffer.iter().copied().eq((0..FRAME_LEN).map(|i| i as u8)));
+  buffer.as_ptr() == ptr
+}
+
+// `put` of the frame of `make`'s source into a new buffer at budget `D`, directly and through
+// `take`, `&mut`, `Box` and `&mut dyn Buf`: each way takes the storage over exactly when
+// `expected`, and leaves the source empty.
+#[cfg(packvec_atomic)]
+fn put_each_way<const D: usize, B: Buf + Default>(make: impl Fn() -> (B, *const u8), expected: bool)
+where
+  [u8; D]: AssocInlineSize,
+  <[u8; D] as AssocInlineSize>::Size: WritableSize<u8>,
+{
+  for way in 0..5 {
+    let (mut source, ptr) = make();
+    let taken = match way {
+      0 => put_frame::<D, _>(core::mem::take(&mut source), ptr),
+      1 => put_frame::<D, _>(Buf::take(&mut source, FRAME_LEN), ptr),
+      2 => put_frame::<D, _>(&mut source, ptr),
+      3 => put_frame::<D, _>(Box::new(&mut source), ptr),
+      _ => put_frame::<D, _>(&mut source as &mut dyn Buf, ptr),
+    };
+    assert_eq!(taken, expected, "way {way}");
+    assert_eq!(source.remaining(), 0);
+  }
+}
+
+// With shared ownership, `put` takes the storage of a frame over from a byte `Vec` of any budget
+// that owns its window alone, and from a heap byte `VecMut` of the default budget or of three
+// words or more, into an empty inline buffer of the default budget or of three words or more. A
+// two-word buffer copies, as a source and as a destination, and a one-word buffer holds no such
+// frame at all.
+#[cfg(packvec_atomic)]
+#[test]
+fn put_takes_over_frames_from_and_into_every_budget() {
+  fn vector<const N: usize, const D: usize>()
+  where
+    [u8; N]: AssocInlineSize,
+    [u8; D]: AssocInlineSize,
+    <[u8; D] as AssocInlineSize>::Size: WritableSize<u8>,
+  {
+    put_each_way::<D, _>(
+      || {
+        let values = counting_frame(false);
+        let ptr = values.as_ptr();
+        (BytesN::<N>::try_from_vec(values).unwrap(), ptr)
+      },
+      shares_frames(D),
+    );
+  }
+
+  fn buffer<const N: usize, const D: usize>()
+  where
+    [u8; N]: AssocInlineSize,
+    <[u8; N] as AssocInlineSize>::Size: WritableSize<u8>,
+    [u8; D]: AssocInlineSize,
+    <[u8; D] as AssocInlineSize>::Size: WritableSize<u8>,
+  {
+    put_each_way::<D, _>(
+      || {
+        let values = counting_frame(true);
+        let ptr = values.as_ptr();
+        (BytesMutN::<N>::try_from_vec(values).unwrap(), ptr)
+      },
+      shares_frames(N) && shares_frames(D),
+    );
+  }
+
+  macro_rules! into_each {
+    ($source:ident, $n:tt) => {{
+      $source::<$n, { 4 * WORD }>();
+      $source::<$n, { 2 * WORD }>();
+      $source::<$n, { 3 * WORD }>();
+      $source::<$n, 0>();
+      $source::<$n, 40>();
+      $source::<$n, 136>();
+    }};
+  }
+
+  into_each!(vector, { 4 * WORD });
+  into_each!(vector, { 2 * WORD });
+  into_each!(vector, { 3 * WORD });
+  into_each!(vector, 0);
+  into_each!(vector, 40);
+  into_each!(buffer, { 4 * WORD });
+  into_each!(buffer, { 2 * WORD });
+  into_each!(buffer, { 3 * WORD });
+  into_each!(buffer, 0);
+  into_each!(buffer, 40);
+
+  let mut frame = packvec::Bytes::from(counting_frame(false));
+  assert!(Tiny::new().try_put(&mut frame).is_err());
+  assert_eq!(frame.len(), FRAME_LEN);
+  let mut frame = BytesMut::from(&counting_frame(false)[..]);
+  assert!(Tiny::new().try_put(&mut frame).is_err());
+  assert_eq!(frame.len(), FRAME_LEN);
+}
+
+// The default budget's own inline `Bytes` hands its window over to a buffer that holds less inline
+// than it does, and the buffer copies the frame's bytes from the carrier.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[test]
+fn put_copies_an_inline_frame_through_the_carrier() {
+  fn check<const D: usize>()
+  where
+    [u8; D]: AssocInlineSize,
+    <[u8; D] as AssocInlineSize>::Size: WritableSize<u8>,
+  {
+    let bytes: Vec<u8> = (0..packvec::Bytes::INLINE_CAPACITY)
+      .map(|i| i as u8)
+      .collect();
+    let mut source = packvec::Bytes::try_from_slice(&bytes).unwrap();
+    let mut buffer = BytesMutN::<D>::new();
+    assert!(BytesMutN::<D>::INLINE_CAPACITY < bytes.len());
+    buffer.put(&mut source);
+    assert_eq!(buffer.as_slice(), &bytes[..]);
+    assert!(source.is_empty());
+  }
+  check::<0>();
+  check::<{ 3 * WORD }>();
+}
+
+// A source whose hook does what a foreign `__move_into` can do with the carrier.
+#[cfg(any(feature = "std", feature = "alloc"))]
+struct Rogue {
+  bytes: Vec<u8>,
+  read: usize,
+  hook: Hook,
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[derive(Clone, Copy)]
+enum Hook {
+  // Hands the frame over inline.
+  Inline,
+  // Hands over a heap frame of other bytes, one longer.
+  Longer,
+  // Writes the carrier and refuses.
+  Refuse,
+  // Panics.
+  Panic,
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl Buf for Rogue {
+  fn remaining(&self) -> usize {
+    self.bytes.len() - self.read
+  }
+
+  fn chunk(&self) -> &[u8] {
+    &self.bytes[self.read..]
+  }
+
+  fn advance(&mut self, cnt: usize) {
+    assert!(cnt <= self.remaining());
+    self.read += cnt;
+  }
+
+  fn __move_into(&mut self, dst: &mut BytesMut, len: usize) -> bool {
+    match self.hook {
+      Hook::Inline => {
+        *dst = BytesMut::try_from_slice(&self.bytes[self.read..self.read + len]).unwrap();
+        self.read += len;
+        true
+      }
+      Hook::Longer => {
+        *dst = BytesMut::from(&vec![9u8; len + 1][..]);
+        self.read += len;
+        true
+      }
+      Hook::Refuse => {
+        *dst = BytesMut::from(&self.bytes[..]);
+        false
+      }
+      Hook::Panic => panic!("the hook panics"),
+    }
+  }
+}
+
+// Every way a foreign hook can use the carrier leaves the buffer sound: an inline frame is copied,
+// a heap frame is taken as it is, even one that is not the frame, a refusal after writing the
+// carrier copies the frame, and a panic leaves the buffer empty.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[test]
+fn put_survives_every_use_of_the_carrier() {
+  fn check<const D: usize>()
+  where
+    [u8; D]: AssocInlineSize,
+    <[u8; D] as AssocInlineSize>::Size: WritableSize<u8>,
+  {
+    let rogue = |len: usize, hook| Rogue {
+      bytes: (0..len).map(|i| i as u8).collect(),
+      read: 0,
+      hook,
+    };
+    let inline = packvec::Bytes::INLINE_CAPACITY;
+
+    let mut buffer = BytesMutN::<D>::new();
+    buffer.put(rogue(inline, Hook::Inline));
+    assert!(buffer.iter().copied().eq((0..inline).map(|i| i as u8)));
+
+    let mut buffer = BytesMutN::<D>::new();
+    buffer.put(rogue(64, Hook::Longer));
+    assert_eq!(buffer.len(), 65);
+    assert!(buffer.iter().all(|&byte| byte == 9));
+
+    let mut buffer = BytesMutN::<D>::new();
+    buffer.put(rogue(64, Hook::Refuse));
+    assert!(buffer.iter().copied().eq(0..64u8));
+
+    let mut buffer = BytesMutN::<D>::new();
+    let caught = catch_unwind(AssertUnwindSafe(|| buffer.put(rogue(64, Hook::Panic))));
+    assert!(caught.is_err());
+    assert!(buffer.is_empty());
+    buffer.put_slice(b"still a buffer");
+    assert_eq!(buffer.as_slice(), b"still a buffer");
+  }
+  check::<0>();
+  check::<{ 3 * WORD }>();
+  check::<40>();
+}
+
+// A two-word source copies its frames into every destination, so that its `freeze` keeps working
+// after `put` took a frame from it, part of it or all of it.
+#[cfg(packvec_atomic)]
+#[test]
+fn a_two_word_source_freezes_after_put() {
+  let mut source = BytesMutN::<{ 2 * WORD }>::try_from_vec(counting_frame(true)).unwrap();
+  let ptr = source.as_ptr();
+  let mut buffer = BytesMut::new();
+  buffer.put(Buf::take(&mut source, 100));
+  assert_ne!(buffer.as_ptr(), ptr);
+  assert_eq!(source.len(), FRAME_LEN - 100);
+  let frozen = source.try_freeze().ok().unwrap();
+  assert_eq!(frozen.as_ptr(), ptr.wrapping_add(100));
+
+  let mut source = BytesMutN::<{ 2 * WORD }>::try_from_vec(counting_frame(true)).unwrap();
+  let mut buffer = BytesMutN::<{ 3 * WORD }>::new();
+  buffer.put(&mut source);
+  assert!(source.is_empty());
+  assert!(source.try_freeze().is_ok());
+}
+
+// A two-word destination copies every frame, so that its `freeze` keeps working after `put`.
+#[cfg(packvec_atomic)]
+#[test]
+fn a_two_word_destination_freezes_after_put() {
+  let frame = packvec::Bytes::from(counting_frame(false));
+  let ptr = frame.as_ptr();
+  let mut buffer = BytesMutN::<{ 2 * WORD }>::new();
+  buffer.put(frame);
+  assert_ne!(buffer.as_ptr(), ptr);
+  let frozen = buffer.try_freeze().ok().unwrap();
+  assert!(frozen.iter().copied().eq((0..FRAME_LEN).map(|i| i as u8)));
+
+  let mut source = BytesMut::from(&counting_frame(false)[..]);
+  let mut buffer = BytesMutN::<{ 2 * WORD }>::new();
+  buffer.put(&mut source);
+  assert!(source.is_empty());
+  assert!(buffer.try_freeze().is_ok());
+}
+
+// A hand-over at another budget makes the default budget's allocations: the one box of a
+// vector's thaw, and the box for the rest and the allocation's shared owner of a buffer's split.
+#[cfg(all(feature = "std", packvec_atomic))]
+#[test]
+fn put_hand_over_allocates_what_the_default_allocates() {
+  fn vector<const N: usize, const D: usize>() -> u64
+  where
+    [u8; N]: AssocInlineSize,
+    [u8; D]: AssocInlineSize,
+    <[u8; D] as AssocInlineSize>::Size: WritableSize<u8>,
+  {
+    let values = counting_frame(false);
+    let ptr = values.as_ptr();
+    let source = BytesN::<N>::try_from_vec(values).unwrap();
+    let mut buffer = BytesMutN::<D>::new();
+    let count = allocation_counter::measure(|| buffer.put(source)).count_total;
+    assert_eq!(buffer.as_ptr(), ptr);
+    count
+  }
+
+  fn buffer<const N: usize, const D: usize>() -> u64
+  where
+    [u8; N]: AssocInlineSize,
+    [u8; D]: AssocInlineSize,
+    <[u8; D] as AssocInlineSize>::Size: WritableSize<u8>,
+  {
+    let values = counting_frame(true);
+    let ptr = values.as_ptr();
+    let mut source = BytesMutN::<N>::try_from_vec(values).unwrap();
+    let mut destination = BytesMutN::<D>::new();
+    let count = allocation_counter::measure(|| destination.put(&mut source)).count_total;
+    assert_eq!(destination.as_ptr(), ptr);
+    count
+  }
+
+  let default = vector::<{ 4 * WORD }, { 4 * WORD }>();
+  assert_eq!(default, 1);
+  assert_eq!(vector::<{ 2 * WORD }, { 4 * WORD }>(), default);
+  assert_eq!(vector::<{ 3 * WORD }, { 4 * WORD }>(), default);
+  assert_eq!(vector::<40, 0>(), default);
+  assert_eq!(vector::<{ 4 * WORD }, { 3 * WORD }>(), default);
+  assert_eq!(vector::<0, 136>(), default);
+  let default = buffer::<{ 4 * WORD }, { 4 * WORD }>();
+  assert_eq!(default, 2);
+  assert_eq!(buffer::<{ 3 * WORD }, { 4 * WORD }>(), default);
+  assert_eq!(buffer::<40, 0>(), default);
+  assert_eq!(buffer::<{ 4 * WORD }, 136>(), default);
 }
 
 // A downstream buffer whose `copy_to_bytes` is the fallback of `bytes` 1.12.2: a `BytesMut`

@@ -961,4 +961,24 @@ mod tests {
     assert!(moved.is_empty() && moved.is_unique());
     assert_eq!(moved.try_into_vec().ok().unwrap().capacity(), 0);
   }
+
+  // The whole-window thaw refuses a two-word window that another handle shares, and leaves it as
+  // it was. Alone, the window thaws in place.
+  #[test]
+  fn the_two_word_thaw_refuses_a_shared_window() {
+    if !vector::AVAILABLE {
+      return;
+    }
+    let values = counting(64);
+    let base = values.as_ptr();
+    let mut source = TwoWord::<u8>::try_from_shared_vec(values).unwrap();
+    let peer = source.clone();
+    assert!(source.take_mut_default().is_none());
+    assert_eq!((source.as_slice().as_ptr(), source.len()), (base, 64));
+    assert!(!source.is_unique());
+    drop(peer);
+    let thawed = source.take_mut_default().unwrap();
+    assert!(source.layout.is_inline());
+    assert_eq!((thawed.as_slice().as_ptr(), thawed.capacity()), (base, 64));
+  }
 }

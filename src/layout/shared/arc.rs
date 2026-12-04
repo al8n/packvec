@@ -313,4 +313,22 @@ mod tests {
     check::<<[u8; 40] as crate::AssocInlineSize>::Size>();
     check::<<[u8; 136] as crate::AssocInlineSize>::Size>();
   }
+
+  // The whole-window thaw refuses an Arc window, which is read-only, and leaves it as it was.
+  #[test]
+  fn the_whole_window_thaw_refuses_an_arc_window() {
+    fn check<S: InlineSize>() {
+      let input = Arc::<[u8]>::from(vec![3u8, 5, 7].into_boxed_slice());
+      let mut source = Vec::<u8, S>::try_from_arc(Arc::clone(&input)).unwrap();
+      assert!(source.take_mut_default().is_none());
+      assert_eq!(source.as_slice().as_ptr(), input.as_ptr());
+      assert_eq!(source.as_slice(), &[3, 5, 7]);
+      assert_eq!(Arc::strong_count(&input), 2);
+      drop(source);
+      assert_eq!(Arc::strong_count(&input), 1);
+    }
+    check::<typenum::U0>();
+    check::<<[u8; 3 * size_of::<usize>()] as crate::AssocInlineSize>::Size>();
+    check::<<[u8; 40] as crate::AssocInlineSize>::Size>();
+  }
 }

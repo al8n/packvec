@@ -1279,13 +1279,13 @@ impl<T, S: InlineSize> VecMut<T, S> {
   /// where `freeze` adopts a window that shares its allocation, at three words or more. A two-word
   /// buffer freezes only a window that owns its allocation alone from its start, which a split
   /// gives up for good, so it copies its frames instead.
-  #[cfg(packvec_atomic)]
+  #[cfg(any(feature = "std", feature = "alloc"))]
   pub(crate) const SHARES_FRAMES: bool = Layout::<T, S>::FITS_EXTERNAL;
 
   /// This buffer's heap window in a buffer of budget `R`, or this buffer back when its storage is
   /// inline or `R` cannot hold a window. The window's box moves as it is: the heap tag holds a box
   /// that this buffer owns alone, and every budget that holds a window stores it the same way.
-  #[cfg(packvec_atomic)]
+  #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline]
   pub(crate) fn try_into_budget<R: InlineSize>(self) -> Result<VecMut<T, R>, Self> {
     if !Layout::<T, R>::FITS_WINDOW {
@@ -1620,5 +1620,5 @@ fn split_window<T>(window: &mut Window<T>, at: usize) -> NonNull<Window<T>> {
   boxed(|| window.split_off(at))
 }
 
-#[cfg(all(test, packvec_atomic))]
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
 mod tests;

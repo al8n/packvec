@@ -77,16 +77,17 @@ impl<S: InlineSize> Buf for Vec<u8, S> {
     Ok(copy)
   }
 
-  // The whole window, when this handle at the default budget owns it alone: `try_into_mut`
-  // refuses a window that another handle shares or that is read-only, and part of a window
-  // would share it with the rest.
+  // The whole window, when this handle owns it alone: `try_into_mut` refuses a window that
+  // another handle shares or that is read-only, and part of a window would share it with the
+  // rest. At another budget the window thaws as that budget's own `try_into_mut` thaws it, and
+  // its heap window goes to `dst` as it is.
   #[inline]
   fn __move_into(&mut self, dst: &mut BytesMut, len: usize) -> bool {
     if len != self.len() {
       return false;
     }
     let Some(bytes) = S::as_default_vec(self) else {
-      return false;
+      return take_whole(self, dst);
     };
     match mem::take(bytes).try_into_mut() {
       Ok(frame) => {
@@ -181,11 +182,13 @@ impl<S: InlineSize> Buf for VecMut<u8, S> {
     Ok(copy)
   }
 
-  // The front `len` bytes of a heap window at the default budget, split off as a window of their
-  // own: the halves of a split own their writable ranges apart, so the front needs no unique
-  // owner, and this buffer keeps the rest of its storage. Only with shared ownership: without
-  // it, a split moves the rest of the window into a new allocation, a copy as long as the rest,
-  // so the default hands nothing over and `put` copies the frame.
+  // The front `len` bytes of a heap window, split off as a window of their own: the halves of a
+  // split own their writable ranges apart, so the front needs no unique owner, and this buffer
+  // keeps the rest of its storage. Another budget splits as its own `split_to` does, and the
+  // front goes to `dst` as it is; a two-word buffer hands nothing over, so that its `freeze`
+  // keeps working. Only with shared ownership: without it, a split moves the rest of the window
+  // into a new allocation, a copy as long as the rest, so the default hands nothing over and
+  // `put` copies the frame.
   #[cfg(packvec_atomic)]
   #[inline]
   fn __move_into(&mut self, dst: &mut BytesMut, len: usize) -> bool {
@@ -194,9 +197,42 @@ impl<S: InlineSize> Buf for VecMut<u8, S> {
         *dst = buffer.split_to(len);
         true
       }
-      _ => false,
+      Some(_) => false,
+      None => {
+        if len > self.len() {
+          return false;
+        }
+        match self.split_to_default(len) {
+          Some(frame) => {
+            *dst = frame;
+            true
+          }
+          None => false,
+        }
+      }
     }
   }
+}
+
+// The whole window of a handle at a budget other than the default, thawed as that budget's own
+// `try_into_mut` thaws it, into the default budget's `dst`. Only with shared ownership: without it
+// no static or heap window thaws.
+#[cfg(packvec_atomic)]
+#[inline]
+fn take_whole<S: InlineSize>(source: &mut Vec<u8, S>, dst: &mut BytesMut) -> bool {
+  match source.take_mut_default() {
+    Some(frame) => {
+      *dst = frame;
+      true
+    }
+    None => false,
+  }
+}
+
+#[cfg(not(packvec_atomic))]
+#[inline(always)]
+fn take_whole<S: InlineSize>(_: &mut Vec<u8, S>, _: &mut BytesMut) -> bool {
+  false
 }
 
 /// Writes after the elements, into the buffer's own storage.
@@ -213,12 +249,15 @@ impl<S: InlineSize> Buf for VecMut<u8, S> {
 ///   the room after the elements falls short. A write past `remaining_mut` panics, and its
 ///   `try_*` twin returns an error.
 ///
-/// `put` into an empty [`BytesMut`] whose storage is inline takes over the storage of a frame
-/// longer than its inline capacity, without copying, from a [`Bytes`] that owns its window
-/// alone or from a heap-backed `BytesMut`, either directly or through `Take`, `&mut` or `Box`.
-/// That needs shared ownership: `alloc` or `std` with native pointer-width atomics or the
-/// `extra-platforms` feature. Without it, and from other sources or for shorter frames, `put`
-/// copies the bytes.
+/// `put` into an empty buffer whose storage is inline, at the default budget or any budget of
+/// three words or more, takes over the storage of a frame longer than its inline capacity,
+/// without copying: from a [`Vec`] of bytes at any budget that owns its window alone, or from a
+/// heap-backed `VecMut` of bytes at any budget but the two-word one, either directly or through
+/// `Take`, `&mut` or `Box`. That needs shared ownership: `alloc` or `std` with native
+/// pointer-width atomics or the `extra-platforms` feature. A two-word buffer neither takes a frame
+/// over nor hands one over, so that its `freeze` keeps a window that owns its allocation alone.
+/// Without shared ownership, and from other sources or for shorter frames, `put` copies the
+/// bytes.
 ///
 /// ```
 /// use packvec::{BufMut, BytesMutN};
@@ -402,17 +441,19 @@ fn put_buf<S: InlineSize, T: Buf>(
     });
   }
 
-  // An empty buffer at the default budget whose storage is its own inline payload takes over
-  // the storage of a frame longer than that payload, where `src` can hand it over as it is, as
-  // `bytes::BytesMut` takes a uniquely owned frame. A shorter frame is copied inline. A heap
-  // window keeps its storage, which it may share with the windows split from it. The frame
-  // comes through `Buf::__move_into`, never through a `copy_to_bytes` of `src`, which may call
-  // `put` again with an empty buffer.
+  // An empty buffer whose storage is its own inline payload takes over the storage of a frame
+  // longer than that payload, where `src` can hand it over as it is, as `bytes::BytesMut` takes a
+  // uniquely owned frame. A shorter frame is copied inline. A heap window keeps its storage,
+  // which it may share with the windows split from it. The frame comes through
+  // `Buf::__move_into`, never through a `copy_to_bytes` of `src`, which may call `put` again with
+  // an empty buffer. A buffer at another budget takes it from the default budget's carrier.
   if requested > VecMut::<u8, S>::INLINE_CAPACITY && buffer.is_empty() && buffer.is_inline() {
     if let Some(buffer) = S::as_default_vec_mut(buffer) {
       if src.__move_into(buffer, requested) {
         return Ok(());
       }
+    } else if take_frame(buffer, &mut src, requested) {
+      return Ok(());
     }
   }
 
@@ -453,6 +494,34 @@ fn put_buf<S: InlineSize, T: Buf>(
     }
   }
   Ok(())
+}
+
+// A frame that `src` hands over to an empty buffer at a budget other than the default. It comes
+// in the default budget's buffer, whose heap window this buffer takes over as it is. An inline
+// frame, which a default-budget `Vec` hands over to a buffer that holds less inline than it
+// does, is copied: its bytes are the frame, which `remaining_mut` was checked to hold. A buffer
+// of one or two words takes nothing over.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[inline]
+fn take_frame<S: InlineSize, T: Buf>(buffer: &mut VecMut<u8, S>, src: &mut T, len: usize) -> bool {
+  if !VecMut::<u8, S>::SHARES_FRAMES {
+    return false;
+  }
+  let mut frame = BytesMut::new();
+  if !src.__move_into(&mut frame, len) {
+    return false;
+  }
+  match frame.try_into_budget::<S>() {
+    Ok(frame) => *buffer = frame,
+    Err(frame) => buffer.extend_from_slice(&frame),
+  }
+  true
+}
+
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+#[inline(always)]
+fn take_frame<S: InlineSize, T: Buf>(_: &mut VecMut<u8, S>, _: &mut T, _: usize) -> bool {
+  false
 }
 
 /// Iterates over the remaining bytes by value, as `bytes::Bytes` does, through [`IntoIter`].

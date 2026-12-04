@@ -33,10 +33,17 @@
 //! - The `Write` of `Writer` keeps the default `write_all`, which calls `write` until every
 //!   byte is written. `bytes` overrides it to take `remaining_mut()` once, which fails part way
 //!   on a buffer that reports less room than it takes.
-//! - `BytesMut::put` never calls the source's `copy_to_bytes`, which `bytes` does to take over
-//!   a frame. With shared ownership it takes over the storage of a `Bytes` that owns it alone,
-//!   or of a heap-backed `BytesMut`, and it copies from every other source, and from every
-//!   source without shared ownership.
+//! - `put` into a byte buffer never calls the source's `copy_to_bytes`, which `bytes` does to take
+//!   over a frame, and then only into a buffer with no capacity. With shared ownership, an empty
+//!   buffer whose storage is inline, at the default budget or any budget of three words or more,
+//!   takes over the storage of a frame longer than its inline capacity: from a byte `Vec` of any
+//!   budget that owns its window alone, or from a heap-backed byte `VecMut` of any budget but the
+//!   two-word one. A two-word buffer neither takes a frame over nor hands one over, so that its
+//!   `freeze` keeps working. `put` copies from every other source, and from every source without
+//!   shared ownership.
+//! - The `copy_to_bytes` of a byte `VecMut` copies a frame that fits a `Bytes` inline, and every
+//!   frame at the two-word budget or without shared ownership, where `bytes` splits every frame
+//!   off.
 //! - [`IntoIter`] is an `ExactSizeIterator` only over buffers whose count is exact, which a
 //!   [`Chain`] is not: its count saturates at `usize::MAX`.
 //! - A chunk longer than one `IoSlice` holds, past `u32::MAX` bytes on Windows and UEFI, goes out
