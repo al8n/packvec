@@ -1,8 +1,11 @@
 //! Strategies for the byte handles, and their `proptest::arbitrary::Arbitrary`.
 //!
 //! [`bytes`] and [`bytes_mut`], and `local_bytes` with `alloc` or `std`, make handles of bytes
-//! with lengths in a range, each end of which they cut at the most that the handle holds.
-//! `any::<T>()` takes its lengths from proptest's default size range for collections, `0..100`
+//! with lengths in a range, each end of which they cut at the most that the handle holds, and at
+//! the generator's own limit: `collection::vec` reserves a shrink tree for each byte of the length
+//! that it draws, so a length is at most `isize::MAX` over the size of a byte's tree, three bytes
+//! in proptest 1.11 and 1.12, which on a 32-bit target is 715,827,882. `any::<T>()` takes its
+//! lengths from proptest's default size range for collections, `0..100`
 //! unless it is configured, widened to twice the inline capacity of the budget, so that both
 //! inline and heap windows occur. Every strategy shrinks a value as a vector of its bytes shrinks:
 //! toward fewer bytes, and toward smaller ones.
@@ -44,8 +47,9 @@ pub type LocalBytesStrategy<S> =
   Map<VecStrategy<StrategyFor<u8>>, fn(StdVec<u8>) -> LocalVec<u8, S>>;
 
 /// A strategy for vectors of bytes on budget `S`, at lengths in `size`, each end of which is cut at
-/// the most that [`Vec::try_copy_from_slice`] takes. The bytes are copied as it copies them:
-/// inline at up to [`Vec::INLINE_CAPACITY`] of them, and into shared storage past it.
+/// the most that [`Vec::try_copy_from_slice`] takes and at the generator's limit, which the
+/// [module](self) states. The bytes are copied as `try_copy_from_slice` copies them: inline at up
+/// to [`Vec::INLINE_CAPACITY`] of them, and into shared storage past it.
 ///
 /// # Panics
 ///
@@ -56,8 +60,9 @@ pub fn bytes<S: InlineSize>(size: impl Into<SizeRange>) -> BytesStrategy<S> {
 }
 
 /// A strategy for buffers of bytes on budget `S`, at lengths in `size`, each end of which is cut at
-/// the inline capacity of a buffer that cannot grow. The bytes are copied inline where they fit,
-/// and into a heap window past that.
+/// the inline capacity of a buffer that cannot grow and at the generator's limit, which the
+/// [module](self) states. The bytes are copied inline where they fit, and into a heap window past
+/// that.
 ///
 /// # Panics
 ///
@@ -68,7 +73,8 @@ pub fn bytes_mut<S: WritableSize<u8>>(size: impl Into<SizeRange>) -> BytesMutStr
 }
 
 /// A strategy for `LocalVec`s of bytes on budget `S`, at lengths in `size`, each in a new `Rc`, and
-/// each end of `size` cut at the most bytes that an `Rc` holds.
+/// each end of `size` cut at the most bytes that an `Rc` holds and at the generator's limit, which
+/// the [module](self) states.
 ///
 /// A `LocalVec` holds nothing but an `Rc`, which a handle of three machine words or more holds, so
 /// the budgets of one and two words have no strategy. The bound that says so is a sealed class of
@@ -135,8 +141,14 @@ fn default_size(inline: usize) -> SizeRange {
   SizeRange::from(0..end)
 }
 
-// `size` with each end cut at `limit`. An empty range stays empty, for `collection::vec` to refuse.
+// The longest vector whose shrink trees, one for each byte, `collection::vec` can reserve: it
+// reserves them for the length that it draws, and panics on a reservation past `isize::MAX` bytes.
+const MAX_TREES: usize = isize::MAX as usize / size_of::<<StrategyFor<u8> as Strategy>::Tree>();
+
+// `size` with each end cut at `limit`, the most bytes that the handle holds, and at `MAX_TREES`.
+// An empty range stays empty, for `collection::vec` to refuse.
 fn capped(size: SizeRange, limit: usize) -> SizeRange {
+  let limit = limit.min(MAX_TREES);
   let (start, end) = (size.start(), size.end_excl());
   if start >= end {
     return size;

@@ -161,6 +161,34 @@ proptest::proptest! {
   }
 }
 
+// `collection::vec` reserves a shrink tree of a byte for each byte of the length that it draws, so
+// the strategies cut a length at `isize::MAX` over the tree's size, 715,827,882 bytes on a 32-bit
+// target. A buffer that grows, and a vector or a `LocalVec` with shared storage, hold more, and their
+// strategies stop at that length before they draw any byte.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[test]
+fn lengths_stop_where_the_shrink_trees_fit() {
+  use proptest::arbitrary::StrategyFor;
+
+  let tree = size_of::<<StrategyFor<u8> as Strategy>::Tree>();
+  let trees = isize::MAX as usize / tree;
+  assert!(trees * tree <= isize::MAX as usize);
+  assert!((trees + 1) * tree > isize::MAX as usize);
+  if cfg!(target_pointer_width = "32") {
+    assert_eq!(trees, 715_827_882);
+  }
+  let cut = format!("size: SizeRange({}..{})", trees, trees + 1);
+  let past = usize::MAX - 1..=usize::MAX - 1;
+  let strategy = bytes_mut::<packvec::DefaultSize>(past.clone());
+  assert!(format!("{strategy:?}").contains(&cut));
+  let strategy = local_bytes::<packvec::DefaultSize>(past.clone());
+  assert!(format!("{strategy:?}").contains(&cut));
+  if cfg!(packvec_atomic) {
+    let strategy = bytes::<packvec::DefaultSize>(past);
+    assert!(format!("{strategy:?}").contains(&cut));
+  }
+}
+
 #[cfg(any(feature = "std", feature = "alloc"))]
 fn local<S: InlineSize>()
 where
