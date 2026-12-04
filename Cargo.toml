@@ -21,12 +21,15 @@ alloc = ["serde_core?/alloc"]
 # Shared ownership on targets without native pointer-width compare-and-swap.
 extra-platforms = ["alloc", "dep:portable-atomic", "dep:portable-atomic-util"]
 # The integrations. Each turns on its dependency and nothing else, and the tiers above forward to
-# the dependency's own.
+# the dependency's own. `arbitrary` and `quickcheck` are std crates, and `proptest` is built with
+# its `std` feature, so those three link the standard library in every build, and need a target
+# that has it.
 serde = ["dep:serde_core"]
 borsh = ["dep:borsh"]
 schemars = ["dep:schemars"]
 arbitrary = ["dep:arbitrary"]
 quickcheck = ["dep:quickcheck"]
+proptest = ["dep:proptest"]
 
 [dependencies]
 typenum = { version = "1.20", default-features = false }
@@ -37,6 +40,9 @@ borsh = { version = "1", optional = true, default-features = false }
 schemars = { version = "1", optional = true, default-features = false }
 arbitrary = { version = "1", optional = true, default-features = false }
 quickcheck = { version = "1.1", optional = true, default-features = false }
+# proptest 1.12 declares Rust 1.88. At this crate's 1.85 the MSRV-aware resolver takes 1.11, which
+# declares 1.85, so the feature needs no higher floor.
+proptest = { version = "1.11", optional = true, default-features = false, features = ["std"] }
 
 [dev-dependencies]
 allocation-counter = "0.8.1"

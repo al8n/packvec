@@ -104,7 +104,8 @@ pub(super) mod class {
       feature = "serde",
       feature = "borsh",
       feature = "arbitrary",
-      feature = "quickcheck"
+      feature = "quickcheck",
+      feature = "proptest"
     )
   ))]
   pub trait External {}
@@ -140,7 +141,8 @@ macro_rules! class {
         feature = "serde",
         feature = "borsh",
         feature = "arbitrary",
-        feature = "quickcheck"
+        feature = "quickcheck",
+        feature = "proptest"
       )
     ))]
     impl class::External for $size {}

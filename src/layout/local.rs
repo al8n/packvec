@@ -4,6 +4,7 @@ use crate::{
   try_checked_range,
 };
 use core::{
+  fmt,
   marker::PhantomData,
   num::NonZeroU8,
   ops::{Range, RangeBounds},
@@ -313,6 +314,13 @@ impl<T, S: InlineSize> Clone for LocalVec<T, S> {
       }
     }
     Self::window(self.layout.data().cast(), self.owner_word(), self.len())
+  }
+}
+
+/// Formats the elements as a list, as `[T]` does and as the `Debug` of [`Vec`](crate::Vec) does.
+impl<T: fmt::Debug, S: InlineSize> fmt::Debug for LocalVec<T, S> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt::Debug::fmt(self.as_slice(), f)
   }
 }
 
