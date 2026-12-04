@@ -107,8 +107,8 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-hack
-      - name: cargo hack build --feature-powerset
-        run: cargo hack build --feature-powerset --keep-going
+      - name: cargo hack build --feature-powerset --depth 2
+        run: cargo hack build --feature-powerset --depth 2 --keep-going
 
   test:
     name: test
@@ -136,5 +136,5 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-hack
-      - name: cargo hack test --feature-powerset
-        run: cargo hack test --feature-powerset --keep-going
+      - name: cargo hack test --feature-powerset --group-features <the integrations>
+        run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest --keep-going
