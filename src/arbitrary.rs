@@ -32,8 +32,12 @@ impl<'a, S: WritableSize<u8>> Arbitrary<'a> for VecMut<u8, S> {
     } else {
       Self::INLINE_CAPACITY
     };
+    // The bytes are within what the buffer holds, so the copy refuses nothing, and a refused
+    // allocation aborts, as the collections of std do.
     let bytes = draw(u, Self::INLINE_CAPACITY, limit)?;
-    Self::try_copy_from_slice(bytes).map_err(|_| Error::IncorrectFormat)
+    let mut buffer = Self::with_capacity(bytes.len());
+    buffer.extend_from_slice(bytes);
+    Ok(buffer)
   }
 }
 

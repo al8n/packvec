@@ -8,7 +8,10 @@
 //! toward fewer bytes, and toward smaller ones.
 //!
 //! The feature builds proptest with its `std` feature, and turns on neither `std` nor `alloc` of
-//! this crate.
+//! this crate. It needs Rust 1.88 under a resolution that ignores `rust-version`, which can take
+//! proptest 1.12; proptest 1.11 is the release that builds at this crate's 1.85, and an MSRV-aware
+//! resolver takes it there. proptest seeds from `getrandom`, which on wasm32-unknown-unknown needs
+//! a backend that the application selects.
 
 // proptest is built with its `std` feature, which links the standard library in every build.
 #[cfg(not(feature = "std"))]
@@ -50,9 +53,8 @@ pub fn bytes<S: InlineSize>(size: impl Into<SizeRange>) -> BytesStrategy<S> {
 }
 
 /// A strategy for buffers of bytes on budget `S`, at lengths in `size`, each end of which is cut at
-/// the inline capacity of a buffer that cannot grow. The bytes are copied as
-/// `VecMut::try_copy_from_slice` copies them: inline where they fit, and into a heap window past
-/// that.
+/// the inline capacity of a buffer that cannot grow. The bytes are copied inline where they fit,
+/// and into a heap window past that.
 ///
 /// # Panics
 ///
@@ -65,7 +67,10 @@ pub fn bytes_mut<S: WritableSize<u8>>(size: impl Into<SizeRange>) -> BytesMutStr
 /// A strategy for `LocalVec`s of bytes on budget `S`, at lengths in `size`, each in a new `Rc`.
 ///
 /// A `LocalVec` holds nothing but an `Rc`, which a handle of three machine words or more holds, so
-/// the budgets of one and two words have no strategy.
+/// the budgets of one and two words have no strategy. The bound that says so is a sealed class of
+/// the layout, which code outside this crate cannot name, so a caller names a concrete budget,
+/// such as `local_bytes::<DefaultSize>(0..64)`, and code generic over the budget cannot forward
+/// one.
 ///
 /// # Panics
 ///
@@ -148,9 +153,12 @@ fn vector<S: InlineSize>(bytes: StdVec<u8>) -> Vec<u8, S> {
     .expect("the length is at most the bytes that the vector takes")
 }
 
+// A new buffer of `bytes`, whose lengths the strategy keeps within what the buffer holds. A refused
+// allocation aborts, as the collections of std do.
 fn buffer<S: WritableSize<u8>>(bytes: StdVec<u8>) -> VecMut<u8, S> {
-  VecMut::<u8, S>::try_copy_from_slice(&bytes)
-    .expect("the length is at most the bytes that the buffer holds")
+  let mut copy = VecMut::<u8, S>::with_capacity(bytes.len());
+  copy.extend_from_slice(&bytes);
+  copy
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]

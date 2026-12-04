@@ -40,14 +40,13 @@ impl<S: WritableSize<u8>> Arbitrary for VecMut<u8, S> {
     } else {
       Self::INLINE_CAPACITY
     };
-    let bytes = draw(g, Self::INLINE_CAPACITY, limit);
-    Self::try_copy_from_slice(&bytes)
-      .expect("the length is at most the bytes that the buffer holds")
+    buffer::<S>(&draw(g, Self::INLINE_CAPACITY, limit))
   }
 
   fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+    // A shrunk vector is no longer than the buffer, which holds it.
     let shrunk = StdVec::from(self.as_slice()).shrink();
-    Box::new(shrunk.filter_map(|bytes| Self::try_copy_from_slice(&bytes).ok()))
+    Box::new(shrunk.map(|bytes| buffer::<S>(&bytes)))
   }
 }
 
@@ -67,6 +66,14 @@ impl<S: InlineSize + class::External> Arbitrary for LocalVec<u8, S> {
     let shrunk = StdVec::from(self.as_slice()).shrink();
     Box::new(shrunk.filter_map(|bytes| Self::try_from_rc(Rc::from(bytes)).ok()))
   }
+}
+
+// A new buffer of `bytes`, which its callers keep within what the buffer holds. A refused
+// allocation aborts, as the collections of std do.
+fn buffer<S: WritableSize<u8>>(bytes: &[u8]) -> VecMut<u8, S> {
+  let mut copy = VecMut::<u8, S>::with_capacity(bytes.len());
+  copy.extend_from_slice(bytes);
+  copy
 }
 
 // The bytes of a handle that holds `inline` of them inline and `limit` at most, at a length below
