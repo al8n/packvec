@@ -503,6 +503,43 @@ mod bytes_mut_two_word {
   buf_tests!(make_input);
 }
 
+// A window of an `Rc`, which `copy_to_bytes` copies: a `Bytes` can move to another thread, and
+// an `Rc` cannot.
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod local_vec {
+  fn make_input(buf: &'static [u8]) -> impl Buf {
+    packvec::LocalVec::<u8>::from_rc(std::rc::Rc::from(buf))
+  }
+
+  buf_tests!(make_input);
+}
+
+// A `LocalVec` frame is a copy, and the `Rc` it was read from keeps only its own references.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[test]
+fn local_vec_copies_its_frames() {
+  let rc: std::rc::Rc<[u8]> = std::rc::Rc::from(INPUT);
+  let mut source = packvec::LocalVec::<u8>::from_rc(std::rc::Rc::clone(&rc));
+  let head = source.copy_to_bytes(4);
+  assert_eq!(head, INPUT[..4]);
+  assert_ne!(head.as_ptr(), rc.as_ptr());
+  assert_eq!(source.as_slice().as_ptr(), rc.as_ptr().wrapping_add(4));
+  assert_eq!(std::rc::Rc::strong_count(&rc), 2);
+  drop(head);
+  assert_eq!(std::rc::Rc::strong_count(&rc), 2);
+  let rest = source.remaining();
+  if SHARED || rest <= Bytes::INLINE_CAPACITY {
+    let tail = source.try_copy_to_bytes(rest).unwrap();
+    assert_eq!(tail, INPUT[4..]);
+    assert_ne!(tail.as_ptr(), rc.as_ptr().wrapping_add(4));
+  } else {
+    assert!(source.try_copy_to_bytes(rest).is_err());
+    assert_eq!(source.remaining(), rest);
+  }
+  drop(source);
+  assert_eq!(std::rc::Rc::strong_count(&rc), 1);
+}
+
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod vec_deque {
   use std::collections::VecDeque;

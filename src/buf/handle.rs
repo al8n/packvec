@@ -1,6 +1,8 @@
 //! `Buf` for the byte handles, `BufMut` for the mutable one, and their by-value iterators.
 
 use super::{Buf, BufMut, IntoIter, UninitSlice, panic_advance, panic_copy_to_bytes, panic_put};
+#[cfg(any(feature = "std", feature = "alloc"))]
+use crate::LocalVec;
 use crate::{
   Bytes, BytesMut, InlineSize, Vec, VecMut,
   error::{OutOfBounds, TryCopyToBytesError, TryGetError, TryPutError},
@@ -99,6 +101,35 @@ impl<S: InlineSize> Buf for Vec<u8, S> {
         false
       }
     }
+  }
+}
+
+/// Reads from the window: `advance` is [`LocalVec::advance`], `try_advance` is
+/// [`LocalVec::try_advance`], and `chunk` is the window's elements.
+///
+/// `copy_to_bytes` copies the frame, as the default of [`Buf::copy_to_bytes`] does: a [`Bytes`]
+/// can move to another thread, and the `Rc` that a `LocalVec` holds cannot. For the same reason
+/// `put` takes nothing over from it.
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<S: InlineSize> Buf for LocalVec<u8, S> {
+  #[inline]
+  fn remaining(&self) -> usize {
+    self.len()
+  }
+
+  #[inline]
+  fn chunk(&self) -> &[u8] {
+    self.as_slice()
+  }
+
+  #[inline]
+  fn advance(&mut self, cnt: usize) {
+    <LocalVec<u8, S>>::advance(self, cnt)
+  }
+
+  #[inline]
+  fn try_advance(&mut self, cnt: usize) -> Result<(), OutOfBounds> {
+    <LocalVec<u8, S>>::try_advance(self, cnt)
   }
 }
 
