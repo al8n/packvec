@@ -665,22 +665,26 @@ enum Form {
   Heap,
 }
 
-// What a hook does with the carrier.
+// What a hook does, one variant for each row of the outcomes that `put` checks (`take_frame` in
+// src/buf/handle.rs).
 #[cfg(packvec_atomic)]
 #[derive(Clone, Copy, Debug)]
 enum Hand {
-  // Hands the frame over and advances past it, as the hook's contract says.
+  // Row 1: returns `true` with the frame in that form, and advances past it, as the hook's
+  // contract says.
   Exact(Form),
-  // Hands over the frame and one more byte, or the frame but its last byte, and advances past the
-  // frame.
+  // Row 2: returns `true` with the frame and one more byte, or the frame but its last byte, and
+  // advances past the frame; or returns `true` with the frame on the heap and does not advance.
   Longer(Form),
   Shorter(Form),
-  // Hands the frame over on the heap and leaves its count standing.
   Stuck,
-  // Writes the carrier and refuses.
-  Refuse,
-  // Panics.
-  Panic,
+  // Row 3: returns `false`, after writing the frame into the carrier where `write` is set.
+  Decline { write: bool },
+  // Row 4: returns `false` after advancing one byte, and after writing the carrier where `write`
+  // is set.
+  DeclineAfterAdvance { write: bool },
+  // Row 5: panics, after writing the carrier and advancing one byte where those are set.
+  Panic { write: bool, advance: bool },
 }
 
 // `bytes` in a carrier of `form`.
@@ -710,29 +714,99 @@ impl Buf for Rogue {
   fn __move_into(&mut self, dst: &mut BytesMut, len: usize) -> bool {
     self.calls += 1;
     let frame = &self.bytes[self.read..self.read + len];
-    let (handed, advance) = match self.hand {
-      Hand::Exact(form) => (carrier(frame, form), true),
-      Hand::Longer(form) => (carrier(&[frame, &[0xff_u8][..]].concat(), form), true),
-      Hand::Shorter(form) => (carrier(&frame[..len - 1], form), true),
-      Hand::Stuck => (carrier(frame, Form::Heap), false),
-      Hand::Refuse => {
+    let handed = match self.hand {
+      Hand::Exact(form) => carrier(frame, form),
+      Hand::Longer(form) => carrier(&[frame, &[0xff_u8][..]].concat(), form),
+      Hand::Shorter(form) => carrier(&frame[..len - 1], form),
+      Hand::Stuck => {
         *dst = carrier(frame, Form::Heap);
+        return true;
+      }
+      Hand::Decline { write } => {
+        if write {
+          *dst = carrier(frame, Form::Heap);
+        }
         return false;
       }
-      Hand::Panic => panic!("the hook panics"),
+      Hand::DeclineAfterAdvance { write } => {
+        if write {
+          *dst = carrier(frame, Form::Heap);
+        }
+        self.read += 1;
+        return false;
+      }
+      Hand::Panic { write, advance } => {
+        if write {
+          *dst = carrier(frame, Form::Heap);
+        }
+        if advance {
+          self.read += 1;
+        }
+        panic!("the hook panics");
+      }
     };
     self.handed = handed.as_ptr();
     *dst = handed;
-    if advance {
-      self.read += len;
-    }
+    self.read += len;
     true
   }
 }
 
-// A hook that keeps its contract hands a short or a long frame over, in an inline or a heap
-// carrier. A buffer of the default budget or of three words or more asks the hook only for a frame
-// longer than it holds inline, takes a heap carrier over as it is, and copies an inline one.
+// Whether an empty buffer of `D` bytes asks a source's hook for a frame of `len` bytes: with
+// shared ownership, at the default budget or three words or more, for a frame longer than it
+// holds inline. A buffer that does not ask copies from the source, whatever its hook would do.
+#[cfg(packvec_atomic)]
+fn asks<const D: usize>(len: usize) -> bool
+where
+  [u8; D]: AssocInlineSize,
+  <[u8; D] as AssocInlineSize>::Size: WritableSize<u8>,
+{
+  shares_frames(D) && len > BytesMutN::<D>::INLINE_CAPACITY
+}
+
+// Runs `check` into the default budget, the two-word one, and the budgets that take frames over.
+#[cfg(packvec_atomic)]
+macro_rules! into_every_destination {
+  ($check:ident) => {{
+    $check::<{ 4 * WORD }>();
+    $check::<{ 2 * WORD }>();
+    $check::<0>();
+    $check::<{ 3 * WORD }>();
+    $check::<40>();
+  }};
+}
+
+// `try_put` of a source of `len` bytes whose hook breaks its contract as `hand` says: a buffer
+// that asks the hook returns an error, before any byte is copied, and is left empty with the room
+// it had, and `put` panics; a buffer that does not ask copies the source. Returns the source.
+#[cfg(packvec_atomic)]
+fn refused_or_copied<const D: usize>(len: usize, hand: Hand) -> Rogue
+where
+  [u8; D]: AssocInlineSize,
+  <[u8; D] as AssocInlineSize>::Size: WritableSize<u8>,
+{
+  let asked = asks::<D>(len);
+  let mut source = Rogue::new(len, hand);
+  let mut buffer = BytesMutN::<D>::new();
+  let room = buffer.capacity();
+  let put = buffer.try_put(&mut source);
+  assert_eq!(source.calls, usize::from(asked), "{hand:?} {len}");
+  if asked {
+    assert!(put.is_err(), "{hand:?} {len}");
+    assert!(buffer.is_empty());
+    assert_eq!(buffer.capacity(), room);
+    let mut buffer = BytesMutN::<D>::new();
+    let caught = catch_unwind(AssertUnwindSafe(|| buffer.put(Rogue::new(len, hand))));
+    assert!(caught.is_err());
+  } else {
+    put.unwrap();
+    assert!(buffer.iter().copied().eq((0..len).map(|i| i as u8)));
+  }
+  source
+}
+
+// Row 1: a hook that keeps its contract hands a short or a long frame over, in an inline or a heap
+// carrier. A buffer that asks takes a heap carrier over as it is and copies an inline one.
 #[cfg(packvec_atomic)]
 #[test]
 fn put_takes_a_frame_of_the_requested_length_from_a_hook() {
@@ -747,7 +821,7 @@ fn put_takes_a_frame_of_the_requested_length_from_a_hook() {
       (short, Form::Heap),
       (FRAME_LEN, Form::Heap),
     ] {
-      let asked = len > BytesMutN::<D>::INLINE_CAPACITY;
+      let asked = asks::<D>(len);
       let mut source = Rogue::new(len, Hand::Exact(form));
       let mut buffer = BytesMutN::<D>::new();
       buffer.try_put(&mut source).unwrap();
@@ -762,16 +836,12 @@ fn put_takes_a_frame_of_the_requested_length_from_a_hook() {
       }
     }
   }
-  check::<{ 4 * WORD }>();
-  check::<0>();
-  check::<{ 3 * WORD }>();
-  check::<40>();
+  into_every_destination!(check);
 }
 
-// A hook that breaks its contract after taking the frame, by handing over another length in either
-// carrier or by leaving its count standing, gets an error: the frame is dropped, the buffer is left
-// empty and inline, and nothing is copied from a source that has given its frame away. The
-// panicking form panics.
+// Row 2: a hook that returns `true` with another length, in either carrier, or without its count
+// falling, is refused: the carrier is dropped with the frame, and nothing is copied from a source
+// that has given bytes away.
 #[cfg(packvec_atomic)]
 #[test]
 fn put_refuses_a_hook_that_hands_over_another_length() {
@@ -781,7 +851,7 @@ fn put_refuses_a_hook_that_hands_over_another_length() {
     <[u8; D] as AssocInlineSize>::Size: WritableSize<u8>,
   {
     let short = BytesMut::INLINE_CAPACITY - 1;
-    let cases = [
+    for (len, hand) in [
       (short, Hand::Longer(Form::Inline)),
       (short, Hand::Shorter(Form::Inline)),
       (short, Hand::Longer(Form::Heap)),
@@ -790,58 +860,86 @@ fn put_refuses_a_hook_that_hands_over_another_length() {
       (FRAME_LEN, Hand::Longer(Form::Heap)),
       (FRAME_LEN, Hand::Shorter(Form::Heap)),
       (FRAME_LEN, Hand::Stuck),
-    ];
-    for (len, hand) in cases {
-      // A frame that the buffer holds inline is copied without asking the hook.
-      if len <= BytesMutN::<D>::INLINE_CAPACITY {
-        continue;
-      }
-      let mut source = Rogue::new(len, hand);
-      let mut buffer = BytesMutN::<D>::new();
-      assert!(buffer.try_put(&mut source).is_err(), "{hand:?} {len}");
-      assert_eq!(source.calls, 1);
-      assert!(buffer.is_empty());
-      assert_eq!(buffer.capacity(), BytesMutN::<D>::INLINE_CAPACITY);
-      let mut buffer = BytesMutN::<D>::new();
-      let caught = catch_unwind(AssertUnwindSafe(|| buffer.put(Rogue::new(len, hand))));
-      assert!(caught.is_err());
+    ] {
+      refused_or_copied::<D>(len, hand);
     }
   }
-  check::<{ 4 * WORD }>();
-  check::<0>();
-  check::<{ 3 * WORD }>();
-  check::<40>();
+  into_every_destination!(check);
 }
 
-// A hook that writes the carrier and refuses leaves the buffer as it was, and the frame is copied
-// once. A hook that panics leaves an empty buffer that still works.
+// Row 3: a hook that returns `false` and leaves its source as it was, after writing the carrier or
+// not, has the frame copied once.
 #[cfg(packvec_atomic)]
 #[test]
-fn put_survives_a_hook_that_refuses_or_panics() {
+fn put_copies_from_a_hook_that_declines() {
   fn check<const D: usize>()
   where
     [u8; D]: AssocInlineSize,
     <[u8; D] as AssocInlineSize>::Size: WritableSize<u8>,
   {
-    let mut source = Rogue::new(FRAME_LEN, Hand::Refuse);
-    let mut buffer = BytesMutN::<D>::new();
-    buffer.put(&mut source);
-    assert_eq!(source.calls, 1);
-    assert!(buffer.iter().copied().eq((0..FRAME_LEN).map(|i| i as u8)));
-
-    let mut buffer = BytesMutN::<D>::new();
-    let caught = catch_unwind(AssertUnwindSafe(|| {
-      buffer.put(Rogue::new(FRAME_LEN, Hand::Panic))
-    }));
-    assert!(caught.is_err());
-    assert!(buffer.is_empty());
-    buffer.put_slice(b"still a buffer");
-    assert_eq!(buffer.as_slice(), b"still a buffer");
+    for write in [false, true] {
+      let mut source = Rogue::new(FRAME_LEN, Hand::Decline { write });
+      let mut buffer = BytesMutN::<D>::new();
+      buffer.try_put(&mut source).unwrap();
+      assert_eq!(source.calls, usize::from(asks::<D>(FRAME_LEN)));
+      assert_eq!(source.remaining(), 0);
+      assert!(buffer.iter().copied().eq((0..FRAME_LEN).map(|i| i as u8)));
+    }
   }
-  check::<{ 4 * WORD }>();
-  check::<0>();
-  check::<{ 3 * WORD }>();
-  check::<40>();
+  into_every_destination!(check);
+}
+
+// Row 4: a hook that returns `false` after moving its source, after writing the carrier or not, is
+// refused at once: the source keeps the bytes the hook left it.
+#[cfg(packvec_atomic)]
+#[test]
+fn put_refuses_a_hook_that_declines_after_moving_its_source() {
+  fn check<const D: usize>()
+  where
+    [u8; D]: AssocInlineSize,
+    <[u8; D] as AssocInlineSize>::Size: WritableSize<u8>,
+  {
+    for write in [false, true] {
+      let source = refused_or_copied::<D>(FRAME_LEN, Hand::DeclineAfterAdvance { write });
+      if asks::<D>(FRAME_LEN) {
+        assert_eq!(source.remaining(), FRAME_LEN - 1);
+      }
+    }
+  }
+  into_every_destination!(check);
+}
+
+// Row 5: a hook that panics, after writing the carrier, moving its source, both or neither, leaves a
+// buffer that asks empty, with the room it had, and working. The unwind drops the carrier once, and
+// Miri checks that nothing it held leaks or is released twice.
+#[cfg(packvec_atomic)]
+#[test]
+fn put_leaves_the_buffer_as_it_was_when_a_hook_panics() {
+  fn check<const D: usize>()
+  where
+    [u8; D]: AssocInlineSize,
+    <[u8; D] as AssocInlineSize>::Size: WritableSize<u8>,
+  {
+    for (write, advance) in [(false, false), (true, false), (false, true), (true, true)] {
+      let asked = asks::<D>(FRAME_LEN);
+      let mut source = Rogue::new(FRAME_LEN, Hand::Panic { write, advance });
+      let mut buffer = BytesMutN::<D>::new();
+      let room = buffer.capacity();
+      let caught = catch_unwind(AssertUnwindSafe(|| buffer.try_put(&mut source)));
+      assert_eq!(source.calls, usize::from(asked));
+      if asked {
+        assert!(caught.is_err());
+        assert!(buffer.is_empty());
+        assert_eq!(buffer.capacity(), room);
+        buffer.put_slice(b"still a buffer");
+        assert_eq!(buffer.as_slice(), b"still a buffer");
+      } else {
+        caught.unwrap().unwrap();
+        assert!(buffer.iter().copied().eq((0..FRAME_LEN).map(|i| i as u8)));
+      }
+    }
+  }
+  into_every_destination!(check);
 }
 
 // A two-word source copies its frames into every destination, so that its `freeze` keeps working

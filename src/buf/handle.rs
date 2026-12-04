@@ -527,16 +527,31 @@ fn put_buf<S: InlineSize, T: Buf>(
   Ok(())
 }
 
-// The frame that `src` hands over to an empty buffer whose storage is inline, `requested` bytes
-// that are all of `src` and that `remaining_mut` was checked to hold. It comes in a new buffer of
-// the default budget, so that this buffer is left as it was until the frame is checked: a hook
-// that hands over another length, or that leaves its count standing, has broken its contract
-// after taking the frame, so the frame is dropped and an error returned, and nothing is copied
-// from a source that has given its bytes away, as the copy stops at a source that breaks its
-// contract. A buffer of the default budget then takes the carrier as it is, and another budget
-// takes over its heap window or copies the bytes of an inline one, which a default-budget `Vec`
-// hands over to a buffer that holds less inline than it does. A buffer of one or two words asks
-// no hook and takes nothing over. Only with shared ownership.
+// The frame that `src` hands over to an empty buffer whose storage is inline: `requested` bytes,
+// all of `src`, which `remaining_mut` was checked to hold. The hook writes a new buffer of the
+// default budget, the carrier, and this buffer is touched only once the hook's outcome is checked.
+// Every outcome of the hook, at every budget that asks it:
+//
+// | The hook                                     | What follows                                   |
+// |----------------------------------------------|------------------------------------------------|
+// | returns `true` with a frame of `requested`   | the hand-over below                            |
+// | bytes, and the count of `src` fell to zero   |                                                |
+// | returns `true` with another length, or the   | an error: the carrier is dropped with the      |
+// | count of `src` did not fall to zero          | frame, and this buffer is left as it was       |
+// | returns `false`, the count of `src` as it    | the carrier is dropped with anything the hook  |
+// | was                                          | wrote into it, and `put` copies                |
+// | returns `false`, the count of `src` changed  | an error at once, before any byte is copied:   |
+// |                                              | the carrier is dropped, this buffer as it was  |
+// | panics                                       | the unwind drops the carrier once, with        |
+// |                                              | anything the hook wrote into it, and this      |
+// |                                              | buffer, untouched, keeps its length and room   |
+//
+// A hook that breaks its contract may have taken bytes from `src`, so nothing is copied from it
+// after an error, as the copy stops at a source that breaks its contract. The hand-over: a buffer
+// of the default budget takes the carrier as it is, and another budget takes over its heap window
+// or copies the bytes of an inline one, which a default-budget `Vec` hands over to a buffer that
+// holds less inline than it does. A buffer of one or two words asks no hook and takes nothing
+// over. Without shared ownership no hook is asked: `put` copies.
 #[cfg(packvec_atomic)]
 #[inline]
 fn take_frame<S: InlineSize, T: Buf>(
@@ -548,11 +563,12 @@ fn take_frame<S: InlineSize, T: Buf>(
     return Ok(false);
   }
   let mut frame = BytesMut::new();
-  if !src.__move_into(&mut frame, requested) {
+  let handed = src.__move_into(&mut frame, requested);
+  let left = src.remaining();
+  if !handed && left == requested {
     return Ok(false);
   }
-  let left = src.remaining();
-  if frame.len() != requested || left != 0 {
+  if !handed || frame.len() != requested || left != 0 {
     return Err(TryPutError {
       requested: left,
       available: buffer.remaining_mut(),

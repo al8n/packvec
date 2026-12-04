@@ -14,10 +14,20 @@ mod without_shared_ownership {
   // A machine word: the budgets whose class depends on the target's width are written in words.
   const WORD: usize = size_of::<usize>();
 
-  // A source over a heap buffer whose hook hands that buffer over whole, as the hook's contract
-  // allows, and counts its calls.
+  // What a source's hook would do if `put` asked it: hand its whole buffer over, as the hook's
+  // contract allows, decline before or after moving the source, or panic.
+  #[derive(Clone, Copy, Debug)]
+  enum Would {
+    HandOver,
+    Decline,
+    DeclineAfterAdvance,
+    Panic,
+  }
+
+  // A source over a heap buffer whose hook does what `would` says, and counts its calls.
   struct Handing {
     frame: BytesMut,
+    would: Would,
     calls: usize,
   }
 
@@ -36,17 +46,28 @@ mod without_shared_ownership {
 
     fn __move_into(&mut self, dst: &mut BytesMut, len: usize) -> bool {
       self.calls += 1;
-      if len != self.frame.len() {
-        return false;
+      match self.would {
+        Would::HandOver => {
+          if len != self.frame.len() {
+            return false;
+          }
+          *dst = core::mem::take(&mut self.frame);
+          true
+        }
+        Would::Decline => false,
+        Would::DeclineAfterAdvance => {
+          Buf::advance(&mut self.frame, 1);
+          false
+        }
+        Would::Panic => panic!("the hook panics"),
       }
-      *dst = core::mem::take(&mut self.frame);
-      true
     }
   }
 
-  // An empty buffer of the default budget, or of a budget that takes frames over with shared
-  // ownership, copies the frame from the source's chunk: it never asks the hook, and it holds
-  // none of the source's allocation.
+  // An empty buffer of the default budget, the two-word one, or a budget that takes frames over
+  // with shared ownership, copies the frame from the source's chunk, whatever the hook would do:
+  // it never asks the hook, so no row of the hook's outcomes applies, and it holds none of the
+  // source's allocation.
   #[test]
   fn put_copies_without_asking_the_hook() {
     fn check<const D: usize>()
@@ -54,17 +75,29 @@ mod without_shared_ownership {
       [u8; D]: AssocInlineSize,
       <[u8; D] as AssocInlineSize>::Size: WritableSize<u8>,
     {
-      let frame = BytesMut::try_from_vec((0..64).collect()).unwrap();
-      let ptr = frame.as_ptr();
-      let mut source = Handing { frame, calls: 0 };
-      let mut buffer = BytesMutN::<D>::new();
-      buffer.put(&mut source);
-      assert_eq!(source.calls, 0);
-      assert_eq!(source.remaining(), 0);
-      assert!(buffer.iter().copied().eq(0..64));
-      assert_ne!(buffer.as_ptr(), ptr);
+      for would in [
+        Would::HandOver,
+        Would::Decline,
+        Would::DeclineAfterAdvance,
+        Would::Panic,
+      ] {
+        let frame = BytesMut::try_from_vec((0..64).collect()).unwrap();
+        let ptr = frame.as_ptr();
+        let mut source = Handing {
+          frame,
+          would,
+          calls: 0,
+        };
+        let mut buffer = BytesMutN::<D>::new();
+        buffer.put(&mut source);
+        assert_eq!(source.calls, 0, "{would:?}");
+        assert_eq!(source.remaining(), 0);
+        assert!(buffer.iter().copied().eq(0..64));
+        assert_ne!(buffer.as_ptr(), ptr);
+      }
     }
     check::<{ 4 * WORD }>();
+    check::<{ 2 * WORD }>();
     check::<0>();
     check::<{ 3 * WORD }>();
     check::<40>();

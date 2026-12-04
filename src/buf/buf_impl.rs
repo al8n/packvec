@@ -1051,11 +1051,12 @@ pub trait Buf {
   /// `len` bytes of that storage, advances past them, and returns `true`. With shared ownership,
   /// `put` into a byte buffer takes a frame this way, through a new buffer that it passes as
   /// `dst`: a buffer of the default budget takes that buffer as it is, and one of another budget
-  /// takes over its heap window or copies the bytes of an inline one. A frame of another length,
-  /// or a count that did not fall by `len`, breaks this contract: `put` drops the frame and leaves
-  /// its buffer as it was, and `try_put` returns an error where `put` panics.
-  /// `bytes::BytesMut::put` calls `copy_to_bytes` instead; this hook never calls into a buffer's
-  /// own `copy_to_bytes`, which may call `put` again.
+  /// takes over its heap window or copies the bytes of an inline one, and after `false` it drops
+  /// that buffer and copies. A frame of another length, a count that did not fall by `len`, or a
+  /// count that changed before `false`, breaks this contract: `put` drops that buffer with
+  /// anything written into it, leaves its own buffer as it was, and copies nothing, and `try_put`
+  /// returns an error where `put` panics. `bytes::BytesMut::put` calls `copy_to_bytes` instead;
+  /// this hook never calls into a buffer's own `copy_to_bytes`, which may call `put` again.
   #[doc(hidden)]
   #[inline]
   fn __move_into(&mut self, _dst: &mut BytesMut, _len: usize) -> bool {
