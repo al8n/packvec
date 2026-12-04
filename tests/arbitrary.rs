@@ -13,9 +13,11 @@ use packvec::{InlineSize, LocalVec};
 const WORD: usize = size_of::<usize>();
 
 // Data of 256 lengths, up to 765 bytes, from a xorshift generator, so that every run sees the same.
+// Miri, which interprets every byte, takes every eighth length.
 fn inputs() -> impl Iterator<Item = Vec<u8>> {
   let mut state = 0x9e37_79b9_7f4a_7c15_u64;
-  (0..256).map(move |index| {
+  let step = if cfg!(miri) { 8 } else { 1 };
+  (0..256).step_by(step).map(move |index| {
     (0..index * 3)
       .map(|_| {
         state ^= state << 13;
