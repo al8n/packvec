@@ -1297,6 +1297,29 @@ impl<S: InlineSize> Vec<u8, S> {
       layout: Layout::external(prefix.data.cast(), prefix.owner, len, kind),
     })
   }
+
+  /// The whole window as a default-budget buffer on the same storage, thawed as this budget's own
+  /// `try_into_mut` thaws it, or `None`, with nothing changed, where the window is inline or not
+  /// this handle's alone.
+  #[cfg(packvec_atomic)]
+  pub(crate) fn take_mut_default(&mut self) -> Option<crate::BytesMut> {
+    if self.layout.is_inline() {
+      return None;
+    }
+    match core::mem::take(self).try_into_mut() {
+      // An external window thaws into a heap window: the takes of `take_external` and
+      // `take_two_word_mut` end in `VecMut::from_window`. The default budget holds every heap
+      // window.
+      Ok(frame) => Some(match frame.try_into_budget::<crate::DefaultSize>() {
+        Ok(frame) => frame,
+        Err(_) => unreachable!("an external window thaws into a heap window"),
+      }),
+      Err(shared) => {
+        *self = shared;
+        None
+      }
+    }
+  }
 }
 
 #[cfg(packvec_atomic)]
