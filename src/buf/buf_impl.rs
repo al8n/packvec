@@ -1045,11 +1045,15 @@ pub trait Buf {
   /// changes nothing, as the default does. Not part of the public API.
   ///
   /// `dst` is an empty buffer of the default budget, and `len` is at most `self.remaining()`. A
-  /// buffer whose storage can go to `dst` as it is replaces `dst` with a handle on that storage,
-  /// advances past the bytes, and returns `true`. `put` into a byte buffer takes a frame this way:
-  /// a buffer of another budget then takes over the heap window that `dst` holds, or copies the
-  /// bytes of an inline one. `bytes::BytesMut::put` calls `copy_to_bytes` instead; this hook
-  /// never calls into a buffer's own `copy_to_bytes`, which may call `put` again.
+  /// buffer whose storage can go to `dst` as it is replaces `dst` with a handle on exactly those
+  /// `len` bytes of that storage, advances past them, and returns `true`. With shared ownership,
+  /// `put` into a byte buffer takes a frame this way, through a new buffer that it passes as
+  /// `dst`: a buffer of the default budget takes that buffer as it is, and one of another budget
+  /// takes over its heap window or copies the bytes of an inline one. A frame of another length,
+  /// or a count that did not fall by `len`, breaks this contract: `put` drops the frame and leaves
+  /// its buffer as it was, and `try_put` returns an error where `put` panics.
+  /// `bytes::BytesMut::put` calls `copy_to_bytes` instead; this hook never calls into a buffer's
+  /// own `copy_to_bytes`, which may call `put` again.
   #[doc(hidden)]
   #[inline]
   fn __move_into(&mut self, _dst: &mut BytesMut, _len: usize) -> bool {
