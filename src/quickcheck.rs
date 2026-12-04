@@ -16,11 +16,14 @@ use quickcheck::{Arbitrary, Gen};
 use std::rc::Rc;
 use std::{boxed::Box, vec::Vec as StdVec};
 
-/// Generates bytes as smol-bytes does, with a length below the generator's size, as quickcheck's
-/// vectors take theirs, or below twice the inline capacity where that is more, so that both inline
-/// and heap windows occur; and with at most the bytes that [`Vec::try_copy_from_slice`] accepts,
-/// at a length uniform up to them where that is fewer, as smol-bytes' inline `Buffer` takes its
-/// length. Shrinks as the vector of its bytes shrinks.
+/// Generates bytes as smol-bytes does, at a uniform length below the generator's size scaled by
+/// the budget, `size * max(100, 2 * (inline + 1)) / 100` with `inline` the inline capacity. At
+/// quickcheck's default size of 100 that bound is the size itself, as quickcheck's vectors take
+/// theirs, or twice the inline capacity where that is more, so that both inline and heap windows
+/// occur; a smaller size makes shorter values in proportion. The length is at most the bytes that
+/// [`Vec::try_copy_from_slice`] accepts, so a vector that holds its inline bytes alone takes its
+/// length up to its inline capacity, as smol-bytes' inline `Buffer` does. Shrinks as the vector of
+/// its bytes shrinks.
 impl<S: InlineSize> Arbitrary for Vec<u8, S> {
   fn arbitrary(g: &mut Gen) -> Self {
     let bytes = draw(g, Self::INLINE_CAPACITY, Self::copy_limit());
@@ -34,8 +37,9 @@ impl<S: InlineSize> Arbitrary for Vec<u8, S> {
   }
 }
 
-/// Generates bytes as the `Arbitrary` of [`Vec`] does, with lengths up to the inline capacity of a
-/// buffer that cannot grow. Shrinks as the vector of its bytes shrinks.
+/// Generates bytes as the `Arbitrary` of [`Vec`] does, at a length bound that the generator's size
+/// scales, and at most the inline capacity of a buffer that cannot grow. Shrinks as the vector of
+/// its bytes shrinks.
 impl<S: WritableSize<u8>> Arbitrary for VecMut<u8, S> {
   fn arbitrary(g: &mut Gen) -> Self {
     let limit = if Self::GROWS {
@@ -80,9 +84,10 @@ fn buffer<S: WritableSize<u8>>(bytes: &[u8]) -> VecMut<u8, S> {
 }
 
 // The bytes of a handle that holds `inline` of them inline and `limit` at most, at a length below
-// the generator's size or below twice the inline capacity, whichever is more, and at most `limit`.
+// the generator's size scaled by `max(100, 2 * (inline + 1)) / 100`, and at most `limit`.
 fn draw(g: &mut Gen, inline: usize, limit: usize) -> StdVec<u8> {
-  let span = g.size().max(2 * (inline + 1)).min(limit + 1);
+  let scale = (2 * (inline + 1)).max(100);
+  let span = (g.size().saturating_mul(scale) / 100).clamp(1, limit + 1);
   let len = usize::arbitrary(g) % span;
   (0..len).map(|_| u8::arbitrary(g)).collect()
 }

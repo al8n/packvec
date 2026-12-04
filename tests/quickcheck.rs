@@ -114,6 +114,22 @@ fn a_wide_budget_draws_past_the_generator_size() {
 }
 
 #[test]
+fn the_generator_size_scales_the_length() {
+  // At size 1, a budget of 8192 bytes, 8188 of them inline, takes its lengths below
+  // 2 * 8189 / 100 = 163, the hundredth of the 16,378 that it reaches at the default size.
+  let inline = BytesMutN::<8192>::INLINE_CAPACITY;
+  let mut g = Gen::from_size_and_seed(1, 0x5eed_0002);
+  for _ in 0..DRAWS {
+    assert!(BytesMutN::<8192>::arbitrary(&mut g).len() < 2 * (inline + 1) / 100);
+  }
+  // At size 1 the default budget takes no byte, as quickcheck's vectors do.
+  let mut g = Gen::from_size_and_seed(1, 0x5eed_0003);
+  for _ in 0..DRAWS {
+    assert!(Bytes::arbitrary(&mut g).is_empty());
+  }
+}
+
+#[test]
 fn properties_take_the_handles() {
   fn copies(value: Bytes) -> bool {
     Bytes::try_copy_from_slice(&value).is_ok_and(|copy| copy == value)
