@@ -24,9 +24,10 @@ extra-platforms = ["alloc", "dep:portable-atomic", "dep:portable-atomic-util"]
 # the dependency's own. `arbitrary` and `quickcheck` are std crates, and `proptest` is built with
 # its `std` feature, so those three link the standard library in every build, and need a target
 # that has it. `quickcheck` and `proptest` seed from `getrandom`, which on wasm32-unknown-unknown
-# needs a backend that the application selects. `schemars` implements its trait for
-# `alloc::sync::Arc`, so it needs a target with pointer-width atomics, which thumbv6m-none-eabi
-# lacks.
+# needs a backend that the application selects. `borsh` and `schemars` link `alloc` in every
+# build, so a binary that uses them needs a global allocator, whatever the tier. `schemars`
+# implements its trait for `alloc::sync::Arc`, so it needs a target with pointer-width atomics,
+# which thumbv6m-none-eabi lacks.
 serde = ["dep:serde_core"]
 borsh = ["dep:borsh"]
 schemars = ["dep:schemars"]

@@ -105,5 +105,6 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   are on those budgets, and they refuse more bytes than an `Rc` holds. A
   refused allocation aborts, as the collections of std do. The `proptest`
   feature needs Rust 1.88 where the resolver takes proptest 1.12; at 1.85 an
-  MSRV-aware resolver takes 1.11. `schemars` needs pointer-width atomics.
+  MSRV-aware resolver takes 1.11. `borsh` and `schemars` need a global
+  allocator, and `schemars` pointer-width atomics.
   `LocalVec` implements `Debug`, as a slice prints.
