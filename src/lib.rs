@@ -17,6 +17,8 @@ mod borsh;
 pub mod buf;
 pub mod error;
 mod layout;
+#[cfg(feature = "quickcheck")]
+mod quickcheck;
 #[cfg(feature = "schemars")]
 mod schemars;
 #[cfg(feature = "serde")]

@@ -1,0 +1,78 @@
+//! `quickcheck::Arbitrary` for the byte handles, as smol-bytes implements it, with lengths that
+//! cross the inline capacity of every budget.
+
+// quickcheck is a std crate, which links the standard library in every build.
+#[cfg(not(feature = "std"))]
+extern crate std;
+
+use crate::{InlineSize, Vec, VecMut, WritableSize};
+#[cfg(any(feature = "std", feature = "alloc"))]
+use crate::{LocalVec, layout::class};
+use quickcheck::{Arbitrary, Gen};
+#[cfg(any(feature = "std", feature = "alloc"))]
+use std::rc::Rc;
+use std::{boxed::Box, vec::Vec as StdVec};
+
+/// Generates bytes as smol-bytes does, with a length below the generator's size, as quickcheck's
+/// vectors take theirs, or below twice the inline capacity where that is more, so that both inline
+/// and heap windows occur; and with at most the bytes that [`Vec::try_copy_from_slice`] accepts,
+/// at a length uniform up to them where that is fewer, as smol-bytes' inline `Buffer` takes its
+/// length. Shrinks as the vector of its bytes shrinks.
+impl<S: InlineSize> Arbitrary for Vec<u8, S> {
+  fn arbitrary(g: &mut Gen) -> Self {
+    let bytes = draw(g, Self::INLINE_CAPACITY, Self::copy_limit());
+    Self::try_copy_from_slice(&bytes)
+      .expect("the length is at most the bytes that the vector takes")
+  }
+
+  fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+    let shrunk = StdVec::from(self.as_slice()).shrink();
+    Box::new(shrunk.filter_map(|bytes| Self::try_copy_from_slice(&bytes).ok()))
+  }
+}
+
+/// Generates bytes as the `Arbitrary` of [`Vec`] does, with lengths up to the inline capacity of a
+/// buffer that cannot grow. Shrinks as the vector of its bytes shrinks.
+impl<S: WritableSize<u8>> Arbitrary for VecMut<u8, S> {
+  fn arbitrary(g: &mut Gen) -> Self {
+    let limit = if Self::GROWS {
+      isize::MAX as usize
+    } else {
+      Self::INLINE_CAPACITY
+    };
+    let bytes = draw(g, Self::INLINE_CAPACITY, limit);
+    Self::try_copy_from_slice(&bytes)
+      .expect("the length is at most the bytes that the buffer holds")
+  }
+
+  fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+    let shrunk = StdVec::from(self.as_slice()).shrink();
+    Box::new(shrunk.filter_map(|bytes| Self::try_copy_from_slice(&bytes).ok()))
+  }
+}
+
+/// Generates bytes as the `Arbitrary` of [`Vec`] does, in a new `Rc`. Shrinks as the vector of its
+/// bytes shrinks.
+///
+/// A `LocalVec` holds nothing but an `Rc`, which a handle of three machine words or more holds, so
+/// the budgets of one and two words have no `LocalVec` to generate.
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<S: InlineSize + class::External> Arbitrary for LocalVec<u8, S> {
+  fn arbitrary(g: &mut Gen) -> Self {
+    let bytes = draw(g, 0, isize::MAX as usize);
+    Self::try_from_rc(Rc::from(bytes)).expect("an `Rc` fits a handle of three words or more")
+  }
+
+  fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+    let shrunk = StdVec::from(self.as_slice()).shrink();
+    Box::new(shrunk.filter_map(|bytes| Self::try_from_rc(Rc::from(bytes)).ok()))
+  }
+}
+
+// The bytes of a handle that holds `inline` of them inline and `limit` at most, at a length below
+// the generator's size or below twice the inline capacity, whichever is more, and at most `limit`.
+fn draw(g: &mut Gen, inline: usize, limit: usize) -> StdVec<u8> {
+  let span = g.size().max(2 * (inline + 1)).min(limit + 1);
+  let len = usize::arbitrary(g) % span;
+  (0..len).map(|_| u8::arbitrary(g)).collect()
+}
