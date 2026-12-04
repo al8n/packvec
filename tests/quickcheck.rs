@@ -130,6 +130,16 @@ fn the_generator_size_scales_the_length() {
 }
 
 #[test]
+fn a_window_past_the_copy_limit_shrinks_to_its_own_prefixes_and_suffixes() {
+  // Without shared ownership a zero budget copies no byte, and a static window of two bytes still
+  // shrinks to each of them.
+  let value = BytesN::<0>::try_from_static(&b"ab"[..]).unwrap();
+  let shrunk: Vec<Vec<u8>> = value.shrink().map(|value| value.to_vec()).collect();
+  assert!(shrunk.contains(&b"a".to_vec()));
+  assert!(shrunk.contains(&b"b".to_vec()));
+}
+
+#[test]
 fn properties_take_the_handles() {
   fn copies(value: Bytes) -> bool {
     Bytes::try_copy_from_slice(&value).is_ok_and(|copy| copy == value)
