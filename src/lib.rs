@@ -15,6 +15,8 @@ mod borsh;
 pub mod buf;
 pub mod error;
 mod layout;
+#[cfg(feature = "schemars")]
+mod schemars;
 #[cfg(feature = "serde")]
 mod serde;
 mod traits;

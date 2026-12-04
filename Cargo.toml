@@ -16,7 +16,7 @@ exclude = ["/.github/", "/ci/", "/.codecov.yml", "/deny.toml"]
 # The inline handles use only core with every feature combination.
 [features]
 default = ["std"]
-std = ["serde_core?/std", "borsh?/std"]
+std = ["serde_core?/std", "borsh?/std", "schemars?/std"]
 alloc = ["serde_core?/alloc"]
 # Shared ownership on targets without native pointer-width compare-and-swap.
 extra-platforms = ["alloc", "dep:portable-atomic", "dep:portable-atomic-util"]
@@ -24,6 +24,7 @@ extra-platforms = ["alloc", "dep:portable-atomic", "dep:portable-atomic-util"]
 # the dependency's own.
 serde = ["dep:serde_core"]
 borsh = ["dep:borsh"]
+schemars = ["dep:schemars"]
 
 [dependencies]
 typenum = { version = "1.20", default-features = false }
@@ -31,6 +32,7 @@ portable-atomic = { version = "1.5.1", optional = true, default-features = false
 portable-atomic-util = { version = "0.2.4", optional = true, default-features = false, features = ["alloc"] }
 serde_core = { version = "1", optional = true, default-features = false }
 borsh = { version = "1", optional = true, default-features = false }
+schemars = { version = "1", optional = true, default-features = false }
 
 [dev-dependencies]
 allocation-counter = "0.8.1"
