@@ -98,7 +98,10 @@ pub(super) mod class {
   /// A budget whose handle holds an external window. A `LocalVec` holds
   /// nothing else, so it has values on these budgets alone, and the
   /// integrations that make one are implemented on them.
-  #[cfg(all(any(feature = "std", feature = "alloc"), feature = "serde"))]
+  #[cfg(all(
+    any(feature = "std", feature = "alloc"),
+    any(feature = "serde", feature = "borsh")
+  ))]
   pub trait External {}
 }
 
@@ -126,7 +129,10 @@ macro_rules! class {
     impl class::Growable for $size {}
     #[cfg(any(packvec_atomic, not(any(feature = "std", feature = "alloc"))))]
     impl class::InfallibleFreeze for $size {}
-    #[cfg(all(any(feature = "std", feature = "alloc"), feature = "serde"))]
+    #[cfg(all(
+      any(feature = "std", feature = "alloc"),
+      any(feature = "serde", feature = "borsh")
+    ))]
     impl class::External for $size {}
   };
 }
