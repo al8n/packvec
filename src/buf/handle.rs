@@ -477,17 +477,15 @@ fn put_buf<S: InlineSize, T: Buf>(
   // `bytes::BytesMut` takes a uniquely owned frame. A shorter frame is copied inline. A heap
   // window keeps its storage, which it may share with the windows split from it. The frame comes
   // through `Buf::__move_into`, never through a `copy_to_bytes` of `src`, which may call `put`
-  // again with an empty buffer. A buffer at another budget takes it from the default budget's
-  // carrier. Without shared ownership every frame is copied, whatever a hook would hand over.
+  // again with an empty buffer. Without shared ownership every frame is copied, whatever a hook
+  // would hand over.
   #[cfg(packvec_atomic)]
-  if requested > VecMut::<u8, S>::INLINE_CAPACITY && buffer.is_empty() && buffer.is_inline() {
-    if let Some(buffer) = S::as_default_vec_mut(buffer) {
-      if src.__move_into(buffer, requested) {
-        return Ok(());
-      }
-    } else if take_frame(buffer, &mut src, requested) {
-      return Ok(());
-    }
+  if requested > VecMut::<u8, S>::INLINE_CAPACITY
+    && buffer.is_empty()
+    && buffer.is_inline()
+    && take_frame(buffer, &mut src, requested)?
+  {
+    return Ok(());
   }
 
   // An empty first chunk while the source reports bytes is refused before the reservation,
@@ -529,26 +527,46 @@ fn put_buf<S: InlineSize, T: Buf>(
   Ok(())
 }
 
-// A frame that `src` hands over to an empty buffer at a budget other than the default. It comes
-// in the default budget's buffer, whose heap window this buffer takes over as it is. An inline
-// frame, which a default-budget `Vec` hands over to a buffer that holds less inline than it
-// does, is copied: its bytes are the frame, which `remaining_mut` was checked to hold. A buffer
-// of one or two words takes nothing over. Only with shared ownership, as at the default budget.
+// The frame that `src` hands over to an empty buffer whose storage is inline, `requested` bytes
+// that are all of `src` and that `remaining_mut` was checked to hold. It comes in a new buffer of
+// the default budget, so that this buffer is left as it was until the frame is checked: a hook
+// that hands over another length, or that leaves its count standing, has broken its contract
+// after taking the frame, so the frame is dropped and an error returned, and nothing is copied
+// from a source that has given its bytes away, as the copy stops at a source that breaks its
+// contract. A buffer of the default budget then takes the carrier as it is, and another budget
+// takes over its heap window or copies the bytes of an inline one, which a default-budget `Vec`
+// hands over to a buffer that holds less inline than it does. A buffer of one or two words asks
+// no hook and takes nothing over. Only with shared ownership.
 #[cfg(packvec_atomic)]
 #[inline]
-fn take_frame<S: InlineSize, T: Buf>(buffer: &mut VecMut<u8, S>, src: &mut T, len: usize) -> bool {
+fn take_frame<S: InlineSize, T: Buf>(
+  buffer: &mut VecMut<u8, S>,
+  src: &mut T,
+  requested: usize,
+) -> Result<bool, TryPutError> {
   if !VecMut::<u8, S>::SHARES_FRAMES {
-    return false;
+    return Ok(false);
   }
   let mut frame = BytesMut::new();
-  if !src.__move_into(&mut frame, len) {
-    return false;
+  if !src.__move_into(&mut frame, requested) {
+    return Ok(false);
   }
-  match frame.try_into_budget::<S>() {
-    Ok(frame) => *buffer = frame,
-    Err(frame) => buffer.extend_from_slice(&frame),
+  let left = src.remaining();
+  if frame.len() != requested || left != 0 {
+    return Err(TryPutError {
+      requested: left,
+      available: buffer.remaining_mut(),
+    });
   }
-  true
+  if let Some(buffer) = S::as_default_vec_mut(buffer) {
+    *buffer = frame;
+  } else {
+    match frame.try_into_budget::<S>() {
+      Ok(frame) => *buffer = frame,
+      Err(frame) => buffer.extend_from_slice(&frame),
+    }
+  }
+  Ok(true)
 }
 
 /// Iterates over the remaining bytes by value, as `bytes::Bytes` does, through [`IntoIter`].
