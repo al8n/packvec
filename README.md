@@ -44,8 +44,13 @@ assert_eq!(Bytes::from("hello"), frozen);
 
 `Buf` and `BufMut`, in the `buf` module and at the root, are the traits of
 `bytes` for reading and writing bytes, with the same methods and a `try_*` twin
-for each method that can panic. A `Vec<u8>` reads from its cursor, and a
-`VecMut<u8>` writes after its elements, growing where it can.
+for each method that can panic. A `Vec<u8>` reads from its cursor, a
+`LocalVec<u8>` from its window, and a `VecMut<u8>` writes after its elements,
+growing where it can. `copy_to_bytes` splits a frame off static or shared
+storage without copying it, at every budget, and returns it as a `Bytes`. A
+`Vec<u8>` copies only an inline window. A `VecMut<u8>` also copies a frame that
+fits a `Bytes` inline, and every frame at the two-word budget or without shared
+ownership. A `LocalVec<u8>` always copies.
 
 ```rust
 use packvec::{Buf, BufMut, BytesMut};
