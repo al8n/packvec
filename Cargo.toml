@@ -23,7 +23,8 @@ extra-platforms = ["alloc", "dep:portable-atomic", "dep:portable-atomic-util"]
 # The integrations. Each turns on its dependency and nothing else, and the tiers above forward to
 # the dependency's own. `arbitrary` and `quickcheck` are std crates, and `proptest` is built with
 # its `std` feature, so those three link the standard library in every build, and need a target
-# that has it.
+# that has it. `quickcheck` and `proptest` seed from `getrandom`, which on wasm32-unknown-unknown
+# needs a backend that the application selects.
 serde = ["dep:serde_core"]
 borsh = ["dep:borsh"]
 schemars = ["dep:schemars"]
@@ -40,8 +41,9 @@ borsh = { version = "1", optional = true, default-features = false }
 schemars = { version = "1", optional = true, default-features = false }
 arbitrary = { version = "1", optional = true, default-features = false }
 quickcheck = { version = "1.1", optional = true, default-features = false }
-# proptest 1.12 declares Rust 1.88. At this crate's 1.85 the MSRV-aware resolver takes 1.11, which
-# declares 1.85, so the feature needs no higher floor.
+# The `proptest` feature needs Rust 1.88 under a resolution that ignores `rust-version`, which can
+# take proptest 1.12. proptest 1.11 is the release that builds at this crate's 1.85, and an
+# MSRV-aware resolver takes it there.
 proptest = { version = "1.11", optional = true, default-features = false, features = ["std"] }
 
 [dev-dependencies]

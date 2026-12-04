@@ -101,5 +101,8 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   `bytes_mut` and `local_bytes`, strategies at lengths in a range. Input past
   what a budget holds is a deserialization error, and the generators draw
   lengths on both sides of the inline capacity. A `LocalVec` holds an `Rc`
-  only on three machine words or more, so the impls that make one are on those
-  budgets. `LocalVec` implements `Debug`, as a slice prints.
+  only on three machine words or more, so the impls that make or describe one
+  are on those budgets. A refused allocation aborts, as the collections of std
+  do. The `proptest` feature needs Rust 1.88 where the resolver takes proptest
+  1.12; at 1.85 an MSRV-aware resolver takes 1.11. `LocalVec` implements
+  `Debug`, as a slice prints.

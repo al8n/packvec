@@ -487,8 +487,12 @@ of a budget that has one. `arbitrary`, `quickcheck` and `proptest` generate hand
 both sides of the inline capacity, so that inline and heap windows both occur, and `proptest` adds
 the `packvec::proptest` module, with a strategy for each handle at lengths in a range. A `LocalVec`
 holds nothing but an `Rc`, which only a handle of three machine words or more holds, so a
-`LocalVec` of one or two words has no value to deserialize or generate. `arbitrary`, `quickcheck`
-and `proptest` link the standard library whatever the tier.
+`LocalVec` of one or two words has no value to deserialize or generate, and no schema. A refused
+allocation aborts, as the collections of std do. `arbitrary`, `quickcheck` and `proptest` link
+the standard library whatever the tier, and `quickcheck` and `proptest` seed from `getrandom`,
+which on wasm32-unknown-unknown needs a backend that the application selects. The `proptest`
+feature needs Rust 1.88 under a resolution that ignores `rust-version`, which can take proptest
+1.12; proptest 1.11 builds at this crate's 1.85, and an MSRV-aware resolver takes it there.
 
 Host checks can exercise the feature combinations with `cargo test`,
 `cargo test --no-default-features`, `cargo test --no-default-features --features alloc`,
