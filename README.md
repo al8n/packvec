@@ -490,7 +490,9 @@ holds nothing but an `Rc`, which only a handle of three machine words or more ho
 `LocalVec` of one or two words has no value to deserialize or generate, and no schema. A refused
 allocation aborts, as the collections of std do. `arbitrary`, `quickcheck` and `proptest` link
 the standard library whatever the tier, and `quickcheck` and `proptest` seed from `getrandom`,
-which on wasm32-unknown-unknown needs a backend that the application selects. The `proptest`
+which on wasm32-unknown-unknown needs a backend that the application selects. `schemars`
+implements its trait for `alloc::sync::Arc`, so it needs a target with pointer-width atomics,
+which thumbv6m-none-eabi lacks. The `proptest`
 feature needs Rust 1.88 under a resolution that ignores `rust-version`, which can take proptest
 1.12; proptest 1.11 builds at this crate's 1.85, and an MSRV-aware resolver takes it there.
 

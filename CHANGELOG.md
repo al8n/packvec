@@ -102,7 +102,8 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   what a budget holds is a deserialization error, and the generators draw
   lengths on both sides of the inline capacity. A `LocalVec` holds an `Rc`
   only on three machine words or more, so the impls that make or describe one
-  are on those budgets. A refused allocation aborts, as the collections of std
-  do. The `proptest` feature needs Rust 1.88 where the resolver takes proptest
-  1.12; at 1.85 an MSRV-aware resolver takes 1.11. `LocalVec` implements
-  `Debug`, as a slice prints.
+  are on those budgets, and they refuse more bytes than an `Rc` holds. A
+  refused allocation aborts, as the collections of std do. The `proptest`
+  feature needs Rust 1.88 where the resolver takes proptest 1.12; at 1.85 an
+  MSRV-aware resolver takes 1.11. `schemars` needs pointer-width atomics.
+  `LocalVec` implements `Debug`, as a slice prints.
