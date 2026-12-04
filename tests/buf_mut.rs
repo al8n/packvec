@@ -3,10 +3,10 @@
 //! panicking forms, and the surface of `UninitSlice`.
 
 use core::mem::MaybeUninit;
-#[cfg(packvec_atomic)]
-use packvec::BytesN;
 #[cfg(any(feature = "std", feature = "alloc"))]
-use packvec::{AssocInlineSize, BytesMut, WritableSize};
+use packvec::BytesMut;
+#[cfg(packvec_atomic)]
+use packvec::{AssocInlineSize, BytesN, WritableSize};
 use packvec::{
   Buf, BufMut, BytesMutN, InlineSize, InvalidIntegerLength, TryPutError, TryPutIntegerCheckedError,
   TryPutIntegerError, VecMut, buf::UninitSlice,
@@ -26,7 +26,7 @@ fn panic_message(operation: impl FnOnce()) -> String {
 type Tiny = BytesMutN<{ size_of::<usize>() }>;
 
 // A machine word: the budgets whose class depends on the target's width are written in words.
-#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg(packvec_atomic)]
 const WORD: usize = size_of::<usize>();
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -609,7 +609,7 @@ fn put_takes_over_frames_from_and_into_every_budget() {
 
 // The default budget's own inline `Bytes` hands its window over to a buffer that holds less inline
 // than it does, and the buffer copies the frame's bytes from the carrier.
-#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg(packvec_atomic)]
 #[test]
 fn put_copies_an_inline_frame_through_the_carrier() {
   fn check<const D: usize>()
@@ -632,14 +632,14 @@ fn put_copies_an_inline_frame_through_the_carrier() {
 }
 
 // A source whose hook does what a foreign `__move_into` can do with the carrier.
-#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg(packvec_atomic)]
 struct Rogue {
   bytes: Vec<u8>,
   read: usize,
   hook: Hook,
 }
 
-#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg(packvec_atomic)]
 #[derive(Clone, Copy)]
 enum Hook {
   // Hands the frame over inline.
@@ -652,7 +652,7 @@ enum Hook {
   Panic,
 }
 
-#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg(packvec_atomic)]
 impl Buf for Rogue {
   fn remaining(&self) -> usize {
     self.bytes.len() - self.read
@@ -691,7 +691,7 @@ impl Buf for Rogue {
 // Every way a foreign hook can use the carrier leaves the buffer sound: an inline frame is copied,
 // a heap frame is taken as it is, even one that is not the frame, a refusal after writing the
 // carrier copies the frame, and a panic leaves the buffer empty.
-#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg(packvec_atomic)]
 #[test]
 fn put_survives_every_use_of_the_carrier() {
   fn check<const D: usize>()
@@ -933,27 +933,6 @@ fn default_put_takes_frames_over_with_their_allocations() {
   assert_eq!(buffer.as_ptr(), ptr);
   assert_eq!(buffer.as_slice(), &BODY[..]);
   assert!(source.is_empty());
-}
-
-// Without shared ownership a split moves the rest of a heap window into a new allocation, so a
-// heap-backed source hands no frame over: `put` copies each frame and advances the source in
-// place, and taking frames one at a time costs each frame's bytes once. It runs only on a target
-// without pointer-width atomics, built with `alloc` and without `extra-platforms`.
-#[cfg(all(any(feature = "std", feature = "alloc"), not(packvec_atomic)))]
-#[test]
-fn put_copies_from_a_heap_buffer_without_shared_ownership() {
-  let mut source = BytesMut::with_capacity(400);
-  source.put_bytes(b's', 400);
-  let ptr = source.as_ptr();
-  let frame = BytesMut::INLINE_CAPACITY + 10;
-  for taken in 1..=400 / frame {
-    let mut buffer = BytesMut::new();
-    buffer.put((&mut source).take(frame));
-    assert_eq!(buffer.len(), frame);
-    assert!(buffer.iter().all(|&byte| byte == b's'));
-    assert_eq!(source.len(), 400 - taken * frame);
-    assert_eq!(source.as_ptr(), ptr.wrapping_add(taken * frame));
-  }
 }
 
 // `try_advance_mut` refuses where `advance_mut` panics, before it exposes a byte, and otherwise

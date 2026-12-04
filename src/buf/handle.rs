@@ -472,12 +472,14 @@ fn put_buf<S: InlineSize, T: Buf>(
     });
   }
 
-  // An empty buffer whose storage is its own inline payload takes over the storage of a frame
-  // longer than that payload, where `src` can hand it over as it is, as `bytes::BytesMut` takes a
-  // uniquely owned frame. A shorter frame is copied inline. A heap window keeps its storage,
-  // which it may share with the windows split from it. The frame comes through
-  // `Buf::__move_into`, never through a `copy_to_bytes` of `src`, which may call `put` again with
-  // an empty buffer. A buffer at another budget takes it from the default budget's carrier.
+  // With shared ownership, an empty buffer whose storage is its own inline payload takes over the
+  // storage of a frame longer than that payload, where `src` can hand it over as it is, as
+  // `bytes::BytesMut` takes a uniquely owned frame. A shorter frame is copied inline. A heap
+  // window keeps its storage, which it may share with the windows split from it. The frame comes
+  // through `Buf::__move_into`, never through a `copy_to_bytes` of `src`, which may call `put`
+  // again with an empty buffer. A buffer at another budget takes it from the default budget's
+  // carrier. Without shared ownership every frame is copied, whatever a hook would hand over.
+  #[cfg(packvec_atomic)]
   if requested > VecMut::<u8, S>::INLINE_CAPACITY && buffer.is_empty() && buffer.is_inline() {
     if let Some(buffer) = S::as_default_vec_mut(buffer) {
       if src.__move_into(buffer, requested) {
@@ -531,8 +533,8 @@ fn put_buf<S: InlineSize, T: Buf>(
 // in the default budget's buffer, whose heap window this buffer takes over as it is. An inline
 // frame, which a default-budget `Vec` hands over to a buffer that holds less inline than it
 // does, is copied: its bytes are the frame, which `remaining_mut` was checked to hold. A buffer
-// of one or two words takes nothing over.
-#[cfg(any(feature = "std", feature = "alloc"))]
+// of one or two words takes nothing over. Only with shared ownership, as at the default budget.
+#[cfg(packvec_atomic)]
 #[inline]
 fn take_frame<S: InlineSize, T: Buf>(buffer: &mut VecMut<u8, S>, src: &mut T, len: usize) -> bool {
   if !VecMut::<u8, S>::SHARES_FRAMES {
@@ -547,12 +549,6 @@ fn take_frame<S: InlineSize, T: Buf>(buffer: &mut VecMut<u8, S>, src: &mut T, le
     Err(frame) => buffer.extend_from_slice(&frame),
   }
   true
-}
-
-#[cfg(not(any(feature = "std", feature = "alloc")))]
-#[inline(always)]
-fn take_frame<S: InlineSize, T: Buf>(_: &mut VecMut<u8, S>, _: &mut T, _: usize) -> bool {
-  false
 }
 
 /// Iterates over the remaining bytes by value, as `bytes::Bytes` does, through [`IntoIter`].
