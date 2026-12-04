@@ -10,9 +10,10 @@ use core::mem::{self, MaybeUninit};
 /// Reads from the cursor: `advance` is [`Vec::advance`], `try_advance` is [`Vec::try_advance`],
 /// and `chunk` is the remaining elements.
 ///
-/// `copy_to_bytes` splits the remaining bytes without copying them at the default budget, as
-/// `bytes::Bytes` does, since its result is a `Bytes` too. At every other budget it copies, as
-/// the conversion between budgets would.
+/// `copy_to_bytes` splits a static or heap-backed window without copying it, at every budget, as
+/// [`Vec::split_to`] splits it, and returns the frame as a [`Bytes`] on the same storage, as
+/// `bytes::Bytes` does. The frame keeps that storage alive. An inline window is copied, which
+/// allocates nothing where the frame fits the inline capacity of a `Bytes`.
 impl<S: InlineSize> Buf for Vec<u8, S> {
   #[inline]
   fn remaining(&self) -> usize {
@@ -45,6 +46,9 @@ impl<S: InlineSize> Buf for Vec<u8, S> {
     if let Some(bytes) = S::as_default_vec(self) {
       return bytes.split_to(len);
     }
+    if let Some(frame) = self.split_to_default(len) {
+      return frame;
+    }
     match Bytes::try_copy_from_slice(&self.as_slice()[..len]) {
       Ok(copy) => {
         <Vec<u8, S>>::advance(self, len);
@@ -64,6 +68,9 @@ impl<S: InlineSize> Buf for Vec<u8, S> {
     }
     if let Some(bytes) = S::as_default_vec(self) {
       return Ok(bytes.split_to(len));
+    }
+    if let Some(frame) = self.split_to_default(len) {
+      return Ok(frame);
     }
     let copy = Bytes::try_copy_from_slice(&self.as_slice()[..len])?;
     <Vec<u8, S>>::advance(self, len);

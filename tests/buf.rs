@@ -21,6 +21,9 @@ const INPUT: &[u8] = b"\xffFqrjrDqPhvTc45vvq33f6bJrUtyHESuTeklWKgYd64xgzxJwvAkpY
 // Whether a `Bytes` has shared storage, and so holds a copy past its inline capacity.
 const SHARED: bool = cfg!(packvec_atomic);
 
+// A machine word: the budgets whose class depends on the target's width are written in words.
+const WORD: usize = size_of::<usize>();
+
 // The message of the panic that `operation` raises.
 fn panic_message(operation: impl FnOnce()) -> String {
   let payload = catch_unwind(AssertUnwindSafe(operation)).expect_err("the operation panics");
@@ -408,6 +411,46 @@ mod bytes {
 mod bytes_shared {
   fn make_input(buf: &'static [u8]) -> impl Buf {
     Bytes::from(buf.to_vec())
+  }
+
+  buf_tests!(make_input, true, false);
+}
+
+// A heap window at a sparse budget, which `copy_to_bytes` splits without copying.
+#[cfg(packvec_atomic)]
+mod bytes_n_shared {
+  fn make_input(buf: &'static [u8]) -> impl Buf {
+    BytesN::<40>::try_from_vec(buf.to_vec()).unwrap()
+  }
+
+  buf_tests!(make_input, true, false);
+}
+
+// A heap window at the two-word budget, which `copy_to_bytes` splits without copying.
+#[cfg(packvec_atomic)]
+mod bytes_two_word {
+  fn make_input(buf: &'static [u8]) -> impl Buf {
+    BytesN::<{ 2 * WORD }>::try_from_vec(buf.to_vec()).unwrap()
+  }
+
+  buf_tests!(make_input, true, false);
+}
+
+// A heap window at the zero budget, which `copy_to_bytes` splits without copying.
+#[cfg(packvec_atomic)]
+mod bytes_zero_budget {
+  fn make_input(buf: &'static [u8]) -> impl Buf {
+    BytesN::<0>::try_from_vec(buf.to_vec()).unwrap()
+  }
+
+  buf_tests!(make_input, true, false);
+}
+
+// A static window at the three-word budget, which `copy_to_bytes` splits without copying, also
+// without shared ownership.
+mod bytes_n_static {
+  fn make_input(buf: &'static [u8]) -> impl Buf {
+    BytesN::<{ 3 * WORD }>::try_from_static(buf).unwrap()
   }
 
   buf_tests!(make_input, true, false);
@@ -847,26 +890,89 @@ fn try_advance_refuses_where_advance_panics() {
   assert_eq!(bytes.try_advance(3), Err(OutOfBounds::new(3, 2)));
 }
 
-// The default budget's `copy_to_bytes` splits a shared window without copying, as
-// `bytes::Bytes` does, and every other budget copies.
+// `copy_to_bytes` splits a shared window without copying at every budget, as `bytes::Bytes`
+// does: the frame is a `Bytes` on the window's storage.
 #[cfg(packvec_atomic)]
 #[test]
-fn copy_to_bytes_splits_the_default_budget_and_copies_the_others() {
-  let source = Bytes::from(INPUT.to_vec());
-  let mut buf = source.clone();
-  let head = buf.copy_to_bytes(40);
-  assert_eq!(head.as_ptr(), source.as_ptr());
-  assert_eq!(buf.as_ptr(), source.as_ptr().wrapping_add(40));
-  assert_eq!(head, INPUT[..40]);
-  let head = buf.try_copy_to_bytes(4).unwrap();
-  assert_eq!(head.as_ptr(), source.as_ptr().wrapping_add(40));
+fn copy_to_bytes_splits_heap_windows_at_every_budget() {
+  fn check<const N: usize>()
+  where
+    [u8; N]: packvec::AssocInlineSize,
+  {
+    let source = BytesN::<N>::try_from_vec(INPUT.to_vec()).unwrap();
+    let ptr = source.as_ptr();
+    let mut buf = source.clone();
+    let head = buf.copy_to_bytes(40);
+    assert_eq!(head.as_ptr(), ptr);
+    assert_eq!(buf.as_ptr(), ptr.wrapping_add(40));
+    assert_eq!(head, INPUT[..40]);
+    assert_eq!(buf, INPUT[40..]);
+    let head = buf.try_copy_to_bytes(4).unwrap();
+    assert_eq!(head.as_ptr(), ptr.wrapping_add(40));
+    let rest = buf.remaining();
+    let tail = buf.copy_to_bytes(rest);
+    assert_eq!(tail.as_ptr(), ptr.wrapping_add(44));
+    assert_eq!(tail, INPUT[44..]);
+    assert!(buf.is_empty());
+  }
+  check::<{ 4 * WORD }>();
+  check::<0>();
+  check::<{ 2 * WORD }>();
+  check::<{ 3 * WORD }>();
+  check::<{ 6 * WORD }>();
+  check::<40>();
+  check::<136>();
+}
 
-  let mut other = packvec::VecN::<u8, 0>::from(INPUT.to_vec());
-  let ptr = other.as_ptr();
-  let head = other.copy_to_bytes(40);
-  assert_ne!(head.as_ptr(), ptr);
-  assert_eq!(head, INPUT[..40]);
-  assert_eq!(other, INPUT[40..]);
+// `copy_to_bytes` splits a static window without copying at every budget that holds one, also
+// without shared ownership, at any length.
+#[test]
+fn copy_to_bytes_splits_static_windows_at_every_budget() {
+  fn check<const N: usize>()
+  where
+    [u8; N]: packvec::AssocInlineSize,
+  {
+    let mut source = BytesN::<N>::try_from_static(INPUT).unwrap();
+    let head = source.copy_to_bytes(40);
+    assert_eq!(head.as_ptr(), INPUT.as_ptr());
+    assert_eq!(head, INPUT[..40]);
+    assert_eq!(source.as_ptr(), INPUT.as_ptr().wrapping_add(40));
+    let tail = source.try_copy_to_bytes(24).unwrap();
+    assert_eq!(tail.as_ptr(), INPUT.as_ptr().wrapping_add(40));
+    assert_eq!(tail, INPUT[40..]);
+    assert!(source.is_empty());
+  }
+  check::<0>();
+  check::<{ 3 * WORD }>();
+  check::<{ 6 * WORD }>();
+  check::<40>();
+  check::<136>();
+  check::<8192>();
+}
+
+// A frame of another budget makes the default budget's allocations for the same storage: one
+// header on a raw vector's first split, and none for a later split or for the whole window.
+#[cfg(all(feature = "std", packvec_atomic))]
+#[test]
+fn vector_frames_allocate_at_every_budget_what_the_default_allocates() {
+  fn counts<const N: usize>() -> [u64; 3]
+  where
+    [u8; N]: packvec::AssocInlineSize,
+  {
+    let mut source = BytesN::<N>::try_from_vec(INPUT.to_vec()).unwrap();
+    let first = allocation_counter::measure(|| drop(source.copy_to_bytes(40)));
+    let second = allocation_counter::measure(|| drop(source.copy_to_bytes(4)));
+    let rest = source.remaining();
+    let whole = allocation_counter::measure(|| drop(source.copy_to_bytes(rest)));
+    [first.count_total, second.count_total, whole.count_total]
+  }
+  let default = counts::<{ 4 * WORD }>();
+  assert_eq!(default, [1, 0, 0]);
+  assert_eq!(counts::<0>(), default);
+  assert_eq!(counts::<{ 2 * WORD }>(), default);
+  assert_eq!(counts::<{ 3 * WORD }>(), default);
+  assert_eq!(counts::<40>(), default);
+  assert_eq!(counts::<136>(), default);
 }
 
 // A `BytesMut` frame longer than the inline capacity of `Bytes` freezes in place at the default
