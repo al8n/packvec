@@ -485,3 +485,133 @@ impl From<TryCopyToBytesError> for std::io::Error {
     Self::other(error)
   }
 }
+
+/// The reason reinterpreting a byte owner's slice as typed elements failed.
+#[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "bytemuck", feature = "zerocopy"))))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ByteOwnerErrorKind {
+  /// The target element type `T` is zero-sized and cannot reinterpret a byte slice.
+  ZeroSizedType,
+  /// The byte slice's start address does not satisfy the alignment required by `T`.
+  Misaligned,
+  /// The byte slice length is not an exact multiple of `size_of::<T>()`.
+  LengthNotMultiple,
+  /// The target handle budget is smaller than three machine words and cannot hold an owner.
+  HandleTooSmall,
+  /// The reinterpreted slice length exceeds `isize::MAX` elements.
+  LengthOverflow,
+}
+
+#[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
+impl fmt::Display for ByteOwnerErrorKind {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::ZeroSizedType => f.write_str("zero-sized element type cannot reinterpret a byte owner"),
+      Self::Misaligned => {
+        f.write_str("byte slice address is not aligned for the target element type")
+      }
+      Self::LengthNotMultiple => {
+        f.write_str("byte slice length is not a multiple of the element size")
+      }
+      Self::HandleTooSmall => {
+        f.write_str("handle budget is smaller than three words and cannot hold an owner")
+      }
+      Self::LengthOverflow => f.write_str("reinterpreted element count exceeds isize::MAX"),
+    }
+  }
+}
+
+#[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
+impl core::error::Error for ByteOwnerErrorKind {}
+
+/// Failure to reinterpret a byte owner as a typed vector handle, returning the
+/// original owner untouched alongside the [`ByteOwnerErrorKind`] reason.
+#[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "bytemuck", feature = "zerocopy"))))]
+#[derive(Clone, PartialEq, Eq)]
+pub struct ByteOwnerError<O> {
+  kind: ByteOwnerErrorKind,
+  owner: O,
+}
+
+#[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
+impl<O> ByteOwnerError<O> {
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[inline]
+  pub(crate) const fn new(kind: ByteOwnerErrorKind, owner: O) -> Self {
+    Self { kind, owner }
+  }
+
+  /// Returns the reason the typed byte-owner conversion failed.
+  #[inline]
+  pub const fn kind(&self) -> ByteOwnerErrorKind {
+    self.kind
+  }
+
+  /// Borrows the untouched owner returned with this error.
+  #[inline]
+  pub const fn owner(&self) -> &O {
+    &self.owner
+  }
+
+  /// Unwraps the untouched owner from this error.
+  #[inline]
+  pub fn into_owner(self) -> O {
+    self.owner
+  }
+}
+
+#[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
+impl<O> fmt::Debug for ByteOwnerError<O> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("ByteOwnerError")
+      .field("kind", &self.kind)
+      .finish_non_exhaustive()
+  }
+}
+
+#[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
+impl<O> fmt::Display for ByteOwnerError<O> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt::Display::fmt(&self.kind, f)
+  }
+}
+
+#[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
+impl<O> core::error::Error for ByteOwnerError<O> {}
+
+#[cfg(all(feature = "bytemuck", any(feature = "std", feature = "alloc")))]
+pub(crate) fn cast_bytemuck_bytes<T: bytemuck::AnyBitPattern>(
+  bytes: &[u8],
+) -> Result<&[T], ByteOwnerErrorKind> {
+  if size_of::<T>() == 0 {
+    return Err(ByteOwnerErrorKind::ZeroSizedType);
+  }
+  bytemuck::try_cast_slice(bytes).map_err(|err| match err {
+    bytemuck::PodCastError::TargetAlignmentGreaterAndInputNotAligned => {
+      ByteOwnerErrorKind::Misaligned
+    }
+    bytemuck::PodCastError::OutputSliceWouldHaveSlop => ByteOwnerErrorKind::LengthNotMultiple,
+    bytemuck::PodCastError::SizeMismatch | bytemuck::PodCastError::AlignmentMismatch => {
+      unreachable!("slice casts never produce scalar size or exact-alignment mismatches")
+    }
+  })
+}
+
+#[cfg(all(feature = "zerocopy", any(feature = "std", feature = "alloc")))]
+pub(crate) fn cast_zerocopy_bytes<T: zerocopy::FromBytes + zerocopy::Immutable>(
+  bytes: &[u8],
+) -> Result<&[T], ByteOwnerErrorKind> {
+  let Some(elem_size) = core::num::NonZeroUsize::new(size_of::<T>()) else {
+    return Err(ByteOwnerErrorKind::ZeroSizedType);
+  };
+  let elem_len = bytes.len() / elem_size.get();
+  match <[T] as zerocopy::FromBytes>::ref_from_bytes_with_elems(bytes, elem_len) {
+    Ok(values) => Ok(values),
+    Err(zerocopy::CastError::Alignment(_)) => Err(ByteOwnerErrorKind::Misaligned),
+    Err(zerocopy::CastError::Size(_)) => Err(ByteOwnerErrorKind::LengthNotMultiple),
+    Err(zerocopy::CastError::Validity(infallible)) => match infallible {},
+  }
+}

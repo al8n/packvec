@@ -339,6 +339,88 @@ impl<T, S: InlineSize> Vec<T, S> {
     layout.external_prefix_mut().owner = Managed::into_owner(managed);
     Ok(Self { layout })
   }
+
+  #[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
+  fn try_from_byte_owner_with<O>(
+    owner: O,
+    cast: impl FnOnce(&[u8]) -> Result<&[T], crate::error::ByteOwnerErrorKind>,
+  ) -> Result<Self, crate::error::ByteOwnerError<O>>
+  where
+    T: Sync,
+    O: AsRef<[u8]> + Send + 'static,
+  {
+    if !super::Layout::<T, S>::FITS_EXTERNAL {
+      return Err(crate::error::ByteOwnerError::new(
+        crate::error::ByteOwnerErrorKind::HandleTooSmall,
+        owner,
+      ));
+    }
+    let managed = Arc::new(Managed {
+      ops: Managed::<T, O>::OPAQUE_OPS,
+      value: owner,
+    });
+    // Project only after the owner reaches its stable address. Once projected,
+    // its value is never accessed again until final drop.
+    let result = match cast(managed.value.as_ref()) {
+      Ok(values) => super::Layout::try_external(values.as_ptr(), core::ptr::null(), values.len())
+        .ok_or(crate::error::ByteOwnerErrorKind::LengthOverflow),
+      Err(kind) => Err(kind),
+    };
+    match result {
+      Ok(mut layout) => {
+        layout.external_prefix_mut().owner = Managed::into_owner(managed);
+        Ok(Self { layout })
+      }
+      Err(kind) => Err(crate::error::ByteOwnerError::new(
+        kind,
+        Arc::try_unwrap(managed)
+          .ok()
+          .expect("owner has not been shared")
+          .value,
+      )),
+    }
+  }
+
+  /// Reinterprets a byte owner's slice as `[T]` using [`bytemuck::AnyBitPattern`]
+  /// and keeps the owner alive until the last handle or subrange drops.
+  ///
+  /// The byte slice is borrowed once after the owner reaches its final address.
+  /// Returns [`ByteOwnerError`](crate::ByteOwnerError) carrying the untouched
+  /// owner if the handle budget is smaller than three machine words, `T` is
+  /// zero-sized, the byte pointer is misaligned for `T`, the byte length is not
+  /// a multiple of `size_of::<T>()`, or the resulting element count exceeds
+  /// `isize::MAX`. Unlike [`Self::try_from_owner`], this supports backing buffers
+  /// that expose raw bytes without implementing `AsRef<[T]>`.
+  #[cfg(feature = "bytemuck")]
+  #[cfg_attr(docsrs, doc(cfg(all(packvec_atomic, feature = "bytemuck"))))]
+  pub fn try_from_bytemuck_owner<O>(owner: O) -> Result<Self, crate::error::ByteOwnerError<O>>
+  where
+    T: bytemuck::AnyBitPattern + Sync,
+    O: AsRef<[u8]> + Send + 'static,
+  {
+    Self::try_from_byte_owner_with(owner, crate::error::cast_bytemuck_bytes::<T>)
+  }
+
+  /// Reinterprets a byte owner's slice as `[T]` using [`zerocopy::FromBytes`]
+  /// and [`zerocopy::Immutable`], keeping the owner alive until the last
+  /// handle or subrange drops.
+  ///
+  /// The byte slice is borrowed once after the owner reaches its final address.
+  /// Returns [`ByteOwnerError`](crate::ByteOwnerError) carrying the untouched
+  /// owner if the handle budget is smaller than three machine words, `T` is
+  /// zero-sized, the byte pointer is misaligned for `T`, the byte length is not
+  /// a multiple of `size_of::<T>()`, or the resulting element count exceeds
+  /// `isize::MAX`. Endianness-aware unaligned types from `zerocopy::byteorder`
+  /// are accepted with single-byte alignment.
+  #[cfg(feature = "zerocopy")]
+  #[cfg_attr(docsrs, doc(cfg(all(packvec_atomic, feature = "zerocopy"))))]
+  pub fn try_from_zerocopy_owner<O>(owner: O) -> Result<Self, crate::error::ByteOwnerError<O>>
+  where
+    T: zerocopy::FromBytes + zerocopy::Immutable + Sync,
+    O: AsRef<[u8]> + Send + 'static,
+  {
+    Self::try_from_byte_owner_with(owner, crate::error::cast_zerocopy_bytes::<T>)
+  }
 }
 
 #[cfg(test)]
