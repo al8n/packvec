@@ -837,6 +837,10 @@ pub struct LocalThinVec<T> {
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
+impl<T: RefUnwindSafe> UnwindSafe for LocalThinVec<T> {}
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<T: RefUnwindSafe> RefUnwindSafe for LocalThinVec<T> {}
+#[cfg(any(feature = "std", feature = "alloc"))]
 impl<T> Unpin for LocalThinVec<T> {}
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -1105,6 +1109,7 @@ macro_rules! slice_traits {
       type Output = <[T] as Index<I>>::Output;
 
       #[inline]
+      #[track_caller]
       fn index(&self, index: I) -> &Self::Output {
         &self.as_slice()[index]
       }

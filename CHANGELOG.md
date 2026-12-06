@@ -10,8 +10,9 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 ## Unreleased
 
 - `ThinVec<T>` and `LocalThinVec<T>` add single-word, reference-counted
-  immutable slice handles (`size_of::<T>() == size_of::<usize>()`, preserving
-  `Option` niche optimization) with zero-allocation empty sentinels, `O(1)`
+  immutable slice handles (`size_of::<ThinVec<T>>() == size_of::<usize>()` and
+  `size_of::<LocalThinVec<T>>() == size_of::<usize>()`, preserving `Option`
+  niche optimization) with zero-allocation empty sentinels, `O(1)`
   `Clone`, support for non-`Copy`, zero-sized, and over-aligned elements,
   `try_*` constructors returning `TryReserveError`, and generic `serde`
   (`Serialize`/`Deserialize` via `serde_core` with zero-allocation empty
