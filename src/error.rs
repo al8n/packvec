@@ -607,7 +607,7 @@ pub(crate) fn cast_zerocopy_bytes<T: zerocopy::FromBytes + zerocopy::Immutable>(
   let Some(elem_size) = core::num::NonZeroUsize::new(size_of::<T>()) else {
     return Err(ByteOwnerErrorKind::ZeroSizedType);
   };
-  let elem_len = bytes.len() / elem_size.get();
+  let elem_len = bytes.len() / elem_size;
   match <[T] as zerocopy::FromBytes>::ref_from_bytes_with_elems(bytes, elem_len) {
     Ok(values) => Ok(values),
     Err(zerocopy::CastError::Alignment(_)) => Err(ByteOwnerErrorKind::Misaligned),

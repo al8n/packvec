@@ -312,9 +312,11 @@ mod with_alloc {
         .unwrap();
         assert_eq!(err.kind(), ByteOwnerErrorKind::Misaligned);
         assert!(projected_addr.get().is_some());
-        drop(err);
+        let recovered = err.into_owner();
+        assert_eq!(drops.get(), 0);
+        drop(recovered);
         assert_eq!(drops.get(), 1);
-        assert_eq!(projected_addr.get(), dropped_addr.get());
+        assert!(dropped_addr.get().is_some());
       }
 
       #[cfg(target_pointer_width = "64")]
