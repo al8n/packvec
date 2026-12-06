@@ -295,7 +295,7 @@ impl<T: fmt::Display + ?Sized> ToUtf8Bytes for T {
 
 /// Extension methods on [`prim@str`] producing [`Utf8Bytes`].
 ///
-/// This trait is sealed and implemented only for [`str`].
+/// This trait is sealed and implemented only for [`prim@str`].
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 pub trait StrExt: str_sealed::Sealed {

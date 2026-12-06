@@ -61,13 +61,34 @@
 //!
 //! ```compile_fail
 //! use packvec::{Bytes, Utf8Bytes};
-//! let _ = Utf8Bytes::from_utf8_unchecked(Bytes::from(&b"\xff"[..]));
+//! let _ = Utf8Bytes::from_utf8_unchecked(Bytes::from_static(b"\xff"));
+//! ```
+//!
+//! ```compile_fail
+//! use packvec::Utf8BytesMut;
+//! let mut s = Utf8BytesMut::new();
+//! let _raw: &mut [u8] = &mut *s;
+//! ```
+//!
+//! ```compile_fail
+//! use packvec::Utf8BytesMut;
+//! let mut s = Utf8BytesMut::new();
+//! unsafe { s.set_len(1); }
+//! ```
+//!
+//! ```compile_fail
+//! use packvec::Utf8BytesMut;
+//! let mut s = Utf8BytesMut::new();
+//! s.resize(8, 0_u8);
 //! ```
 
 mod bytes;
 mod bytes_mut;
 mod drain;
 mod traits;
+
+#[cfg(test)]
+mod tests;
 
 pub use bytes::{Utf8Bytes, Utf8BytesN, Utf8Vec};
 pub use bytes_mut::{Utf8BytesMut, Utf8BytesMutN, Utf8VecMut};

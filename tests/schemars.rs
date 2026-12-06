@@ -4,7 +4,9 @@
 
 #![cfg(feature = "schemars")]
 
-use packvec::{Bytes, BytesMut, BytesMutN, BytesN};
+use packvec::{
+  Bytes, BytesMut, BytesMutN, BytesN, Utf8Bytes, Utf8BytesMut, Utf8BytesMutN, Utf8BytesN,
+};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use packvec::{LocalVec, LocalVecN};
 use schemars::{JsonSchema, Schema, generate::SchemaSettings};
@@ -127,4 +129,56 @@ fn each_budget_is_its_own_definition() {
   assert!(definitions.contains_key("Bytes"));
   assert!(definitions.contains_key(&format!("BytesN{WORD}")));
   assert!(definitions.contains_key("BytesMut"));
+}
+
+fn check_utf8<T: JsonSchema>(title: &str, written: Option<usize>, read: Option<usize>) {
+  let output = schema::<T>(false);
+  assert_eq!(output.get("title"), Some(&json!(title)));
+  assert_eq!(output.get("type"), Some(&json!("string")));
+  assert_eq!(output.get("items"), None);
+  assert_eq!(
+    output.get("maxLength"),
+    written.map(|max| json!(max)).as_ref()
+  );
+
+  let input = schema::<T>(true);
+  assert_eq!(input.get("title"), Some(&json!(title)));
+  assert_eq!(input.get("type"), Some(&json!("string")));
+  assert_eq!(input.get("items"), None);
+  assert_eq!(input.get("maxLength"), read.map(|max| json!(max)).as_ref());
+}
+
+#[test]
+fn utf8_vectors_and_buffers_have_string_schemas() {
+  let read = |inline: usize| (!SHARED).then_some(inline);
+  check_utf8::<Utf8Bytes>("Utf8Bytes", None, read(Utf8Bytes::INLINE_CAPACITY));
+  check_utf8::<Utf8BytesN<0>>("Utf8BytesN0", None, read(0));
+  check_utf8::<Utf8BytesN<64>>(
+    "Utf8BytesN64",
+    None,
+    read(Utf8BytesN::<64>::INLINE_CAPACITY),
+  );
+  let one_word = Some(Utf8BytesN::<WORD>::INLINE_CAPACITY);
+  check_utf8::<Utf8BytesN<WORD>>(&format!("Utf8BytesN{WORD}"), one_word, one_word);
+
+  let mut_max = |inline: usize| (!GROWS).then_some(inline);
+  let default = mut_max(Utf8BytesMut::INLINE_CAPACITY);
+  check_utf8::<Utf8BytesMut>("Utf8BytesMut", default, default);
+  check_utf8::<Utf8BytesMutN<0>>("Utf8BytesMutN0", mut_max(0), mut_max(0));
+  let wide = mut_max(Utf8BytesMutN::<64>::INLINE_CAPACITY);
+  check_utf8::<Utf8BytesMutN<64>>("Utf8BytesMutN64", wide, wide);
+  let one_word_mut = Some(Utf8BytesMutN::<WORD>::INLINE_CAPACITY);
+  check_utf8::<Utf8BytesMutN<WORD>>(&format!("Utf8BytesMutN{WORD}"), one_word_mut, one_word_mut);
+
+  let two_word_inline = Utf8BytesN::<{ 2 * WORD }>::INLINE_CAPACITY;
+  for deserialize in [false, true] {
+    let schema = schema::<Utf8BytesN<{ 2 * WORD }>>(deserialize);
+    assert_eq!(
+      schema.get("title"),
+      Some(&json!(format!("Utf8BytesN{}", 2 * WORD)))
+    );
+    let max = schema.get("maxLength").and_then(Value::as_u64).unwrap();
+    assert_eq!(max > two_word_inline as u64, SHARED);
+    assert!(max >= two_word_inline as u64);
+  }
 }

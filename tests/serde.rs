@@ -6,7 +6,10 @@
 #![cfg(feature = "serde")]
 
 use core::fmt;
-use packvec::{Bytes, BytesMut, BytesMutN, BytesN, TryPutError, TryReserveError};
+use packvec::{
+  Bytes, BytesMut, BytesMutN, BytesN, TryPutError, TryReserveError, Utf8Bytes, Utf8BytesMut,
+  Utf8BytesMutN, Utf8BytesN,
+};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use packvec::{InlineSize, LocalVec};
 use serde_core::{Deserialize, Serialize};
@@ -233,4 +236,108 @@ fn local_vectors() {
     round_trip(&Local::<packvec::typenum::U0>::new(text), text);
     round_trip(&Local::<packvec::typenum::U64>::new(text), text);
   }
+}
+
+fn utf8_round_trip<T>(value: &T, text: &'static str)
+where
+  T: Serialize + for<'de> Deserialize<'de> + PartialEq + fmt::Debug,
+{
+  let bytes = text.as_bytes();
+  assert_tokens(value, &[Token::Str(text)]);
+  assert_de_tokens(value, &[Token::BorrowedStr(text)]);
+  assert_de_tokens(value, &[Token::String(text)]);
+  assert_de_tokens(value, &[Token::Bytes(bytes)]);
+  assert_de_tokens(value, &[Token::BorrowedBytes(bytes)]);
+  assert_de_tokens(value, &[Token::ByteBuf(bytes)]);
+
+  let json = serde_json::to_string(value).unwrap();
+  assert_eq!(json, serde_json::to_string(text).unwrap());
+  assert_eq!(serde_json::from_str::<T>(&json).unwrap(), *value);
+}
+
+fn utf8_refuses<T>(text: &'static str, error: TryPutError)
+where
+  T: for<'de> Deserialize<'de>,
+{
+  let bytes = text.as_bytes();
+  let message = error.to_string();
+  assert_de_tokens_error::<T>(&[Token::Str(text)], &message);
+  assert_de_tokens_error::<T>(&[Token::BorrowedStr(text)], &message);
+  assert_de_tokens_error::<T>(&[Token::String(text)], &message);
+  assert_de_tokens_error::<T>(&[Token::Bytes(bytes)], &message);
+  assert_de_tokens_error::<T>(&[Token::BorrowedBytes(bytes)], &message);
+  assert_de_tokens_error::<T>(&[Token::ByteBuf(bytes)], &message);
+
+  let json = serde_json::to_string(text).unwrap();
+  assert!(serde_json::from_str::<T>(&json).is_err());
+}
+
+fn utf8_rejects_invalid_bytes<T>()
+where
+  T: for<'de> Deserialize<'de>,
+{
+  const MSG: &str = "invalid value: byte array, expected a string";
+  for invalid in [&[0xff_u8, 0xfe][..], &[0xf0, 0x9f, 0xa6][..]] {
+    assert_de_tokens_error::<T>(&[Token::Bytes(invalid)], MSG);
+    assert_de_tokens_error::<T>(&[Token::BorrowedBytes(invalid)], MSG);
+    assert_de_tokens_error::<T>(&[Token::ByteBuf(invalid)], MSG);
+  }
+}
+
+macro_rules! utf8_budget {
+  ($name:ident, $bytes:expr) => {
+    mod $name {
+      use super::*;
+
+      #[test]
+      fn vectors() {
+        for text in ["", SHORT, "aéb🦀", LONG] {
+          match Utf8BytesN::<{ $bytes }>::try_copy_from_str(text) {
+            Ok(value) => utf8_round_trip(&value, text),
+            Err(error) => utf8_refuses::<Utf8BytesN<{ $bytes }>>(text, error),
+          }
+        }
+        utf8_rejects_invalid_bytes::<Utf8BytesN<{ $bytes }>>();
+      }
+
+      #[test]
+      fn buffers() {
+        for text in ["", SHORT, "aéb🦀", LONG] {
+          match Utf8BytesMutN::<{ $bytes }>::try_copy_from_str(text) {
+            Ok(value) => utf8_round_trip(&value, text),
+            Err(TryReserveError::Bounded(error)) => {
+              utf8_refuses::<Utf8BytesMutN<{ $bytes }>>(text, error)
+            }
+            Err(error) => panic!("{error}"),
+          }
+        }
+        utf8_rejects_invalid_bytes::<Utf8BytesMutN<{ $bytes }>>();
+      }
+    }
+  };
+}
+
+utf8_budget!(utf8_default_budget, 4 * WORD);
+utf8_budget!(utf8_one_word, WORD);
+utf8_budget!(utf8_two_words, 2 * WORD);
+utf8_budget!(utf8_zero, 0);
+utf8_budget!(utf8_wide, 64);
+
+#[test]
+fn utf8_long_input_and_static_serialization() {
+  let json = serde_json::to_string(LONG).unwrap();
+  let shared = cfg!(packvec_atomic);
+  let grows = cfg!(any(feature = "std", feature = "alloc"));
+  assert_eq!(serde_json::from_str::<Utf8Bytes>(&json).is_ok(), shared);
+  assert_eq!(serde_json::from_str::<Utf8BytesN<0>>(&json).is_ok(), shared);
+  assert_eq!(serde_json::from_str::<Utf8BytesMut>(&json).is_ok(), grows);
+  assert_eq!(
+    serde_json::from_str::<Utf8BytesMutN<0>>(&json).is_ok(),
+    grows
+  );
+  assert!(serde_json::from_str::<Utf8BytesMutN<WORD>>(&json).is_err());
+
+  let static_val = Utf8Bytes::from_static(LONG);
+  assert_ser_tokens(&static_val, &[Token::Str(LONG)]);
+  assert_eq!(serde_json::to_string(&static_val).unwrap(), json);
 }
