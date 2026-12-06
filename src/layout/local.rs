@@ -221,6 +221,12 @@ impl<T, S: InlineSize> LocalVec<T, S> {
         owner,
       ));
     }
+    if size_of::<T>() == 0 {
+      return Err(crate::error::ByteOwnerError::new(
+        crate::error::ByteOwnerErrorKind::ZeroSizedType,
+        owner,
+      ));
+    }
     let managed = Rc::new(LocalManaged {
       ops: LocalManaged::<O>::OPS,
       value: owner,

@@ -358,6 +358,12 @@ impl<T, S: InlineSize> Vec<T, S> {
         owner,
       ));
     }
+    if size_of::<T>() == 0 {
+      return Err(crate::error::ByteOwnerError::new(
+        crate::error::ByteOwnerErrorKind::ZeroSizedType,
+        owner,
+      ));
+    }
     let managed = Arc::new(Managed {
       ops: Managed::<T, O>::OPAQUE_OPS,
       value: owner,
