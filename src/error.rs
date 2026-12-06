@@ -615,3 +615,319 @@ pub(crate) fn cast_zerocopy_bytes<T: zerocopy::FromBytes + zerocopy::Immutable>(
     Err(zerocopy::CastError::Validity(infallible)) => match infallible {},
   }
 }
+
+/// A byte index that does not lie on a UTF-8 character boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InvalidCharBoundary {
+  index: usize,
+}
+
+impl InvalidCharBoundary {
+  /// Creates the error for a byte `index` that is not a UTF-8 character boundary.
+  #[inline]
+  pub const fn new(index: usize) -> Self {
+    Self { index }
+  }
+
+  /// Returns the byte index that was not on a UTF-8 character boundary.
+  #[inline]
+  pub const fn index(&self) -> usize {
+    self.index
+  }
+}
+
+impl fmt::Display for InvalidCharBoundary {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(
+      f,
+      "index {} does not lie on a UTF-8 character boundary",
+      self.index
+    )
+  }
+}
+
+impl core::error::Error for InvalidCharBoundary {}
+
+#[cfg(feature = "std")]
+impl From<InvalidCharBoundary> for std::io::Error {
+  fn from(error: InvalidCharBoundary) -> Self {
+    Self::new(std::io::ErrorKind::InvalidInput, error)
+  }
+}
+
+/// The error of a UTF-8 index or range operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Utf8IndexError {
+  /// An endpoint does not lie on a UTF-8 character boundary.
+  InvalidCharBoundary(InvalidCharBoundary),
+  /// A single byte index was outside the visible bounds.
+  IndexOutOfBounds(OutOfBounds),
+  /// A byte range was reversed, overflowed `usize`, or ended past the visible bounds.
+  RangeOutOfBounds(RangeOutOfBounds),
+}
+
+impl fmt::Display for Utf8IndexError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::InvalidCharBoundary(error) => fmt::Display::fmt(error, f),
+      Self::IndexOutOfBounds(error) => fmt::Display::fmt(error, f),
+      Self::RangeOutOfBounds(error) => fmt::Display::fmt(error, f),
+    }
+  }
+}
+
+impl core::error::Error for Utf8IndexError {
+  fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+    match self {
+      Self::InvalidCharBoundary(error) => Some(error),
+      Self::IndexOutOfBounds(error) => Some(error),
+      Self::RangeOutOfBounds(error) => Some(error),
+    }
+  }
+}
+
+impl From<InvalidCharBoundary> for Utf8IndexError {
+  fn from(error: InvalidCharBoundary) -> Self {
+    Self::InvalidCharBoundary(error)
+  }
+}
+
+impl From<OutOfBounds> for Utf8IndexError {
+  fn from(error: OutOfBounds) -> Self {
+    Self::IndexOutOfBounds(error)
+  }
+}
+
+impl From<RangeOutOfBounds> for Utf8IndexError {
+  fn from(error: RangeOutOfBounds) -> Self {
+    Self::RangeOutOfBounds(error)
+  }
+}
+
+#[cfg(feature = "std")]
+impl From<Utf8IndexError> for std::io::Error {
+  fn from(error: Utf8IndexError) -> Self {
+    Self::new(std::io::ErrorKind::InvalidInput, error)
+  }
+}
+
+/// The error of a UTF-8 buffer editing operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Utf8EditError {
+  /// The requested byte index or range is invalid.
+  Index(Utf8IndexError),
+  /// The handle could not make room for the result.
+  Capacity(TryReserveError),
+}
+
+impl fmt::Display for Utf8EditError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::Index(error) => fmt::Display::fmt(error, f),
+      Self::Capacity(error) => fmt::Display::fmt(error, f),
+    }
+  }
+}
+
+impl core::error::Error for Utf8EditError {
+  fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+    match self {
+      Self::Index(error) => Some(error),
+      Self::Capacity(error) => Some(error),
+    }
+  }
+}
+
+impl From<Utf8IndexError> for Utf8EditError {
+  fn from(error: Utf8IndexError) -> Self {
+    Self::Index(error)
+  }
+}
+
+impl From<InvalidCharBoundary> for Utf8EditError {
+  fn from(error: InvalidCharBoundary) -> Self {
+    Self::Index(error.into())
+  }
+}
+
+impl From<OutOfBounds> for Utf8EditError {
+  fn from(error: OutOfBounds) -> Self {
+    Self::Index(error.into())
+  }
+}
+
+impl From<RangeOutOfBounds> for Utf8EditError {
+  fn from(error: RangeOutOfBounds) -> Self {
+    Self::Index(error.into())
+  }
+}
+
+impl From<TryReserveError> for Utf8EditError {
+  fn from(error: TryReserveError) -> Self {
+    Self::Capacity(error)
+  }
+}
+
+impl From<TryPutError> for Utf8EditError {
+  fn from(error: TryPutError) -> Self {
+    Self::Capacity(error.into())
+  }
+}
+
+/// The error of fallible formatting via `try_write_fmt` on a byte or UTF-8 buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Utf8FormatError {
+  /// Formatting exceeded capacity limits, overflowed `isize::MAX`, or failed to allocate.
+  Capacity(TryReserveError),
+  /// The formatter returned an error unrelated to capacity.
+  Formatter(core::fmt::Error),
+}
+
+impl fmt::Display for Utf8FormatError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::Capacity(error) => fmt::Display::fmt(error, f),
+      Self::Formatter(error) => fmt::Display::fmt(error, f),
+    }
+  }
+}
+
+impl core::error::Error for Utf8FormatError {
+  fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+    match self {
+      Self::Capacity(error) => Some(error),
+      Self::Formatter(error) => Some(error),
+    }
+  }
+}
+
+impl From<TryReserveError> for Utf8FormatError {
+  fn from(error: TryReserveError) -> Self {
+    Self::Capacity(error)
+  }
+}
+
+impl From<TryPutError> for Utf8FormatError {
+  fn from(error: TryPutError) -> Self {
+    Self::Capacity(error.into())
+  }
+}
+
+impl From<core::fmt::Error> for Utf8FormatError {
+  fn from(error: core::fmt::Error) -> Self {
+    Self::Formatter(error)
+  }
+}
+
+/// An owned byte container that failed UTF-8 validation.
+///
+/// The original bytes are retained so callers can inspect or recover the
+/// exact input without copying or changing its storage strategy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FromUtf8Error<B> {
+  bytes: B,
+  error: core::str::Utf8Error,
+}
+
+impl<B> FromUtf8Error<B> {
+  #[inline]
+  pub(crate) const fn new(bytes: B, error: core::str::Utf8Error) -> Self {
+    Self { bytes, error }
+  }
+
+  /// Returns the UTF-8 validation error.
+  #[inline]
+  pub const fn utf8_error(&self) -> core::str::Utf8Error {
+    self.error
+  }
+
+  /// Recovers the original bytes.
+  #[inline]
+  pub fn into_bytes(self) -> B {
+    self.bytes
+  }
+}
+
+impl<B> FromUtf8Error<B>
+where
+  B: AsRef<[u8]>,
+{
+  /// Returns the original bytes without consuming the error.
+  #[inline]
+  pub fn as_bytes(&self) -> &[u8] {
+    self.bytes.as_ref()
+  }
+}
+
+impl<B> fmt::Display for FromUtf8Error<B> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "invalid UTF-8: {}", self.error)
+  }
+}
+
+impl<B: fmt::Debug> core::error::Error for FromUtf8Error<B> {
+  fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+    Some(&self.error)
+  }
+}
+
+#[cfg(feature = "std")]
+impl<B: fmt::Debug + Send + Sync + 'static> From<FromUtf8Error<B>> for std::io::Error {
+  fn from(error: FromUtf8Error<B>) -> Self {
+    Self::new(std::io::ErrorKind::InvalidData, error)
+  }
+}
+
+/// The error of converting a raw byte slice into a UTF-8 handle.
+///
+/// Combines UTF-8 validation and handle-capacity errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FromBytesError {
+  /// The bytes are not valid UTF-8.
+  InvalidUtf8(core::str::Utf8Error),
+  /// The handle could not make room for the validated text.
+  Capacity(TryReserveError),
+}
+
+impl fmt::Display for FromBytesError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::InvalidUtf8(error) => write!(f, "invalid UTF-8: {error}"),
+      Self::Capacity(error) => fmt::Display::fmt(error, f),
+    }
+  }
+}
+
+impl core::error::Error for FromBytesError {
+  fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+    match self {
+      Self::InvalidUtf8(error) => Some(error),
+      Self::Capacity(error) => Some(error),
+    }
+  }
+}
+
+impl From<core::str::Utf8Error> for FromBytesError {
+  fn from(error: core::str::Utf8Error) -> Self {
+    Self::InvalidUtf8(error)
+  }
+}
+
+impl From<TryReserveError> for FromBytesError {
+  fn from(error: TryReserveError) -> Self {
+    Self::Capacity(error)
+  }
+}
+
+impl From<TryPutError> for FromBytesError {
+  fn from(error: TryPutError) -> Self {
+    Self::Capacity(error.into())
+  }
+}
+
+#[cfg(feature = "std")]
+impl From<FromBytesError> for std::io::Error {
+  fn from(error: FromBytesError) -> Self {
+    Self::new(std::io::ErrorKind::InvalidInput, error)
+  }
+}
