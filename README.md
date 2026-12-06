@@ -444,6 +444,34 @@ type with shorter reference lifetimes. When the budget is still a generic
 `S: InlineSize`, Rust can shorten the lifetime of a borrowed view returned by
 `as_slice()`, but cannot prove the same conversion for the whole mutable handle.
 
+## Thin immutable slices (`ThinVec<T>`)
+
+`ThinVec<T>` is a single-word, reference-counted immutable slice handle with
+null-pointer niche optimization: `size_of::<ThinVec<T>>()` and
+`size_of::<Option<ThinVec<T>>>()` are both one machine word (`size_of::<usize>()`).
+Empty handles (`ThinVec::empty()`, `ThinVec::new()`, `Default::default()`, and empty
+conversions) use a tagged sentinel with zero heap allocations and zero atomic
+operations, and work with only `core`. With shared ownership (`alloc` or `std` on
+targets with pointer-width atomics, or `extra-platforms`), non-empty handles store
+an atomic reference count, length, and elements in a single heap allocation for any
+element type, including non-`Copy`, zero-sized, and over-aligned elements.
+
+```rust
+# #[cfg(all(any(feature = "std", feature = "alloc"), any(target_has_atomic = "ptr", feature = "extra-platforms")))]
+# {
+use packvec::ThinVec;
+
+let empty = ThinVec::<String>::empty();
+assert!(empty.is_empty());
+assert_eq!(empty.strong_count(), 0);
+
+let values = ThinVec::from(["one".to_owned(), "two".to_owned()]);
+let peer = values.clone();
+assert_eq!(values.strong_count(), 2);
+assert_eq!(peer.as_slice(), ["one", "two"]);
+# }
+```
+
 ## Features and targets
 
 The default `std` feature and the optional `alloc` feature support vector-backed
