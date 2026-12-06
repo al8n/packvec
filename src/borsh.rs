@@ -1,7 +1,7 @@
 //! `BorshSerialize` and `BorshDeserialize` for the byte handles, as smol-bytes implements them: the
 //! bytes as borsh writes a `[u8]`, a little-endian `u32` length and then the bytes.
 
-use crate::{InlineSize, Vec, VecMut, WritableSize};
+use crate::{InlineSize, Utf8Vec, Utf8VecMut, Vec, VecMut, WritableSize};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use crate::{
   LocalVec,
@@ -130,8 +130,56 @@ fn read<R: Read, S: WritableSize<u8>>(reader: &mut R, len: usize) -> Result<VecM
   Ok(bytes)
 }
 
-// The error of a length that the handle cannot hold. It carries no message, so that it allocates
-// nothing.
+// The error of a length that the handle cannot hold, or bytes that fail UTF-8 validation. It
+// carries no message, so that it allocates nothing.
 fn too_long() -> Error {
   ErrorKind::InvalidData.into()
+}
+
+/// Writes the UTF-8 contents as borsh writes a `str`: a `u32` byte length, then the UTF-8 bytes.
+impl<S: InlineSize> BorshSerialize for Utf8Vec<S> {
+  #[inline]
+  fn serialize<W: Write>(&self, writer: &mut W) -> Result<()> {
+    self.as_str().serialize(writer)
+  }
+}
+
+/// Writes the UTF-8 contents as borsh writes a `str`: a `u32` byte length, then the UTF-8 bytes.
+impl<S: InlineSize> BorshSerialize for Utf8VecMut<S> {
+  #[inline]
+  fn serialize<W: Write>(&self, writer: &mut W) -> Result<()> {
+    self.as_str().serialize(writer)
+  }
+}
+
+/// Reads a `u32` byte length and that many UTF-8 bytes into [`Utf8Vec`].
+///
+/// Lengths exceeding the budget's copy limit are rejected with [`ErrorKind::InvalidData`] before
+/// any payload bytes are read. Invalid UTF-8 payloads are likewise rejected with
+/// [`ErrorKind::InvalidData`].
+impl<S: WritableSize<u8>> BorshDeserialize for Utf8Vec<S> {
+  fn deserialize_reader<R: Read>(reader: &mut R) -> Result<Self> {
+    let len = length(reader, Self::copy_limit())?;
+    let bytes = read::<R, S>(reader, len)?;
+    let utf8 = Utf8VecMut::from_utf8(bytes).map_err(|_| too_long())?;
+    utf8.try_freeze().map_err(|_| too_long())
+  }
+}
+
+/// Reads a `u32` byte length and that many UTF-8 bytes into [`Utf8VecMut`].
+///
+/// Lengths exceeding the budget's limit are rejected with [`ErrorKind::InvalidData`] before any
+/// payload bytes are read. Invalid UTF-8 payloads are likewise rejected with
+/// [`ErrorKind::InvalidData`].
+impl<S: WritableSize<u8>> BorshDeserialize for Utf8VecMut<S> {
+  fn deserialize_reader<R: Read>(reader: &mut R) -> Result<Self> {
+    let limit = if VecMut::<u8, S>::GROWS {
+      ALLOCATION_LIMIT
+    } else {
+      Self::INLINE_CAPACITY
+    };
+    let len = length(reader, limit)?;
+    let bytes = read::<R, S>(reader, len)?;
+    Self::from_utf8(bytes).map_err(|_| too_long())
+  }
 }
