@@ -1,6 +1,6 @@
 use super::*;
 use core::cmp::Ordering::Equal;
-#[cfg(packvec_atomic)]
+#[cfg(any(feature = "std", feature = "alloc"))]
 use core::cmp::Ordering::{Greater, Less};
 
 #[repr(align(64))]
@@ -33,6 +33,13 @@ fn layout_is_one_word_and_preserves_option_niche() {
     assert_eq!(align_of::<ThinVec<T>>(), align_of::<usize>());
     assert_eq!(size_of::<Option<ThinVec<T>>>(), size_of::<usize>());
     assert_eq!(align_of::<Option<ThinVec<T>>>(), align_of::<usize>());
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    {
+      assert_eq!(size_of::<LocalThinVec<T>>(), size_of::<usize>());
+      assert_eq!(align_of::<LocalThinVec<T>>(), align_of::<usize>());
+      assert_eq!(size_of::<Option<LocalThinVec<T>>>(), size_of::<usize>());
+      assert_eq!(align_of::<Option<LocalThinVec<T>>>(), align_of::<usize>());
+    }
   }
 
   check::<u8>();
@@ -46,7 +53,8 @@ fn layout_is_one_word_and_preserves_option_niche() {
   check::<std::string::String>();
 
   // Verify the null niche for `None` and the sentinel address `1` for `Some(empty)`.
-  // SAFETY: `Option<ThinVec<u8>>` is `#[repr(transparent)]`-backed by `NonNull<()>`.
+  // SAFETY: `Option<ThinVec<u8>>` and `Option<LocalThinVec<u8>>` are `#[repr(transparent)]`
+  // wrappers over `NonNull<()>`.
   unsafe {
     let none: Option<ThinVec<u8>> = None;
     let some_empty: Option<ThinVec<u8>> = Some(ThinVec::empty());
@@ -55,6 +63,20 @@ fn layout_is_one_word_and_preserves_option_niche() {
       core::mem::transmute::<Option<ThinVec<u8>>, usize>(some_empty),
       1
     );
+
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    {
+      let local_none: Option<LocalThinVec<u8>> = None;
+      let local_some_empty: Option<LocalThinVec<u8>> = Some(LocalThinVec::empty());
+      assert_eq!(
+        core::mem::transmute::<Option<LocalThinVec<u8>>, usize>(local_none),
+        0
+      );
+      assert_eq!(
+        core::mem::transmute::<Option<LocalThinVec<u8>>, usize>(local_some_empty),
+        1
+      );
+    }
   }
 }
 
@@ -310,16 +332,16 @@ fn supports_zst_over_aligned_and_aligned_zst_elements() {
 #[test]
 fn rejects_oversized_layouts_with_capacity_overflow() {
   assert_eq!(
-    block_layout::<()>(0),
+    block_layout::<(), AtomicUsize>(0),
     Err(TryReserveError::CapacityOverflow)
   );
-  assert!(block_layout::<()>(isize::MAX as usize).is_ok());
+  assert!(block_layout::<(), AtomicUsize>(isize::MAX as usize).is_ok());
   assert_eq!(
-    block_layout::<()>(isize::MAX as usize + 1),
+    block_layout::<(), AtomicUsize>(isize::MAX as usize + 1),
     Err(TryReserveError::CapacityOverflow)
   );
   assert_eq!(
-    block_layout::<u8>(isize::MAX as usize),
+    block_layout::<u8, AtomicUsize>(isize::MAX as usize),
     Err(TryReserveError::CapacityOverflow)
   );
 
@@ -685,4 +707,300 @@ fn converts_zero_copy_into_default_vec() {
   assert_eq!(DROPS.load(AtomicOrdering::SeqCst), before);
   drop(sub);
   assert_eq!(DROPS.load(AtomicOrdering::SeqCst), before + 2);
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[derive(Debug)]
+struct LocalDropCounter<'a>(&'a Cell<usize>);
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl Drop for LocalDropCounter<'_> {
+  fn drop(&mut self) {
+    self.0.set(self.0.get() + 1);
+  }
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn local_empty_constructors_and_operations_do_not_allocate() {
+  let allocations = allocation_counter::measure(|| {
+    let empty = LocalThinVec::<u32>::empty();
+    let new = LocalThinVec::<u32>::new();
+    let default = LocalThinVec::<u32>::default();
+    let from_vec = LocalThinVec::<u32>::from(StdVec::new());
+    let from_box = LocalThinVec::<u32>::from(Box::<[u32]>::from([]));
+    let from_array = LocalThinVec::<u32>::from([]);
+    let from_slice = LocalThinVec::<u32>::from_slice(&[]);
+    let try_from_slice = LocalThinVec::<u32>::try_from_slice(&[]).unwrap();
+    let from_exact = LocalThinVec::<u32>::from_exact_iter(core::iter::empty());
+    let try_from_exact = LocalThinVec::<u32>::try_from_exact_iter(core::iter::empty()).unwrap();
+    let try_from_iter = LocalThinVec::<u32>::try_from_iter(core::iter::empty()).unwrap();
+    let try_from_filtered = LocalThinVec::<u32>::try_from_iter((0..5).filter(|_| false)).unwrap();
+    let from_iter: LocalThinVec<u32> = core::iter::empty().collect();
+    let mut clone = from_iter.clone();
+    let taken = clone.take();
+    assert!(taken.is_empty());
+
+    for handle in [
+      &empty,
+      &new,
+      &default,
+      &from_vec,
+      &from_box,
+      &from_array,
+      &from_slice,
+      &try_from_slice,
+      &from_exact,
+      &try_from_exact,
+      &try_from_iter,
+      &try_from_filtered,
+      &from_iter,
+      &clone,
+    ] {
+      assert!(handle.is_empty());
+      assert_eq!(handle.strong_count(), 0);
+      assert!(LocalThinVec::ptr_eq(handle, &empty));
+    }
+  });
+  assert_eq!(allocations.count_total, 0);
+
+  let spare_vec = StdVec::<u32>::with_capacity(16);
+  let from_spare = LocalThinVec::from(spare_vec);
+  assert!(from_spare.is_empty());
+  assert_eq!(from_spare.strong_count(), 0);
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[test]
+fn local_thin_vec_supports_cell_refcounts_zst_over_aligned_and_traits() {
+  const EMPTY: LocalThinVec<u32> = LocalThinVec::empty();
+  const NEW: LocalThinVec<u32> = LocalThinVec::new();
+  assert!(EMPTY.is_empty());
+  assert!(LocalThinVec::ptr_eq(&EMPTY, &NEW));
+  assert!(core::mem::needs_drop::<LocalThinVec<u8>>());
+
+  let drops = Cell::new(0);
+  let mut local = LocalThinVec::from([
+    LocalDropCounter(&drops),
+    LocalDropCounter(&drops),
+    LocalDropCounter(&drops),
+  ]);
+  assert_eq!(local.len(), 3);
+  assert_eq!(local.strong_count(), 1);
+  let clone_a = local.clone();
+  let clone_b = clone_a.clone();
+  assert!(LocalThinVec::ptr_eq(&local, &clone_a));
+  assert_eq!(local.strong_count(), 3);
+  assert_eq!(drops.get(), 0);
+
+  let taken = local.take();
+  assert!(local.is_empty());
+  assert_eq!(local.strong_count(), 0);
+  assert_eq!(taken.strong_count(), 3);
+  drop(taken);
+  assert_eq!(clone_a.strong_count(), 2);
+  assert_eq!(drops.get(), 0);
+  drop(clone_a);
+  assert_eq!(clone_b.strong_count(), 1);
+  drop(clone_b);
+  assert_eq!(drops.get(), 3);
+
+  // Supports Rc, Cell, borrowed local data, ZSTs, and over-aligned elements.
+  let shared_cell = Rc::new(Cell::new(10usize));
+  let cells = LocalThinVec::from([Rc::clone(&shared_cell), Rc::clone(&shared_cell)]);
+  cells[0].set(25);
+  assert_eq!(shared_cell.get(), 25);
+  assert_eq!(Rc::strong_count(&shared_cell), 3);
+  drop(cells);
+  assert_eq!(Rc::strong_count(&shared_cell), 1);
+
+  let aligned = LocalThinVec::from([OverAligned(5), OverAligned(9)]);
+  assert_eq!(
+    aligned.as_slice().as_ptr().addr() % align_of::<OverAligned>(),
+    0
+  );
+  assert_eq!(aligned, [OverAligned(5), OverAligned(9)]);
+
+  let aligned_zst = LocalThinVec::from([AlignedZst; 4]);
+  assert_eq!(aligned_zst.len(), 4);
+  assert_eq!(
+    aligned_zst.as_slice().as_ptr().addr() % align_of::<AlignedZst>(),
+    0
+  );
+  assert_eq!(
+    LocalThinVec::<()>::try_from_exact_iter(core::iter::repeat_n((), isize::MAX as usize + 1)),
+    Err(TryReserveError::CapacityOverflow)
+  );
+  assert_eq!(
+    LocalThinVec::<()>::try_from_iter(core::iter::repeat_n((), isize::MAX as usize + 1)),
+    Err(TryReserveError::CapacityOverflow)
+  );
+  assert_eq!(
+    LocalThinVec::<u8>::try_from_iter(core::iter::repeat_n(7u8, usize::MAX)),
+    Err(TryReserveError::CapacityOverflow)
+  );
+
+  // NaN, cross-type comparisons (including LocalVec), covariance, and Unpin.
+  let nan = LocalThinVec::from([f64::NAN]);
+  let nan_clone = nan.clone();
+  assert!(LocalThinVec::ptr_eq(&nan, &nan_clone));
+  assert_ne!(nan, nan_clone);
+  assert_eq!(nan.partial_cmp(&nan_clone), None);
+
+  let a = LocalThinVec::from([1u16, 2, 3]);
+  let b = LocalThinVec::from_slice(&[1u16, 2, 4]);
+  assert_eq!(a.partial_cmp(&b), Some(Less));
+  assert_eq!(b.cmp(&a), Greater);
+  assert_eq!(a.partial_cmp(&[1u16, 2, 3][..]), Some(Equal));
+  let rc_slice: Rc<[u16]> = Rc::from([1u16, 2, 3]);
+  let local_vec = crate::LocalVec::from_rc(rc_slice);
+  assert!(a == local_vec);
+  assert!(local_vec == a);
+  assert_eq!(a.partial_cmp(&local_vec), Some(Equal));
+  assert_eq!(local_vec.partial_cmp(&a), Some(Equal));
+  assert_eq!(
+    block_layout::<(), Cell<usize>>(0),
+    Err(TryReserveError::CapacityOverflow)
+  );
+  assert!(block_layout::<(), Cell<usize>>(isize::MAX as usize).is_ok());
+  #[cfg(packvec_atomic)]
+  {
+    let thin = ThinVec::from([1u16, 2, 3]);
+    assert_eq!(a, thin);
+    assert_eq!(thin, a);
+    assert!(local_vec == thin);
+    assert!(thin == local_vec);
+    assert_eq!(local_vec.partial_cmp(&thin), Some(Equal));
+    assert_eq!(thin.partial_cmp(&local_vec), Some(Equal));
+  }
+
+  type Any = for<'a> fn(&'a str) -> &'a str;
+  type Static = fn(&'static str) -> &'static str;
+  fn id(s: &str) -> &str {
+    s
+  }
+  let covariant: LocalThinVec<Any> = LocalThinVec::from([id as Any]);
+  let narrowed: LocalThinVec<Static> = covariant;
+  assert_eq!(narrowed[0]("local"), "local");
+
+  fn assert_unpin<T: Unpin>() {}
+  assert_unpin::<LocalThinVec<core::marker::PhantomPinned>>();
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn local_thin_vec_unwind_safety_during_construction_and_drop() {
+  use std::panic::{AssertUnwindSafe, catch_unwind};
+
+  struct BombOnClone<'a> {
+    drops: &'a Cell<usize>,
+    panic_on_clone: bool,
+  }
+
+  impl Clone for BombOnClone<'_> {
+    fn clone(&self) -> Self {
+      if self.panic_on_clone {
+        panic!("local clone panic");
+      }
+      Self {
+        drops: self.drops,
+        panic_on_clone: false,
+      }
+    }
+  }
+
+  impl Drop for BombOnClone<'_> {
+    fn drop(&mut self) {
+      self.drops.set(self.drops.get() + 1);
+    }
+  }
+
+  let drops = Cell::new(0);
+  let source = [
+    BombOnClone {
+      drops: &drops,
+      panic_on_clone: false,
+    },
+    BombOnClone {
+      drops: &drops,
+      panic_on_clone: true,
+    },
+    BombOnClone {
+      drops: &drops,
+      panic_on_clone: false,
+    },
+  ];
+  assert!(catch_unwind(AssertUnwindSafe(|| LocalThinVec::try_from_slice(&source))).is_err());
+  assert_eq!(drops.get(), 1);
+  drop(source);
+  assert_eq!(drops.get(), 4);
+
+  struct ShortLocalIter<'a> {
+    drops: &'a Cell<usize>,
+    yielded: usize,
+  }
+
+  impl<'a> Iterator for ShortLocalIter<'a> {
+    type Item = LocalDropCounter<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+      if self.yielded < 2 {
+        self.yielded += 1;
+        Some(LocalDropCounter(self.drops))
+      } else {
+        None
+      }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+      let rem = 4 - self.yielded;
+      (rem, Some(rem))
+    }
+  }
+
+  impl ExactSizeIterator for ShortLocalIter<'_> {}
+
+  let drops = Cell::new(0);
+  assert!(
+    catch_unwind(AssertUnwindSafe(|| {
+      LocalThinVec::try_from_exact_iter(ShortLocalIter {
+        drops: &drops,
+        yielded: 0,
+      })
+    }))
+    .is_err()
+  );
+  assert_eq!(drops.get(), 2);
+
+  struct BombOnDrop<'a> {
+    drops: &'a Cell<usize>,
+    panic: bool,
+  }
+
+  impl Drop for BombOnDrop<'_> {
+    fn drop(&mut self) {
+      self.drops.set(self.drops.get() + 1);
+      if self.panic {
+        panic!("local drop panic");
+      }
+    }
+  }
+
+  let drops = Cell::new(0);
+  let local = LocalThinVec::from([
+    BombOnDrop {
+      drops: &drops,
+      panic: false,
+    },
+    BombOnDrop {
+      drops: &drops,
+      panic: true,
+    },
+    BombOnDrop {
+      drops: &drops,
+      panic: false,
+    },
+  ]);
+  assert!(catch_unwind(AssertUnwindSafe(move || drop(local))).is_err());
+  assert_eq!(drops.get(), 3);
 }

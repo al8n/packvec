@@ -444,17 +444,21 @@ type with shorter reference lifetimes. When the budget is still a generic
 `S: InlineSize`, Rust can shorten the lifetime of a borrowed view returned by
 `as_slice()`, but cannot prove the same conversion for the whole mutable handle.
 
-## Thin immutable slices (`ThinVec<T>`)
+## Thin immutable slices (`ThinVec<T>` and `LocalThinVec<T>`)
 
-`ThinVec<T>` is a single-word, reference-counted immutable slice handle with
-null-pointer niche optimization: `size_of::<ThinVec<T>>()` and
-`size_of::<Option<ThinVec<T>>>()` are both one machine word (`size_of::<usize>()`).
-Empty handles (`ThinVec::empty()`, `ThinVec::new()`, `Default::default()`, and empty
-conversions) use a tagged sentinel with zero heap allocations and zero atomic
-operations, and work with only `core`. With shared ownership (`alloc` or `std` on
-targets with pointer-width atomics, or `extra-platforms`), non-empty handles store
-an atomic reference count, length, and elements in a single heap allocation for any
-element type, including non-`Copy`, zero-sized, and over-aligned elements.
+`ThinVec<T>` and `LocalThinVec<T>` are single-word, reference-counted immutable
+slice handles with null-pointer niche optimization: `size_of` and `Option` size
+are one machine word (`size_of::<usize>()`). Empty handles (`empty()`, `new()`,
+`Default::default()`, and empty conversions) use a tagged sentinel with zero
+heap allocations and zero reference-count writes; `ThinVec` empty handles work
+with only `core`.
+
+With shared ownership (`alloc` or `std` on targets with pointer-width atomics, or
+`extra-platforms`), non-empty `ThinVec<T>` handles store an atomic reference count,
+length, and elements in a single heap allocation for any element type, including
+non-`Copy`, zero-sized, and over-aligned elements. `LocalThinVec<T>` requires only
+`alloc` or `std` (including on targets without pointer-width atomics) and uses a
+non-atomic `Cell<usize>` reference count, so it stays on the same thread.
 
 ```rust
 # #[cfg(all(any(feature = "std", feature = "alloc"), any(target_has_atomic = "ptr", feature = "extra-platforms")))]
@@ -469,6 +473,20 @@ let values = ThinVec::from(["one".to_owned(), "two".to_owned()]);
 let peer = values.clone();
 assert_eq!(values.strong_count(), 2);
 assert_eq!(peer.as_slice(), ["one", "two"]);
+# }
+```
+
+```rust
+# #[cfg(any(feature = "std", feature = "alloc"))]
+# {
+use core::cell::Cell;
+use packvec::LocalThinVec;
+
+let cells = LocalThinVec::from([Cell::new(1u8), Cell::new(2u8)]);
+let peer = cells.clone();
+peer[1].set(9);
+assert_eq!(cells[1].get(), 9);
+assert_eq!(cells.strong_count(), 2);
 # }
 ```
 

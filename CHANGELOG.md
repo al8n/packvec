@@ -9,12 +9,14 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
-- `ThinVec<T>` adds a single-word, reference-counted immutable slice handle
-  (`size_of::<ThinVec<T>>() == size_of::<usize>()`, preserving `Option` niche
-  optimization) with zero-allocation empty sentinels, `O(1)` atomic `Clone`,
-  support for non-`Copy`, zero-sized, and over-aligned elements, `try_*`
-  constructors returning `TryReserveError`, and zero-copy `From<ThinVec<T>>`
-  for `Vec<T>`.
+- `ThinVec<T>` and `LocalThinVec<T>` add single-word, reference-counted
+  immutable slice handles (`size_of::<T>() == size_of::<usize>()`, preserving
+  `Option` niche optimization) with zero-allocation empty sentinels, `O(1)`
+  `Clone`, support for non-`Copy`, zero-sized, and over-aligned elements, and
+  `try_*` constructors returning `TryReserveError`. `ThinVec<T>` uses atomic
+  reference counts and converts zero-copy into `Vec<T>`, while
+  `LocalThinVec<T>` uses a non-atomic `Cell<usize>` reference count under
+  `alloc` or `std` (without requiring pointer-width atomics).
 - Default and zero-budget `Vec`, `VecMut`, and `LocalVec` handles and
   their `Option`s use four machine words, matching `bytes::Bytes` (16 bytes on
   32-bit targets and 32 bytes on 64-bit targets). Both default `Vec<u8>` and

@@ -40,6 +40,8 @@ use layout::Layout;
 pub use layout::local::{LocalVec, LocalVecN};
 pub use layout::mutable::WritableSize;
 pub use layout::{AssocInlineSize, InlineSize, MAX_HANDLE_BYTES};
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub use thin::LocalThinVec;
 pub use thin::ThinVec;
 pub use typenum;
 
@@ -329,6 +331,12 @@ const _: () = {
   assert!(size_of::<Option<VecMut<u32>>>() == 4 * size_of::<usize>());
   assert!(size_of::<ThinVec<u32>>() == size_of::<usize>());
   assert!(size_of::<Option<ThinVec<u32>>>() == size_of::<usize>());
+};
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+const _: () = {
+  assert!(size_of::<LocalThinVec<u32>>() == size_of::<usize>());
+  assert!(size_of::<Option<LocalThinVec<u32>>>() == size_of::<usize>());
 };
 
 #[cfg(test)]
