@@ -370,8 +370,8 @@ mod zerocopy_mmap_tests {
     drop(local_le);
     assert!(fs::remove_file(unaligned_temp.path()).is_ok());
 
-    let u64_expected: Vec<u64> = (0..512)
-      .map(|i| 0xFEDC_BA98_7654_3210u64 ^ (i * 0x0101_0101_0101_0101))
+    let u64_expected: Vec<u64> = (0u64..512)
+      .map(|i| 0xFEDC_BA98_7654_3210u64 ^ i.wrapping_mul(0x0101_0101_0101_0101))
       .collect();
     let mut u64_le_bytes = Vec::with_capacity(u64_expected.len() * 8);
     let mut u64_be_bytes = Vec::with_capacity(u64_expected.len() * 8);
