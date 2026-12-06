@@ -458,7 +458,10 @@ With shared ownership (`alloc` or `std` on targets with pointer-width atomics, o
 length, and elements in a single heap allocation for any element type, including
 non-`Copy`, zero-sized, and over-aligned elements. `LocalThinVec<T>` requires only
 `alloc` or `std` (including on targets without pointer-width atomics) and uses a
-non-atomic `Cell<usize>` reference count, so it stays on the same thread.
+non-atomic `Cell<usize>` reference count, so it stays on the same thread. With the
+`serde` feature enabled, both `ThinVec<T>` and `LocalThinVec<T>` implement generic
+`Serialize` and `Deserialize` (as sequences `[T]`), deserializing empty sequences
+`[]` with zero allocations so `Option` cleanly distinguishes `None` from `Some([])`.
 
 ```rust
 # #[cfg(all(any(feature = "std", feature = "alloc"), any(target_has_atomic = "ptr", feature = "extra-platforms")))]
@@ -523,11 +526,15 @@ and [portable-atomic configuration](https://docs.rs/portable-atomic/#optional-fe
 appropriate to their platform. An allocator is also required for heap storage.
 
 The integrations are features of their own, each of which turns on its dependency and nothing
-else. They cover the byte handles, `Vec<u8, S>`, `VecMut<u8, S>` and `LocalVec<u8, S>`, at every
-budget, and follow smol-bytes. `serde` implements `Serialize` and `Deserialize` through
-`serde_core`: a handle serializes as its bytes, which a format without a byte type, such as JSON,
+else. For the byte handles, `Vec<u8, S>`, `VecMut<u8, S>` and `LocalVec<u8, S>`, they cover every
+budget and follow smol-bytes; `serde` also implements generic `Serialize` and `Deserialize` for
+`ThinVec<T>` and `LocalThinVec<T>`. `serde` implements `Serialize` and `Deserialize` through
+`serde_core`: a byte handle serializes as its bytes, which a format without a byte type, such as JSON,
 writes as a sequence of numbers, and deserializes from bytes, from a string or from a sequence,
-refusing input past what its budget holds with the format's error. `borsh` reads and writes the
+refusing input past what its budget holds with the format's error, while `ThinVec<T>` and
+`LocalThinVec<T>` serialize and deserialize generically as sequences `[T]` (deserializing `[]` with
+zero allocations even without shared ownership on `ThinVec<T>`, and returning a deserializer error
+for non-empty `ThinVec<T>` input when shared ownership is unavailable). `borsh` reads and writes the
 bytes as borsh does a `[u8]`, and `schemars` states the serde form as a JSON schema, with the limit
 of a budget that has one. `arbitrary`, `quickcheck` and `proptest` generate handles at lengths on
 both sides of the inline capacity, so that inline and heap windows both occur, and `proptest` adds

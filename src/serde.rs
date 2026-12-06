@@ -5,10 +5,10 @@
 //! or from a sequence of numbers, and refuses input longer than the handle holds with the
 //! deserializer's custom error. A refused allocation aborts, as the collections of std do.
 
-use crate::{InlineSize, TryPutError, Vec, VecMut, WritableSize};
+use crate::{InlineSize, ThinVec, TryPutError, Vec, VecMut, WritableSize};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use crate::{
-  LocalVec,
+  LocalThinVec, LocalVec, TryReserveError,
   layout::{class, local::MAX_RC_BYTES},
 };
 use core::{fmt, marker::PhantomData};
@@ -296,4 +296,137 @@ fn buffer<S: WritableSize<u8>>(bytes: &[u8]) -> Result<VecMut<u8, S>, TryPutErro
   let mut copy = VecMut::<u8, S>::with_capacity(bytes.len());
   copy.extend_from_slice(bytes);
   Ok(copy)
+}
+
+/// Serializes the elements as a sequence, as `[T]` does.
+impl<T: Serialize> Serialize for ThinVec<T> {
+  #[inline]
+  fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    self.as_slice().serialize(serializer)
+  }
+}
+
+/// Serializes the elements as a sequence, as `[T]` does.
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<T: Serialize> Serialize for LocalThinVec<T> {
+  #[inline]
+  fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    self.as_slice().serialize(serializer)
+  }
+}
+
+/// Deserializes a sequence into a [`ThinVec`].
+///
+/// An empty sequence deserializes into [`ThinVec::empty`] with zero heap allocations. Non-empty
+/// sequences require shared ownership (`alloc` or `std` with pointer-width atomics, or
+/// `extra-platforms`); without it, a non-empty sequence returns the deserializer's custom error.
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for ThinVec<T> {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    deserializer.deserialize_seq(ThinVecVisitor(PhantomData))
+  }
+}
+
+/// Deserializes a sequence into a [`LocalThinVec`].
+///
+/// An empty sequence deserializes into [`LocalThinVec::empty`] with zero heap allocations.
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for LocalThinVec<T> {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    deserializer.deserialize_seq(LocalThinVecVisitor(PhantomData))
+  }
+}
+
+struct ThinVecVisitor<T>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for ThinVecVisitor<T> {
+  type Value = ThinVec<T>;
+
+  fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("a sequence")
+  }
+
+  #[cfg(packvec_atomic)]
+  fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+    collect_thin_seq(seq, ThinVec::empty(), ThinVec::try_from_vec)
+  }
+
+  #[cfg(not(packvec_atomic))]
+  fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+    if seq.next_element::<T>()?.is_none() {
+      Ok(ThinVec::empty())
+    } else {
+      Err(A::Error::custom(
+        "non-empty ThinVec requires alloc or std with pointer-width atomics or extra-platforms",
+      ))
+    }
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+struct LocalThinVecVisitor<T>(PhantomData<T>);
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<'de, T: Deserialize<'de>> Visitor<'de> for LocalThinVecVisitor<T> {
+  type Value = LocalThinVec<T>;
+
+  fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("a sequence")
+  }
+
+  fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+    collect_thin_seq(seq, LocalThinVec::empty(), LocalThinVec::try_from_vec)
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+fn collect_thin_seq<'de, T, A, H>(
+  mut seq: A,
+  empty: H,
+  build: fn(StdVec<T>) -> Result<H, TryReserveError>,
+) -> Result<H, A::Error>
+where
+  T: Deserialize<'de>,
+  A: SeqAccess<'de>,
+{
+  let Some(first) = seq.next_element::<T>()? else {
+    return Ok(empty);
+  };
+  let max_elems = if size_of::<T>() == 0 {
+    ALLOCATION_LIMIT
+  } else {
+    ALLOCATION_LIMIT / size_of::<T>()
+  };
+  let prealloc_elems = if size_of::<T>() == 0 {
+    PREALLOCATED
+  } else {
+    PREALLOCATED / size_of::<T>()
+  };
+  let hint = seq.size_hint().unwrap_or(0);
+  let initial = hint
+    .min(prealloc_elems)
+    .saturating_add(1)
+    .min(max_elems.max(1));
+  let mut vec = StdVec::new();
+  vec
+    .try_reserve(initial)
+    .map_err(|_| A::Error::custom(TryReserveError::AllocError))?;
+  vec.push(first);
+  while let Some(elem) = seq.next_element::<T>()? {
+    if vec.len() >= max_elems {
+      return Err(A::Error::custom(TryReserveError::CapacityOverflow));
+    }
+    if vec.len() == vec.capacity() {
+      let next_len = vec.len() + 1;
+      let next_cap = vec
+        .capacity()
+        .saturating_mul(2)
+        .max(next_len)
+        .min(max_elems);
+      vec
+        .try_reserve_exact(next_cap - vec.len())
+        .map_err(|_| A::Error::custom(TryReserveError::AllocError))?;
+    }
+    vec.push(elem);
+  }
+  build(vec).map_err(A::Error::custom)
 }

@@ -38,10 +38,7 @@ fn layout_niche_and_empty_handles_work_in_every_tier() {
   assert_eq!(prev, VecMut::<u16>::new());
 }
 
-#[cfg(all(
-  any(feature = "std", feature = "alloc"),
-  any(target_has_atomic = "ptr", feature = "extra-platforms")
-))]
+#[cfg(packvec_atomic)]
 mod atomic {
   use super::*;
   use core::cmp::Ordering::{Equal, Greater, Less};
@@ -235,6 +232,497 @@ mod local {
     assert_eq!(
       LocalThinVec::<()>::try_from_exact_iter(core::iter::repeat_n((), isize::MAX as usize + 1)),
       Err(TryReserveError::CapacityOverflow)
+    );
+  }
+}
+
+#[cfg(feature = "serde")]
+mod serde_thin {
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  use packvec::LocalThinVec;
+  use packvec::ThinVec;
+  #[cfg(not(packvec_atomic))]
+  use serde_test::assert_de_tokens_error;
+  use serde_test::{Token, assert_de_tokens, assert_tokens};
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  use core::fmt;
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  use serde_core::{
+    Deserialize, Deserializer, Serialize,
+    de::{Error as DeError, IntoDeserializer, SeqAccess, Visitor},
+  };
+
+  #[test]
+  fn thin_vec_empty_round_trips_across_all_tiers() {
+    let empty = ThinVec::<u32>::empty();
+    assert_tokens(&empty, &[Token::Seq { len: Some(0) }, Token::SeqEnd]);
+    assert_de_tokens(&empty, &[Token::Seq { len: None }, Token::SeqEnd]);
+    assert_eq!(serde_json::to_string(&empty).unwrap(), "[]");
+
+    let decoded: ThinVec<u32> = serde_json::from_str("[]").unwrap();
+    assert!(decoded.is_empty());
+    assert_eq!(decoded.strong_count(), 0);
+    assert!(ThinVec::ptr_eq(&decoded, &empty));
+
+    assert_tokens(&None::<ThinVec<u32>>, &[Token::None]);
+    assert_tokens(
+      &Some(ThinVec::<u32>::empty()),
+      &[Token::Some, Token::Seq { len: Some(0) }, Token::SeqEnd],
+    );
+    assert_eq!(
+      serde_json::from_str::<Option<ThinVec<u32>>>("null").unwrap(),
+      None
+    );
+    let some_empty = serde_json::from_str::<Option<ThinVec<u32>>>("[]").unwrap();
+    assert_eq!(some_empty, Some(ThinVec::empty()));
+    assert_eq!(some_empty.as_ref().unwrap().strong_count(), 0);
+
+    #[cfg(not(packvec_atomic))]
+    {
+      assert_de_tokens_error::<ThinVec<u32>>(
+        &[Token::Seq { len: Some(1) }, Token::U32(1), Token::SeqEnd],
+        "non-empty ThinVec requires alloc or std with pointer-width atomics or extra-platforms",
+      );
+      assert!(serde_json::from_str::<ThinVec<u32>>("[1]").is_err());
+      assert!(serde_json::from_str::<ThinVec<std::string::String>>(r#"["x"]"#).is_err());
+      assert!(serde_json::from_str::<Option<ThinVec<u32>>>("[1]").is_err());
+    }
+  }
+
+  #[cfg(feature = "std")]
+  fn assert_empty_serde_zero_alloc<H>(
+    make_empty: fn() -> H,
+    is_empty: fn(&H) -> bool,
+    refs: fn(&H) -> usize,
+    ptr_eq: fn(&H, &H) -> bool,
+  ) where
+    H: Serialize + for<'de> Deserialize<'de>,
+  {
+    let allocations = allocation_counter::measure(|| {
+      let empty = make_empty();
+      let mut scratch = [0u8; 8];
+      let mut writer = &mut scratch[..];
+      serde_json::to_writer(&mut writer, &empty).unwrap();
+      assert_eq!(writer.len(), 6);
+
+      let decoded: H = serde_json::from_str("[]").unwrap();
+      assert!(is_empty(&decoded));
+      assert_eq!(refs(&decoded), 0);
+      assert!(ptr_eq(&decoded, &empty));
+
+      let none: Option<H> = serde_json::from_str("null").unwrap();
+      assert!(none.is_none());
+
+      let some_empty: Option<H> = serde_json::from_str("[]").unwrap();
+      let inner = some_empty.as_ref().unwrap();
+      assert!(is_empty(inner));
+      assert_eq!(refs(inner), 0);
+      assert!(ptr_eq(inner, &empty));
+    });
+    assert_eq!(allocations.count_total, 0);
+  }
+
+  #[cfg(feature = "std")]
+  #[test]
+  fn empty_and_none_thin_vec_serde_do_not_allocate() {
+    assert_empty_serde_zero_alloc(
+      ThinVec::<u32>::empty,
+      ThinVec::is_empty,
+      ThinVec::strong_count,
+      ThinVec::ptr_eq,
+    );
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[derive(Debug)]
+  struct DeErrorMsg(std::string::String);
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  impl fmt::Display for DeErrorMsg {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+      f.write_str(&self.0)
+    }
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  impl core::error::Error for DeErrorMsg {}
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  impl DeError for DeErrorMsg {
+    fn custom<T: fmt::Display>(msg: T) -> Self {
+      Self(std::format!("{msg}"))
+    }
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  struct LargeArray([u32; 2048]);
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  impl<'de> Deserialize<'de> for LargeArray {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+      struct ArrayVisitor;
+
+      impl<'de> Visitor<'de> for ArrayVisitor {
+        type Value = LargeArray;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+          f.write_str("a 2048-element u32 sequence")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+          let mut out = [0u32; 2048];
+          for slot in &mut out {
+            *slot = seq
+              .next_element()?
+              .ok_or_else(|| A::Error::custom("short array"))?;
+          }
+          Ok(LargeArray(out))
+        }
+      }
+
+      deserializer.deserialize_seq(ArrayVisitor)
+    }
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  struct RepeatLargeDeserializer(bool);
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  impl<'de> Deserializer<'de> for RepeatLargeDeserializer {
+    type Error = DeErrorMsg;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+      self.deserialize_seq(visitor)
+    }
+
+    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+      struct OuterSeq(bool);
+      struct InnerArray;
+
+      impl<'de> Deserializer<'de> for InnerArray {
+        type Error = DeErrorMsg;
+
+        fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+          self.deserialize_seq(visitor)
+        }
+
+        fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+          struct FixedSeq(usize);
+
+          impl<'de> SeqAccess<'de> for FixedSeq {
+            type Error = DeErrorMsg;
+
+            fn next_element_seed<T: serde_core::de::DeserializeSeed<'de>>(
+              &mut self,
+              seed: T,
+            ) -> Result<Option<T::Value>, Self::Error> {
+              if self.0 == 0 {
+                return Ok(None);
+              }
+              self.0 -= 1;
+              seed.deserialize(0xAB_u32.into_deserializer()).map(Some)
+            }
+          }
+
+          visitor.visit_seq(FixedSeq(2048))
+        }
+
+        serde_core::forward_to_deserialize_any! {
+          bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+          bytes byte_buf option unit unit_struct newtype_struct tuple
+          tuple_struct map struct enum identifier ignored_any
+        }
+      }
+
+      impl<'de> SeqAccess<'de> for OuterSeq {
+        type Error = DeErrorMsg;
+
+        fn next_element_seed<T: serde_core::de::DeserializeSeed<'de>>(
+          &mut self,
+          seed: T,
+        ) -> Result<Option<T::Value>, Self::Error> {
+          if !self.0 {
+            return Ok(None);
+          }
+          self.0 = false;
+          seed.deserialize(InnerArray).map(Some)
+        }
+
+        fn size_hint(&self) -> Option<usize> {
+          Some(usize::MAX)
+        }
+      }
+
+      visitor.visit_seq(OuterSeq(self.0))
+    }
+
+    serde_core::forward_to_deserialize_any! {
+      bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+      bytes byte_buf option unit unit_struct newtype_struct tuple
+      tuple_struct map struct enum identifier ignored_any
+    }
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  struct BogusHintU32Deserializer<'a>(&'a [u32]);
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  impl<'de> Deserializer<'de> for BogusHintU32Deserializer<'_> {
+    type Error = DeErrorMsg;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+      self.deserialize_seq(visitor)
+    }
+
+    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+      struct BogusSeq<'a>(&'a [u32]);
+
+      impl<'de> SeqAccess<'de> for BogusSeq<'_> {
+        type Error = DeErrorMsg;
+
+        fn next_element_seed<T: serde_core::de::DeserializeSeed<'de>>(
+          &mut self,
+          seed: T,
+        ) -> Result<Option<T::Value>, Self::Error> {
+          let Some((&first, rest)) = self.0.split_first() else {
+            return Ok(None);
+          };
+          self.0 = rest;
+          seed.deserialize(first.into_deserializer()).map(Some)
+        }
+
+        fn size_hint(&self) -> Option<usize> {
+          Some(usize::MAX)
+        }
+      }
+
+      visitor.visit_seq(BogusSeq(self.0))
+    }
+
+    serde_core::forward_to_deserialize_any! {
+      bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+      bytes byte_buf option unit unit_struct newtype_struct tuple
+      tuple_struct map struct enum identifier ignored_any
+    }
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  trait ThinSerdeHandle<T>:
+    Serialize + for<'de> Deserialize<'de> + PartialEq + fmt::Debug + core::ops::Deref<Target = [T]>
+  {
+    fn empty_handle() -> Self;
+    fn from_slice_cloned(values: &[T]) -> Self
+    where
+      T: Clone;
+    fn refs(&self) -> usize;
+    fn same_ptr(a: &Self, b: &Self) -> bool;
+  }
+
+  #[cfg(packvec_atomic)]
+  impl<T> ThinSerdeHandle<T> for ThinVec<T>
+  where
+    Self: Serialize + for<'de> Deserialize<'de>,
+    T: PartialEq + fmt::Debug,
+  {
+    fn empty_handle() -> Self {
+      ThinVec::empty()
+    }
+    fn from_slice_cloned(values: &[T]) -> Self
+    where
+      T: Clone,
+    {
+      ThinVec::from_slice(values)
+    }
+    fn refs(&self) -> usize {
+      self.strong_count()
+    }
+    fn same_ptr(a: &Self, b: &Self) -> bool {
+      ThinVec::ptr_eq(a, b)
+    }
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  impl<T> ThinSerdeHandle<T> for LocalThinVec<T>
+  where
+    Self: Serialize + for<'de> Deserialize<'de>,
+    T: PartialEq + fmt::Debug,
+  {
+    fn empty_handle() -> Self {
+      LocalThinVec::empty()
+    }
+    fn from_slice_cloned(values: &[T]) -> Self
+    where
+      T: Clone,
+    {
+      LocalThinVec::from_slice(values)
+    }
+    fn refs(&self) -> usize {
+      self.strong_count()
+    }
+    fn same_ptr(a: &Self, b: &Self) -> bool {
+      LocalThinVec::ptr_eq(a, b)
+    }
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  fn assert_full_thin_serde_suite<Hu32, Hstr, Hzst, Hlarge>()
+  where
+    Hu32: ThinSerdeHandle<u32>,
+    Hstr: ThinSerdeHandle<std::string::String>,
+    Hzst: ThinSerdeHandle<()>,
+    Hlarge: for<'de> Deserialize<'de> + core::ops::Deref<Target = [LargeArray]>,
+  {
+    // Empty handle with explicit and unknown Seq length + JSON.
+    let empty = Hu32::empty_handle();
+    assert_tokens(&empty, &[Token::Seq { len: Some(0) }, Token::SeqEnd]);
+    assert_de_tokens(&empty, &[Token::Seq { len: None }, Token::SeqEnd]);
+    assert_eq!(serde_json::to_string(&empty).unwrap(), "[]");
+    let json_empty: Hu32 = serde_json::from_str("[]").unwrap();
+    assert!(Hu32::same_ptr(&json_empty, &empty));
+    assert_eq!(json_empty.refs(), 0);
+
+    // Single-element handle.
+    let single = Hu32::from_slice_cloned(&[42]);
+    assert_tokens(
+      &single,
+      &[Token::Seq { len: Some(1) }, Token::U32(42), Token::SeqEnd],
+    );
+    assert_de_tokens(
+      &single,
+      &[Token::Seq { len: None }, Token::U32(42), Token::SeqEnd],
+    );
+    assert_eq!(serde_json::to_string(&single).unwrap(), "[42]");
+    let json_single: Hu32 = serde_json::from_str("[42]").unwrap();
+    assert_eq!(json_single, single);
+    assert_eq!(json_single.refs(), 1);
+
+    // Multi-element handle.
+    let multi = Hu32::from_slice_cloned(&[10, 20, 30]);
+    assert_tokens(
+      &multi,
+      &[
+        Token::Seq { len: Some(3) },
+        Token::U32(10),
+        Token::U32(20),
+        Token::U32(30),
+        Token::SeqEnd,
+      ],
+    );
+    assert_de_tokens(
+      &multi,
+      &[
+        Token::Seq { len: None },
+        Token::U32(10),
+        Token::U32(20),
+        Token::U32(30),
+        Token::SeqEnd,
+      ],
+    );
+    assert_eq!(serde_json::to_string(&multi).unwrap(), "[10,20,30]");
+    assert_eq!(serde_json::from_str::<Hu32>("[10,20,30]").unwrap(), multi);
+
+    // Non-Copy heap elements (`String`).
+    let strings = Hstr::from_slice_cloned(&["alpha".to_owned(), "beta".to_owned()]);
+    assert_tokens(
+      &strings,
+      &[
+        Token::Seq { len: Some(2) },
+        Token::Str("alpha"),
+        Token::Str("beta"),
+        Token::SeqEnd,
+      ],
+    );
+    let json_strings = serde_json::to_string(&strings).unwrap();
+    assert_eq!(json_strings, r#"["alpha","beta"]"#);
+    let decoded_strings: Hstr = serde_json::from_str(&json_strings).unwrap();
+    assert_eq!(decoded_strings, strings);
+    assert_eq!(decoded_strings.refs(), 1);
+
+    // ZST elements (`()`).
+    let zsts = Hzst::from_slice_cloned(&[(), (), ()]);
+    assert_tokens(
+      &zsts,
+      &[
+        Token::Seq { len: Some(3) },
+        Token::Unit,
+        Token::Unit,
+        Token::Unit,
+        Token::SeqEnd,
+      ],
+    );
+    assert_eq!(serde_json::to_string(&zsts).unwrap(), "[null,null,null]");
+    let decoded_zsts: Hzst = serde_json::from_str("[null,null,null]").unwrap();
+    assert_eq!(decoded_zsts.len(), 3);
+    assert_eq!(decoded_zsts.refs(), 1);
+
+    // Option niche distinction: `null` -> None, `[]` -> Some(empty), `[1, 2]` -> Some([1, 2]).
+    let trio: (Option<Hu32>, Option<Hu32>, Option<Hu32>) = (
+      None,
+      Some(Hu32::empty_handle()),
+      Some(Hu32::from_slice_cloned(&[1, 2])),
+    );
+    let wire = serde_json::to_string(&trio).unwrap();
+    assert_eq!(wire, "[null,[],[1,2]]");
+    let decoded_trio: (Option<Hu32>, Option<Hu32>, Option<Hu32>) =
+      serde_json::from_str(&wire).unwrap();
+    assert!(decoded_trio.0.is_none());
+    let empty_opt = decoded_trio.1.as_ref().unwrap();
+    assert!(Hu32::same_ptr(empty_opt, &empty));
+    assert_eq!(empty_opt.refs(), 0);
+    let non_empty_opt = decoded_trio.2.as_ref().unwrap();
+    assert_eq!(&**non_empty_opt, &[1, 2]);
+    assert_eq!(non_empty_opt.refs(), 1);
+
+    // Partial-element error cleanup (important under Miri to confirm no String leaks).
+    assert!(serde_json::from_str::<Hstr>(r#"["first","second",123]"#).is_err());
+
+    // Untrusted `size_hint = Some(usize::MAX)` must not over-allocate or OOM.
+    let hinted_empty = Hu32::deserialize(BogusHintU32Deserializer(&[])).unwrap();
+    assert!(Hu32::same_ptr(&hinted_empty, &empty));
+    assert_eq!(hinted_empty.refs(), 0);
+
+    let hinted_two = Hu32::deserialize(BogusHintU32Deserializer(&[7, 9])).unwrap();
+    assert_eq!(&*hinted_two, &[7, 9]);
+    assert_eq!(hinted_two.refs(), 1);
+
+    let hinted_large_empty = Hlarge::deserialize(RepeatLargeDeserializer(false)).unwrap();
+    assert!(hinted_large_empty.is_empty());
+    let hinted_large_one = Hlarge::deserialize(RepeatLargeDeserializer(true)).unwrap();
+    assert_eq!(hinted_large_one.len(), 1);
+    assert!(hinted_large_one[0].0.iter().all(|&v| v == 0xAB));
+  }
+
+  #[cfg(packvec_atomic)]
+  #[test]
+  fn thin_vec_serde_round_trips_and_handles_edge_cases() {
+    assert_full_thin_serde_suite::<
+      ThinVec<u32>,
+      ThinVec<std::string::String>,
+      ThinVec<()>,
+      ThinVec<LargeArray>,
+    >();
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[test]
+  fn local_thin_vec_serde_round_trips_and_handles_edge_cases() {
+    assert_full_thin_serde_suite::<
+      LocalThinVec<u32>,
+      LocalThinVec<std::string::String>,
+      LocalThinVec<()>,
+      LocalThinVec<LargeArray>,
+    >();
+  }
+
+  #[cfg(feature = "std")]
+  #[test]
+  fn empty_and_none_local_thin_vec_serde_do_not_allocate() {
+    assert_empty_serde_zero_alloc(
+      LocalThinVec::<u32>::empty,
+      LocalThinVec::is_empty,
+      LocalThinVec::strong_count,
+      LocalThinVec::ptr_eq,
     );
   }
 }

@@ -12,8 +12,10 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 - `ThinVec<T>` and `LocalThinVec<T>` add single-word, reference-counted
   immutable slice handles (`size_of::<T>() == size_of::<usize>()`, preserving
   `Option` niche optimization) with zero-allocation empty sentinels, `O(1)`
-  `Clone`, support for non-`Copy`, zero-sized, and over-aligned elements, and
-  `try_*` constructors returning `TryReserveError`. `ThinVec<T>` uses atomic
+  `Clone`, support for non-`Copy`, zero-sized, and over-aligned elements,
+  `try_*` constructors returning `TryReserveError`, and generic `serde`
+  (`Serialize`/`Deserialize` via `serde_core` with zero-allocation empty
+  sequences and `Option` niche preservation). `ThinVec<T>` uses atomic
   reference counts and converts zero-copy into `Vec<T>`, while
   `LocalThinVec<T>` uses a non-atomic `Cell<usize>` reference count under
   `alloc` or `std` (without requiring pointer-width atomics).
