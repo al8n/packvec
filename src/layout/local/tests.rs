@@ -151,7 +151,7 @@ impl AsRef<[u8]> for LocalArrayOwner {
 
 impl Drop for LocalArrayOwner {
   fn drop(&mut self) {
-    self.dropped_addr.set(Some(ptr::from_mut(self).addr()));
+    self.dropped_addr.set(Some(ptr::from_ref(self).addr()));
     self.drops.set(self.drops.get() + 1);
   }
 }
@@ -341,7 +341,7 @@ fn local_owner_unwinds_cleanly_on_panicking_projection_and_drop() {
   }
   impl Drop for PanicsOnDrop {
     fn drop(&mut self) {
-      self.dropped_addr.set(Some(ptr::from_mut(self).addr()));
+      self.dropped_addr.set(Some(ptr::from_ref(self).addr()));
       self.drops.set(self.drops.get() + 1);
       panic!("intentional local owner drop panic");
     }

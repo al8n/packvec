@@ -51,7 +51,7 @@ impl AsRef<[u8]> for ArrayOwner {
 impl Drop for ArrayOwner {
   fn drop(&mut self) {
     self.dropped_addr.store(
-      ptr::from_mut(self).addr(),
+      ptr::from_ref(self).addr(),
       core::sync::atomic::Ordering::SeqCst,
     );
     self
@@ -2336,7 +2336,7 @@ fn from_owner_preserves_stable_address_empty_owner_and_shared_copy_parity() {
   }
   impl Drop for EmptyOwner {
     fn drop(&mut self) {
-      self.dropped_addr.store(ptr::from_mut(self).addr(), SeqCst);
+      self.dropped_addr.store(ptr::from_ref(self).addr(), SeqCst);
       self.drops.fetch_add(1, SeqCst);
     }
   }
@@ -2383,7 +2383,7 @@ fn opaque_owner_drop_panic_unwinds_once_at_final_address() {
   }
   impl Drop for PanicsOnLastDrop {
     fn drop(&mut self) {
-      self.dropped_addr.store(ptr::from_mut(self).addr(), SeqCst);
+      self.dropped_addr.store(ptr::from_ref(self).addr(), SeqCst);
       self.drops.fetch_add(1, SeqCst);
       panic!("intentional owner drop panic");
     }

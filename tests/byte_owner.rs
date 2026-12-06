@@ -111,7 +111,7 @@ mod with_alloc {
     fn drop(&mut self) {
       self
         .dropped_addr
-        .store(ptr::from_mut(self).addr(), Ordering::SeqCst);
+        .store(ptr::from_ref(self).addr(), Ordering::SeqCst);
       self.drops.fetch_add(1, Ordering::SeqCst);
     }
   }
@@ -157,7 +157,7 @@ mod with_alloc {
 
   impl Drop for LocalByteOwner {
     fn drop(&mut self) {
-      self.dropped_addr.set(Some(ptr::from_mut(self).addr()));
+      self.dropped_addr.set(Some(ptr::from_ref(self).addr()));
       self.drops.set(self.drops.get() + 1);
     }
   }
@@ -691,7 +691,7 @@ mod with_alloc {
     }
     impl Drop for PanicsAsRef {
       fn drop(&mut self) {
-        self.dropped_addr.set(Some(ptr::from_mut(self).addr()));
+        self.dropped_addr.set(Some(ptr::from_ref(self).addr()));
         self.drops.set(self.drops.get() + 1);
       }
     }
@@ -710,7 +710,7 @@ mod with_alloc {
     }
     impl Drop for PanicsOnDrop {
       fn drop(&mut self) {
-        self.dropped_addr.set(Some(ptr::from_mut(self).addr()));
+        self.dropped_addr.set(Some(ptr::from_ref(self).addr()));
         self.drops.set(self.drops.get() + 1);
         panic!("intentional byte owner drop panic");
       }

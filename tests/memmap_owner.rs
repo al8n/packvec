@@ -151,12 +151,13 @@ fn bytes_from_owner_keeps_mmap_alive_across_slices_clones_and_threads() {
   drop(owner);
   assert_eq!(drops.load(Ordering::SeqCst), 0);
 
+  let expected = payload.as_slice();
   std::thread::scope(|scope| {
     let t = scope.spawn(move || {
-      assert_eq!(right.as_slice(), &payload[8192..16_000]);
+      assert_eq!(right.as_slice(), &expected[8192..16_000]);
       drop(right);
     });
-    assert_eq!(left.as_slice(), &payload[128..4224]);
+    assert_eq!(left.as_slice(), &expected[128..4224]);
     drop(left);
     t.join().unwrap();
   });
