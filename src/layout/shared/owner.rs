@@ -309,7 +309,10 @@ impl<T, S: InlineSize> Vec<T, S> {
   /// descriptor or its length exceeds `isize::MAX`.
   ///
   /// A custom owner grants shared access. For `T: Clone`, [`Self::into_vec`]
-  /// and [`Self::into_mut`] copy the current window.
+  /// and [`Self::into_mut`] copy the current window. Available with `alloc` or
+  /// `std` on targets with pointer-width atomics, or with the `extra-platforms`
+  /// feature; [`Self::try_from_static`] borrows static slices without
+  /// allocation.
   pub fn try_from_owner<O>(owner: O) -> Result<Self, O>
   where
     T: Sync,
@@ -391,6 +394,23 @@ impl<T, S: InlineSize> Vec<T, S> {
   /// a multiple of `size_of::<T>()`, or the resulting element count exceeds
   /// `isize::MAX`. Unlike [`Self::try_from_owner`], this supports backing buffers
   /// that expose raw bytes without implementing `AsRef<[T]>`.
+  ///
+  /// ```no_run
+  /// # #[cfg(all(feature = "std", any(unix, windows)))]
+  /// # fn run() -> Result<(), Box<dyn std::error::Error>> {
+  /// use memmap2::Mmap;
+  /// use packvec::Vec;
+  ///
+  /// let file = std::fs::File::open("samples.f32")?;
+  /// // SAFETY: callers ensure the mapped file is not truncated or modified while handles live.
+  /// let mmap = unsafe { Mmap::map(&file)? };
+  /// let samples = Vec::<f32>::try_from_bytemuck_owner(mmap)?;
+  /// assert!(!samples.is_empty());
+  /// # Ok(())
+  /// # }
+  /// # #[cfg(all(feature = "std", any(unix, windows)))]
+  /// # let _ = run;
+  /// ```
   #[cfg(feature = "bytemuck")]
   #[cfg_attr(docsrs, doc(cfg(all(packvec_atomic, feature = "bytemuck"))))]
   pub fn try_from_bytemuck_owner<O>(owner: O) -> Result<Self, crate::error::ByteOwnerError<O>>

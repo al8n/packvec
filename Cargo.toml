@@ -61,6 +61,9 @@ serde_json = "1"
 serde_test = "1"
 smol-bytes = "=0.2.1"
 
+[target.'cfg(any(unix, windows))'.dev-dependencies]
+memmap2 = "0.9"
+
 [lints.rust]
 rust_2018_idioms = "warn"
 single_use_lifetimes = "warn"

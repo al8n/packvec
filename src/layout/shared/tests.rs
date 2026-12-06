@@ -8,14 +8,30 @@ use std::vec::Vec as StdVec;
 struct ArrayOwner {
   data: [u8; 12],
   projected: core::cell::Cell<bool>,
+  projected_addr: Arc<core::sync::atomic::AtomicUsize>,
+  dropped_addr: Arc<core::sync::atomic::AtomicUsize>,
   drops: Arc<core::sync::atomic::AtomicUsize>,
 }
 
 impl ArrayOwner {
   fn new(drops: &Arc<core::sync::atomic::AtomicUsize>) -> Self {
+    Self::with_addrs(
+      &Arc::new(core::sync::atomic::AtomicUsize::new(0)),
+      &Arc::new(core::sync::atomic::AtomicUsize::new(0)),
+      drops,
+    )
+  }
+
+  fn with_addrs(
+    projected_addr: &Arc<core::sync::atomic::AtomicUsize>,
+    dropped_addr: &Arc<core::sync::atomic::AtomicUsize>,
+    drops: &Arc<core::sync::atomic::AtomicUsize>,
+  ) -> Self {
     Self {
       data: *b"custom owner",
       projected: core::cell::Cell::new(false),
+      projected_addr: Arc::clone(projected_addr),
+      dropped_addr: Arc::clone(dropped_addr),
       drops: Arc::clone(drops),
     }
   }
@@ -24,12 +40,20 @@ impl ArrayOwner {
 impl AsRef<[u8]> for ArrayOwner {
   fn as_ref(&self) -> &[u8] {
     assert!(!self.projected.replace(true), "projected owner twice");
+    self.projected_addr.store(
+      ptr::from_ref(self).addr(),
+      core::sync::atomic::Ordering::SeqCst,
+    );
     &self.data
   }
 }
 
 impl Drop for ArrayOwner {
   fn drop(&mut self) {
+    self.dropped_addr.store(
+      ptr::from_mut(self).addr(),
+      core::sync::atomic::Ordering::SeqCst,
+    );
     self
       .drops
       .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
@@ -2257,4 +2281,128 @@ fn the_whole_window_thaw_refuses_shared_and_read_only_windows() {
     assert_eq!(drops.load(Relaxed), 1);
   }
   wide_budgets!(check);
+}
+
+#[test]
+fn from_owner_preserves_stable_address_empty_owner_and_shared_copy_parity() {
+  use core::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+  let projected_addr = Arc::new(AtomicUsize::new(0));
+  let dropped_addr = Arc::new(AtomicUsize::new(0));
+  let drops = Arc::new(AtomicUsize::new(0));
+  let owner = Vec::from_owner(ArrayOwner::with_addrs(
+    &projected_addr,
+    &dropped_addr,
+    &drops,
+  ));
+  assert!(!owner.is_unique());
+  let clone = owner.clone();
+  assert!(!owner.is_unique());
+  assert!(!clone.is_unique());
+  let sub = owner.slice(7..);
+  assert!(!sub.is_unique());
+
+  // Consuming clones copies the visible window while preserving sharing for surviving handles.
+  let mut copied_mut = sub.clone().into_mut();
+  copied_mut.as_mut_slice().make_ascii_uppercase();
+  assert_eq!(copied_mut.as_slice(), b"OWNER");
+  assert_eq!(clone.slice(7..).as_slice(), b"owner");
+  assert_eq!(sub.clone().into_vec(), b"owner");
+  assert_eq!(drops.load(SeqCst), 0);
+
+  let sub = sub.try_into_mut().err().unwrap();
+  let clone = clone.try_into_vec().err().unwrap();
+  drop((owner, clone));
+  assert_eq!(drops.load(SeqCst), 0);
+  drop(sub);
+  assert_eq!(drops.load(SeqCst), 1);
+  let proj = projected_addr.load(SeqCst);
+  assert_ne!(proj, 0);
+  assert_eq!(proj, dropped_addr.load(SeqCst));
+
+  // Empty slice custom owner keeps its owner alive at its stable address until final drop.
+  struct EmptyOwner {
+    projected_addr: Arc<AtomicUsize>,
+    dropped_addr: Arc<AtomicUsize>,
+    drops: Arc<AtomicUsize>,
+  }
+  impl AsRef<[u8]> for EmptyOwner {
+    fn as_ref(&self) -> &[u8] {
+      self
+        .projected_addr
+        .store(ptr::from_ref(self).addr(), SeqCst);
+      &[]
+    }
+  }
+  impl Drop for EmptyOwner {
+    fn drop(&mut self) {
+      self.dropped_addr.store(ptr::from_mut(self).addr(), SeqCst);
+      self.drops.fetch_add(1, SeqCst);
+    }
+  }
+
+  let empty_projected = Arc::new(AtomicUsize::new(0));
+  let empty_dropped = Arc::new(AtomicUsize::new(0));
+  let empty_drops = Arc::new(AtomicUsize::new(0));
+  let empty = Vec::from_owner(EmptyOwner {
+    projected_addr: Arc::clone(&empty_projected),
+    dropped_addr: Arc::clone(&empty_dropped),
+    drops: Arc::clone(&empty_drops),
+  });
+  assert!(empty.is_empty());
+  assert!(!empty.is_unique());
+  let empty_peer = empty.slice(0..0);
+  drop(empty);
+  assert_eq!(empty_drops.load(SeqCst), 0);
+  assert_eq!(empty_peer.clone().into_vec(), b"");
+  drop(empty_peer);
+  assert_eq!(empty_drops.load(SeqCst), 1);
+  assert_ne!(empty_projected.load(SeqCst), 0);
+  assert_eq!(empty_projected.load(SeqCst), empty_dropped.load(SeqCst));
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn opaque_owner_drop_panic_unwinds_once_at_final_address() {
+  use core::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+  use std::panic::{AssertUnwindSafe, catch_unwind};
+
+  struct PanicsOnLastDrop {
+    data: [u8; 4],
+    projected_addr: Arc<AtomicUsize>,
+    dropped_addr: Arc<AtomicUsize>,
+    drops: Arc<AtomicUsize>,
+  }
+  impl AsRef<[u8]> for PanicsOnLastDrop {
+    fn as_ref(&self) -> &[u8] {
+      self
+        .projected_addr
+        .store(ptr::from_ref(self).addr(), SeqCst);
+      &self.data
+    }
+  }
+  impl Drop for PanicsOnLastDrop {
+    fn drop(&mut self) {
+      self.dropped_addr.store(ptr::from_mut(self).addr(), SeqCst);
+      self.drops.fetch_add(1, SeqCst);
+      panic!("intentional owner drop panic");
+    }
+  }
+
+  let projected_addr = Arc::new(AtomicUsize::new(0));
+  let dropped_addr = Arc::new(AtomicUsize::new(0));
+  let drops = Arc::new(AtomicUsize::new(0));
+  let handle = Vec::from_owner(PanicsOnLastDrop {
+    data: *b"boom",
+    projected_addr: Arc::clone(&projected_addr),
+    dropped_addr: Arc::clone(&dropped_addr),
+    drops: Arc::clone(&drops),
+  });
+  let sub = handle.slice(1..);
+  drop(handle);
+  assert_eq!(drops.load(SeqCst), 0);
+  assert!(catch_unwind(AssertUnwindSafe(move || drop(sub))).is_err());
+  assert_eq!(drops.load(SeqCst), 1);
+  assert_ne!(projected_addr.load(SeqCst), 0);
+  assert_eq!(projected_addr.load(SeqCst), dropped_addr.load(SeqCst));
 }
