@@ -12,9 +12,9 @@ use core::{
 };
 use std::rc::Rc;
 
-/// A thread-local window into an `Rc<[T]>`. Clones and ranges share the
-/// original elements and each keeps its own cursor. Elements can contain
-/// borrowed data or use thread-local interior mutability.
+/// A thread-local window into an `Rc<[T]>` or an arbitrary single-threaded owner.
+/// Clones and ranges share the original elements and each keeps its own cursor.
+/// Elements can contain borrowed data or use thread-local interior mutability.
 ///
 /// The default handle and its `Option` each occupy four machine words, the
 /// size of `bytes::Bytes` (16 bytes on 32-bit targets and 32 on 64-bit targets).
@@ -54,14 +54,70 @@ pub type LocalVecN<T, const N: usize> = LocalVec<T, <[u8; N] as AssocInlineSize>
 pub(crate) const MAX_RC_BYTES: usize =
   (isize::MAX as usize & !(align_of::<usize>() - 1)) - 2 * size_of::<usize>();
 
-// Odd owner words encode the hidden prefix and suffix of a directly held
-// Rc<[T]>. Even words are real Rc::into_raw pointers to aligned metadata.
+// Odd owner words (`bits & 1 != 0`) encode the hidden prefix and suffix of a
+// directly held `Rc<[T]>`. Even words with both low bits clear (`bits & 3 == 0`)
+// are `Rc::into_raw` pointers to `Owner<T>`, while even words with low bits
+// `10` (`bits & 3 == 2`) are tagged `Rc::into_raw` pointers to `LocalManaged<O>`.
 const DIRECT: *const () = ptr::without_provenance(1);
+const MANAGED_TAG: usize = 2;
 const COUNT_BITS: u32 = usize::BITS / 2 - 1;
 const COUNT_MASK: usize = (1 << COUNT_BITS) - 1;
 
-#[repr(align(2))]
+#[repr(align(4))]
 struct Owner<T>(Rc<[T]>);
+
+struct LocalVtable {
+  clone: unsafe fn(*const ()),
+  drop: unsafe fn(*const ()),
+}
+
+#[repr(C, align(4))]
+struct LocalManaged<O> {
+  ops: *const LocalVtable,
+  value: O,
+}
+
+const _: () = {
+  assert!(align_of::<Owner<()>>() >= 4);
+  assert!(align_of::<LocalManaged<()>>() >= 4);
+  assert!(size_of::<LocalManaged<()>>() >= size_of::<usize>());
+};
+
+impl<O> LocalManaged<O> {
+  const OPS: *const LocalVtable = &LocalVtable {
+    clone: retain_managed::<O>,
+    drop: release_managed::<O>,
+  };
+
+  fn into_owner(this: Rc<Self>) -> *const () {
+    // `LocalManaged<O>` has alignment at least 4 and spans at least one pointer
+    // word, so offsetting by 2 preserves provenance and sets low bits `10`.
+    Rc::into_raw(this).wrapping_byte_add(MANAGED_TAG).cast()
+  }
+}
+
+fn untag_managed(owner: *const ()) -> *const () {
+  owner.wrapping_byte_sub(MANAGED_TAG)
+}
+
+/// # Safety
+///
+/// `owner` must be a live tagged pointer produced by `LocalManaged::<O>::into_owner`.
+unsafe fn managed_ops(owner: *const ()) -> &'static LocalVtable {
+  // SAFETY: `LocalManaged` places `ops` first with 4-byte alignment; untagging
+  // recovers the original `Rc::into_raw` pointer to `LocalManaged<O>`.
+  unsafe { &**untag_managed(owner).cast::<*const LocalVtable>() }
+}
+
+unsafe fn retain_managed<O>(owner: *const ()) {
+  // SAFETY: `owner` was tagged by `LocalManaged::<O>::into_owner` from a live `Rc`.
+  unsafe { Rc::<LocalManaged<O>>::increment_strong_count(untag_managed(owner).cast()) };
+}
+
+unsafe fn release_managed<O>(owner: *const ()) {
+  // SAFETY: `owner` was tagged by `LocalManaged::<O>::into_owner` from an owned `Rc`.
+  unsafe { Rc::<LocalManaged<O>>::decrement_strong_count(untag_managed(owner).cast()) };
+}
 
 enum Backing<T> {
   Direct {
@@ -70,6 +126,7 @@ enum Backing<T> {
     suffix: usize,
   },
   Indirect(*const Owner<T>),
+  Managed(*const ()),
 }
 
 impl<T> LocalVec<T> {
@@ -81,6 +138,24 @@ impl<T> LocalVec<T> {
   #[track_caller]
   pub fn from_rc(values: Rc<[T]>) -> Self {
     Self::try_from_rc(values).unwrap_or_else(|_| panic!("Rc slice length exceeds isize::MAX"))
+  }
+
+  /// Borrows an owner's slice on the current thread without copying and drops
+  /// the owner after all clones and subranges are gone.
+  ///
+  /// Unlike `Vec::from_owner`, neither `O` nor `T` needs to implement `Send` or
+  /// `Sync`. Requires `alloc` or `std`. For budgets other than
+  /// [`DefaultSize`](crate::DefaultSize), use [`Self::try_from_owner`].
+  ///
+  /// # Panics
+  ///
+  /// Panics if the owner exposes more than `isize::MAX` elements.
+  #[track_caller]
+  pub fn from_owner<O>(owner: O) -> Self
+  where
+    O: AsRef<[T]> + 'static,
+  {
+    Self::try_from_owner(owner).unwrap_or_else(|_| panic!("owner slice length exceeds isize::MAX"))
   }
 }
 
@@ -95,6 +170,41 @@ impl<T, S: InlineSize> LocalVec<T, S> {
     }
     let original = Rc::into_raw(values);
     Ok(Self::window(original.cast(), DIRECT, len))
+  }
+
+  /// Keeps an owner alive on the current thread until the last handle or
+  /// subrange is dropped. The owner's slice is borrowed once at its final
+  /// address, even for a short or empty slice.
+  ///
+  /// Unlike `Vec::try_from_owner`, neither `O` nor `T` needs to implement
+  /// `Send` or `Sync`. Returns the original owner if the handle is smaller than
+  /// three machine words or the slice contains more than `isize::MAX` elements.
+  /// Requires `alloc` or `std`.
+  pub fn try_from_owner<O>(owner: O) -> Result<Self, O>
+  where
+    O: AsRef<[T]> + 'static,
+  {
+    if !Layout::<T, S>::FITS_EXTERNAL {
+      return Err(owner);
+    }
+    let managed = Rc::new(LocalManaged {
+      ops: LocalManaged::<O>::OPS,
+      value: owner,
+    });
+    // Project only after the owner reaches its final stable address. Once
+    // projected, its value is never accessed again until final drop.
+    let values = managed.value.as_ref();
+    let len = values.len();
+    if len > isize::MAX as usize {
+      return Err(
+        Rc::try_unwrap(managed)
+          .ok()
+          .expect("owner has not been shared")
+          .value,
+      );
+    }
+    let data = values.as_ptr();
+    Ok(Self::window(data, LocalManaged::into_owner(managed), len))
   }
 
   fn window(data: *const T, owner: *const (), len: usize) -> Self {
@@ -113,25 +223,29 @@ impl<T, S: InlineSize> LocalVec<T, S> {
   fn backing(&self) -> Backing<T> {
     let owner = self.owner_word();
     let bits = owner.addr();
-    if bits & 1 == 0 {
+    if bits & 1 != 0 {
+      let prefix = (bits >> 1) & COUNT_MASK;
+      let suffix = bits >> (1 + COUNT_BITS);
+      let base = self.layout.data().cast::<T>().wrapping_sub(prefix);
+      let len = prefix + self.len() + suffix;
+      // This reconstitutes both the Rc::into_raw pointer and its original DST
+      // metadata. For a ZST the pointer never moves and the counts still apply.
+      return Backing::Direct {
+        original: ptr::slice_from_raw_parts(base, len),
+        prefix,
+        suffix,
+      };
+    }
+    if bits & 3 == 0 {
       return Backing::Indirect(owner.cast());
     }
-    let prefix = (bits >> 1) & COUNT_MASK;
-    let suffix = bits >> (1 + COUNT_BITS);
-    let base = self.layout.data().cast::<T>().wrapping_sub(prefix);
-    let len = prefix + self.len() + suffix;
-    // This reconstitutes both the Rc::into_raw pointer and its original DST
-    // metadata. For a ZST the pointer never moves and the counts still apply.
-    Backing::Direct {
-      original: ptr::slice_from_raw_parts(base, len),
-      prefix,
-      suffix,
-    }
+    debug_assert_eq!(bits & 3, MANAGED_TAG);
+    Backing::Managed(owner)
   }
 
   /// Borrows the elements of the current window.
   pub fn as_slice(&self) -> &[T] {
-    // SAFETY: Every handle pins its original Rc and its window was checked.
+    // SAFETY: Every handle pins its original Rc or custom owner and its window was checked.
     unsafe { slice::from_raw_parts(self.layout.data().cast(), self.len()) }
   }
 
@@ -164,6 +278,7 @@ impl<T, S: InlineSize> LocalVec<T, S> {
         }
       }
       Backing::Indirect(header) => header.cast(),
+      Backing::Managed(managed) => managed,
     };
     self.layout = Layout::external(data, owner, range.len(), NonZeroU8::new(EXTERNAL).unwrap());
   }
@@ -236,6 +351,12 @@ impl<T, S: InlineSize> LocalVec<T, S> {
         unsafe { Rc::increment_strong_count(header) };
         header.cast()
       }
+      Backing::Managed(managed) => {
+        // SAFETY: The source pins the managed owner. The new handle owns the
+        // reference taken here.
+        unsafe { (managed_ops(managed).clone)(managed) };
+        managed
+      }
     };
     Self::window(data, owner, range.len())
   }
@@ -288,23 +409,42 @@ impl<T, S: InlineSize> LocalVec<T, S> {
     }
   }
 
-  /// Returns a strong reference to the entire original allocation, including
-  /// any elements outside this window.
-  pub fn into_original_rc(self) -> Rc<[T]> {
+  /// Returns a strong reference to the entire original `Rc<[T]>` allocation,
+  /// including any elements outside this window, or returns `self` if this
+  /// handle is backed by a custom owner rather than an `Rc<[T]>`.
+  pub fn try_into_original_rc(self) -> Result<Rc<[T]>, Self> {
     let backing = self.backing();
-    core::mem::forget(self);
     match backing {
-      // SAFETY: The consumed descriptor transfers its strong reference.
-      Backing::Direct { original, .. } => unsafe { Rc::from_raw(original) },
+      Backing::Direct { original, .. } => {
+        core::mem::forget(self);
+        // SAFETY: The consumed descriptor transfers its strong reference.
+        Ok(unsafe { Rc::from_raw(original) })
+      }
       Backing::Indirect(header) => {
+        core::mem::forget(self);
         // SAFETY: Transfer this descriptor's reference to the metadata owner.
         let owned = unsafe { Rc::from_raw(header) };
-        match Rc::try_unwrap(owned) {
+        Ok(match Rc::try_unwrap(owned) {
           Ok(owner) => owner.0,
           Err(shared) => Rc::clone(&shared.0),
-        }
+        })
       }
+      Backing::Managed(_) => Err(self),
     }
+  }
+
+  /// Returns a strong reference to the entire original `Rc<[T]>` allocation,
+  /// including any elements outside this window.
+  ///
+  /// # Panics
+  ///
+  /// Panics if this handle is backed by a custom owner rather than an `Rc<[T]>`.
+  /// [`Self::try_into_original_rc`] returns `Err(self)` instead.
+  #[track_caller]
+  pub fn into_original_rc(self) -> Rc<[T]> {
+    self.try_into_original_rc().unwrap_or_else(|_| {
+      panic!("LocalVec is backed by a custom owner, not an Rc<[T]>; use try_into_original_rc")
+    })
   }
 }
 
@@ -324,6 +464,7 @@ impl<T, S: InlineSize> Clone for LocalVec<T, S> {
       match self.backing() {
         Backing::Direct { original, .. } => Rc::increment_strong_count(original),
         Backing::Indirect(header) => Rc::increment_strong_count(header),
+        Backing::Managed(managed) => (managed_ops(managed).clone)(managed),
       }
       if Layout::<T, S>::COMPACT_EXTERNAL {
         return ptr::read(self);
@@ -343,14 +484,26 @@ impl<T: fmt::Debug, S: InlineSize> fmt::Debug for LocalVec<T, S> {
 impl<T, S: InlineSize> Drop for LocalVec<T, S> {
   fn drop(&mut self) {
     // SAFETY: This descriptor owns exactly one reference of the selected
-    // type. Releasing the original Rc drops all of its initialized elements.
+    // type. Releasing the backing drops its elements or managed owner.
     unsafe {
       match self.backing() {
         Backing::Direct { original, .. } => Rc::decrement_strong_count(original),
         Backing::Indirect(header) => Rc::decrement_strong_count(header),
+        Backing::Managed(managed) => (managed_ops(managed).drop)(managed),
       }
     }
   }
+}
+
+#[cfg(test)]
+mod covariance {
+  use super::*;
+
+  type AnyArg = for<'a> fn(&'a str) -> &'a str;
+  type StaticArg = fn(&'static str) -> &'static str;
+
+  const _: fn(LocalVec<AnyArg>) -> LocalVec<StaticArg> = |vec| vec;
+  const _: fn(Owner<AnyArg>) -> Owner<StaticArg> = |owner| owner;
 }
 
 #[cfg(test)]

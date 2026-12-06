@@ -116,3 +116,250 @@ fn a_real_overflowing_rc_range_keeps_its_original_byte_allocation() {
   drop(whole);
   assert!(Rc::ptr_eq(&values, &far.into_original_rc()));
 }
+
+struct LocalArrayOwner {
+  data: [u8; 12],
+  projected: Cell<bool>,
+  projected_addr: Rc<Cell<Option<usize>>>,
+  dropped_addr: Rc<Cell<Option<usize>>>,
+  drops: Rc<Cell<usize>>,
+}
+
+impl LocalArrayOwner {
+  fn new(
+    projected_addr: &Rc<Cell<Option<usize>>>,
+    dropped_addr: &Rc<Cell<Option<usize>>>,
+    drops: &Rc<Cell<usize>>,
+  ) -> Self {
+    Self {
+      data: *b"local owners",
+      projected: Cell::new(false),
+      projected_addr: Rc::clone(projected_addr),
+      dropped_addr: Rc::clone(dropped_addr),
+      drops: Rc::clone(drops),
+    }
+  }
+}
+
+impl AsRef<[u8]> for LocalArrayOwner {
+  fn as_ref(&self) -> &[u8] {
+    assert!(!self.projected.replace(true), "projected owner twice");
+    self.projected_addr.set(Some(ptr::from_ref(self).addr()));
+    &self.data
+  }
+}
+
+impl Drop for LocalArrayOwner {
+  fn drop(&mut self) {
+    self.dropped_addr.set(Some(ptr::from_mut(self).addr()));
+    self.drops.set(self.drops.get() + 1);
+  }
+}
+
+#[test]
+fn local_owner_lives_at_final_address_until_the_last_clone_or_subrange_drops() {
+  fn check<const BYTES: usize>()
+  where
+    [u8; BYTES]: AssocInlineSize,
+  {
+    let projected_addr = Rc::new(Cell::new(None));
+    let dropped_addr = Rc::new(Cell::new(None));
+    let drops = Rc::new(Cell::new(0));
+    let whole = LocalVecN::<u8, BYTES>::try_from_owner(LocalArrayOwner::new(
+      &projected_addr,
+      &dropped_addr,
+      &drops,
+    ))
+    .ok()
+    .unwrap();
+    assert!(matches!(whole.backing(), Backing::Managed(_)));
+    assert_eq!(whole.owner_word().addr() & 3, MANAGED_TAG);
+    assert!(projected_addr.get().is_some());
+    let base = whole.as_slice().as_ptr();
+
+    let mut peer = whole.clone();
+    peer.advance(6);
+    drop(whole);
+    let sub = peer.slice(1..5);
+    let empty = sub.slice(sub.len()..);
+    let mut moved = sub.clone();
+    moved.truncate(2);
+    drop(peer);
+
+    assert_eq!(sub.as_slice(), b"wner");
+    assert_eq!(moved.as_slice(), b"wn");
+    assert_eq!(empty.as_slice().as_ptr(), base.wrapping_add(11));
+    assert_eq!(drops.get(), 0);
+
+    // try_into_original_rc refuses a custom-owner handle without dropping it.
+    let sub = sub.try_into_original_rc().err().unwrap();
+    assert_eq!(drops.get(), 0);
+    drop((sub, moved));
+    assert_eq!(drops.get(), 0);
+    drop(empty);
+    assert_eq!(drops.get(), 1);
+    assert_eq!(projected_addr.get(), dropped_addr.get());
+  }
+
+  check::<{ 3 * size_of::<usize>() }>();
+  check::<0>();
+  check::<32>();
+  check::<40>();
+  check::<8192>();
+}
+
+#[test]
+fn local_owner_rejects_small_handles_oversized_zsts_and_accepts_empty_and_covariant() {
+  let projected_addr = Rc::new(Cell::new(None));
+  let dropped_addr = Rc::new(Cell::new(None));
+  let drops = Rc::new(Cell::new(0));
+  let rejected = LocalVecN::<u8, 8>::try_from_owner(LocalArrayOwner::new(
+    &projected_addr,
+    &dropped_addr,
+    &drops,
+  ))
+  .err()
+  .unwrap();
+  assert!(!rejected.projected.get());
+  assert!(projected_addr.get().is_none());
+  drop(rejected);
+  assert_eq!(drops.get(), 1);
+
+  #[cfg(target_pointer_width = "64")]
+  {
+    let projected_addr = Rc::new(Cell::new(None));
+    let dropped_addr = Rc::new(Cell::new(None));
+    let drops = Rc::new(Cell::new(0));
+    let rejected = LocalVecN::<u8, 16>::try_from_owner(LocalArrayOwner::new(
+      &projected_addr,
+      &dropped_addr,
+      &drops,
+    ))
+    .err()
+    .unwrap();
+    assert!(!rejected.projected.get());
+    drop(rejected);
+    assert_eq!(drops.get(), 1);
+  }
+
+  // Empty slice owner stays live until dropped.
+  struct EmptyOwner(Rc<Cell<usize>>);
+  impl AsRef<[u8]> for EmptyOwner {
+    fn as_ref(&self) -> &[u8] {
+      &[]
+    }
+  }
+  impl Drop for EmptyOwner {
+    fn drop(&mut self) {
+      self.0.set(self.0.get() + 1);
+    }
+  }
+  let empty_drops = Rc::new(Cell::new(0));
+  let empty = LocalVec::from_owner(EmptyOwner(Rc::clone(&empty_drops)));
+  assert!(empty.is_empty());
+  let empty_clone = empty.clone();
+  drop(empty);
+  assert_eq!(empty_drops.get(), 0);
+  drop(empty_clone);
+  assert_eq!(empty_drops.get(), 1);
+
+  // Oversized ZST owner is returned without leaking; max ZST owner works.
+  let huge_zst = LocalVec::<()>::try_from_owner(vec![(); isize::MAX as usize + 1]);
+  assert!(huge_zst.is_err());
+  let max_zst = LocalVec::<()>::from_owner(vec![(); isize::MAX as usize]);
+  let tail = max_zst.slice(max_zst.len() - 2..);
+  drop(max_zst);
+  assert_eq!(tail.len(), 2);
+
+  // try_into_original_rc recovers both direct and indirect Rc backings.
+  let rc_values: Rc<[u8]> = Rc::from(vec![5u8; COUNT_MASK + 6]);
+  let direct = LocalVec::from_rc(rc_values.clone());
+  assert!(Rc::ptr_eq(
+    &direct.try_into_original_rc().ok().unwrap(),
+    &rc_values
+  ));
+  let indirect = LocalVec::from_rc(rc_values.clone()).slice(COUNT_MASK + 1..);
+  assert!(matches!(indirect.backing(), Backing::Indirect(_)));
+  assert!(Rc::ptr_eq(
+    &indirect.try_into_original_rc().ok().unwrap(),
+    &rc_values
+  ));
+
+  // Runtime covariance check on custom-owner LocalVec.
+  type AnyArg = for<'a> fn(&'a str) -> &'a str;
+  type StaticArg = fn(&'static str) -> &'static str;
+  fn identity(s: &str) -> &str {
+    s
+  }
+  let covariant: LocalVec<AnyArg> = LocalVec::from_owner(vec![identity as AnyArg]);
+  let narrowed: LocalVec<StaticArg> = covariant;
+  assert_eq!(narrowed.as_slice()[0]("local"), "local");
+}
+
+#[test]
+#[should_panic(expected = "try_into_original_rc")]
+fn into_original_rc_panics_on_custom_owner() {
+  let drops = Rc::new(Cell::new(0));
+  let projected_addr = Rc::new(Cell::new(None));
+  let dropped_addr = Rc::new(Cell::new(None));
+  let owned = LocalVec::from_owner(LocalArrayOwner::new(&projected_addr, &dropped_addr, &drops));
+  let _ = owned.into_original_rc();
+}
+
+#[cfg(feature = "std")]
+#[test]
+fn local_owner_unwinds_cleanly_on_panicking_projection_and_drop() {
+  use std::panic::{AssertUnwindSafe, catch_unwind};
+
+  struct PanickingProjection(LocalArrayOwner);
+  impl AsRef<[u8]> for PanickingProjection {
+    fn as_ref(&self) -> &[u8] {
+      let _ = self.0.as_ref();
+      panic!("intentional local projection panic");
+    }
+  }
+
+  let projected_addr = Rc::new(Cell::new(None));
+  let dropped_addr = Rc::new(Cell::new(None));
+  let drops = Rc::new(Cell::new(0));
+  let owner = PanickingProjection(LocalArrayOwner::new(&projected_addr, &dropped_addr, &drops));
+  assert!(catch_unwind(AssertUnwindSafe(|| LocalVec::from_owner(owner))).is_err());
+  assert_eq!(drops.get(), 1);
+  assert_eq!(projected_addr.get(), dropped_addr.get());
+
+  struct PanicsOnDrop {
+    data: [u8; 4],
+    projected_addr: Rc<Cell<Option<usize>>>,
+    dropped_addr: Rc<Cell<Option<usize>>>,
+    drops: Rc<Cell<usize>>,
+  }
+  impl AsRef<[u8]> for PanicsOnDrop {
+    fn as_ref(&self) -> &[u8] {
+      self.projected_addr.set(Some(ptr::from_ref(self).addr()));
+      &self.data
+    }
+  }
+  impl Drop for PanicsOnDrop {
+    fn drop(&mut self) {
+      self.dropped_addr.set(Some(ptr::from_mut(self).addr()));
+      self.drops.set(self.drops.get() + 1);
+      panic!("intentional local owner drop panic");
+    }
+  }
+
+  let projected_addr = Rc::new(Cell::new(None));
+  let dropped_addr = Rc::new(Cell::new(None));
+  let drops = Rc::new(Cell::new(0));
+  let handle = LocalVec::from_owner(PanicsOnDrop {
+    data: *b"boom",
+    projected_addr: Rc::clone(&projected_addr),
+    dropped_addr: Rc::clone(&dropped_addr),
+    drops: Rc::clone(&drops),
+  });
+  let sub = handle.slice(1..);
+  drop(handle);
+  assert_eq!(drops.get(), 0);
+  assert!(catch_unwind(AssertUnwindSafe(move || drop(sub))).is_err());
+  assert_eq!(drops.get(), 1);
+  assert_eq!(projected_addr.get(), dropped_addr.get());
+}

@@ -1342,5 +1342,18 @@ impl<T: Send + Sync + 'static> From<ThinVec<T>> for crate::Vec<T> {
   }
 }
 
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<T: 'static> From<LocalThinVec<T>> for crate::LocalVec<T> {
+  #[inline]
+  fn from(thin: LocalThinVec<T>) -> Self {
+    if thin.is_empty() {
+      let empty: Rc<[T]> = Rc::new([]);
+      Self::from_rc(empty)
+    } else {
+      Self::from_owner(thin)
+    }
+  }
+}
+
 #[cfg(test)]
 mod tests;

@@ -1004,3 +1004,34 @@ fn local_thin_vec_unwind_safety_during_construction_and_drop() {
   assert!(catch_unwind(AssertUnwindSafe(move || drop(local))).is_err());
   assert_eq!(drops.get(), 3);
 }
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[test]
+fn local_thin_vec_converts_zero_copy_into_local_vec() {
+  struct NonCloneDrop(Rc<Cell<usize>>);
+  impl Drop for NonCloneDrop {
+    fn drop(&mut self) {
+      self.0.set(self.0.get() + 1);
+    }
+  }
+
+  let empty = crate::LocalVec::<NonCloneDrop>::from(LocalThinVec::empty());
+  assert!(empty.is_empty());
+  assert!(empty.try_into_original_rc().is_ok());
+
+  let drops = Rc::new(Cell::new(0));
+  let non_clone = LocalThinVec::from([
+    NonCloneDrop(Rc::clone(&drops)),
+    NonCloneDrop(Rc::clone(&drops)),
+  ]);
+  let non_clone_ptr = non_clone.as_slice().as_ptr();
+  let local_non_clone = crate::LocalVec::from(non_clone);
+  assert_eq!(local_non_clone.len(), 2);
+  assert_eq!(local_non_clone.as_slice().as_ptr(), non_clone_ptr);
+  let sub = local_non_clone.slice(1..);
+  let local_non_clone = local_non_clone.try_into_original_rc().err().unwrap();
+  drop(local_non_clone);
+  assert_eq!(drops.get(), 0);
+  drop(sub);
+  assert_eq!(drops.get(), 2);
+}

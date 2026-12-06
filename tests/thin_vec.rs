@@ -233,6 +233,25 @@ mod local {
       LocalThinVec::<()>::try_from_exact_iter(core::iter::repeat_n((), isize::MAX as usize + 1)),
       Err(TryReserveError::CapacityOverflow)
     );
+
+    // Zero-copy conversion into LocalVec for empty and non-empty LocalThinVec.
+    let empty_local: LocalVec<u32> = LocalThinVec::<u32>::empty().into();
+    assert!(empty_local.is_empty());
+    assert!(empty_local.try_into_original_rc().is_ok());
+
+    let shared_cell = Rc::new(Cell::new(11usize));
+    let thin_cells = LocalThinVec::from([Rc::clone(&shared_cell), Rc::clone(&shared_cell)]);
+    let original_ptr = thin_cells.as_slice().as_ptr();
+    let local_from_thin: LocalVec<_> = thin_cells.into();
+    assert_eq!(local_from_thin.as_slice().as_ptr(), original_ptr);
+    let tail = local_from_thin.slice(1..);
+    let local_from_thin = local_from_thin.try_into_original_rc().err().unwrap();
+    tail.as_slice()[0].set(42);
+    assert_eq!(shared_cell.get(), 42);
+    drop(local_from_thin);
+    assert_eq!(Rc::strong_count(&shared_cell), 3);
+    drop(tail);
+    assert_eq!(Rc::strong_count(&shared_cell), 1);
   }
 }
 
