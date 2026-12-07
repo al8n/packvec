@@ -134,6 +134,11 @@ path = "benches/forwarding.rs"
 name = "forwarding"
 harness = false
 
+[[bench]]
+path = "benches/utf8_validation.rs"
+name = "utf8_validation"
+harness = false
+
 [profile.bench]
 opt-level = 3
 debug = false

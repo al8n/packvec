@@ -2,13 +2,14 @@
 
 use core::borrow::Borrow;
 use core::fmt::{self, Write as _};
-use packvec::{
-  Bytes, BytesMutN, DefaultSize, FromBytesError, InlineSize, InvalidCharBoundary, ToUtf8Bytes,
-  TryReserveError, Utf8Buf, Utf8BufMut, Utf8Bytes, Utf8BytesMut, Utf8BytesMutN, Utf8BytesN,
-  Utf8EditError, Utf8FormatError, Utf8IndexError, Utf8Vec, Utf8VecMut, format_utf8bytes,
-};
 #[cfg(any(feature = "std", feature = "alloc"))]
-use packvec::{BytesMut, StrExt};
+use packvec::StrExt;
+use packvec::{
+  Bytes, BytesMut, BytesMutN, BytesN, DefaultSize, FromBytesError, InlineSize, InvalidCharBoundary,
+  ToUtf8Bytes, TryReserveError, Utf8Buf, Utf8BufMut, Utf8Bytes, Utf8BytesMut, Utf8BytesMutN,
+  Utf8BytesN, Utf8EditError, Utf8FormatError, Utf8IndexError, Utf8Vec, Utf8VecMut,
+  format_utf8bytes,
+};
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -422,4 +423,259 @@ fn verify_budget_helper_bounds() {
   check::<16>();
   check::<24>();
   check::<64>();
+}
+
+const MULTIBYTE_BLOCK_13: &[u8; 13] = b"a\xc3\xa9\xe4\xb8\xad\xf0\x9f\xa6\x80\xc3\x9f-";
+
+const fn make_ascii_64k() -> [u8; 65536] {
+  let mut out = [0u8; 65536];
+  let mut i = 0;
+  while i < out.len() {
+    out[i] = b'0' + ((i % 75) as u8);
+    i += 1;
+  }
+  out
+}
+
+const fn make_multibyte_64k() -> [u8; 65536] {
+  let mut out = [b'x'; 65536];
+  let mut pos = 0;
+  while pos + MULTIBYTE_BLOCK_13.len() <= out.len() {
+    let mut j = 0;
+    while j < MULTIBYTE_BLOCK_13.len() {
+      out[pos + j] = MULTIBYTE_BLOCK_13[j];
+      j += 1;
+    }
+    pos += MULTIBYTE_BLOCK_13.len();
+  }
+  out
+}
+
+static PUBLIC_ASCII_64K: [u8; 65536] = make_ascii_64k();
+static PUBLIC_MULTIBYTE_64K: [u8; 65536] = make_multibyte_64k();
+
+fn assert_public_utf8_error_eq(got: core::str::Utf8Error, expected: core::str::Utf8Error) {
+  assert_eq!(got.valid_up_to(), expected.valid_up_to());
+  assert_eq!(got.error_len(), expected.error_len());
+  assert_eq!(got, expected);
+  assert_eq!(got.to_string(), expected.to_string());
+}
+
+fn check_public_utf8_parity(bytes: &[u8]) {
+  let expected = core::str::from_utf8(bytes);
+
+  if let Some(raw) = Bytes::try_from_slice(bytes) {
+    match (Utf8Bytes::from_utf8(raw), expected) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(got), Err(exp)) => {
+        assert_eq!(got.as_bytes(), bytes);
+        assert_public_utf8_error_eq(got.utf8_error(), exp);
+      }
+      _ => panic!("Utf8Bytes::from_utf8 inline mismatch"),
+    }
+  }
+  if let Some(raw) = BytesMut::try_from_slice(bytes) {
+    match (Utf8BytesMut::from_utf8(raw), expected) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(got), Err(exp)) => {
+        assert_eq!(got.as_bytes(), bytes);
+        assert_public_utf8_error_eq(got.utf8_error(), exp);
+      }
+      _ => panic!("Utf8BytesMut::from_utf8 inline mismatch"),
+    }
+  }
+
+  if let Some(raw) = BytesN::<256>::try_from_slice(bytes) {
+    match (Utf8BytesN::<256>::from_utf8(raw), expected) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(got), Err(exp)) => {
+        assert_eq!(got.as_bytes(), bytes);
+        assert_public_utf8_error_eq(got.utf8_error(), exp);
+      }
+      _ => panic!("Utf8BytesN::<256>::from_utf8 mismatch"),
+    }
+    match (Utf8BytesN::<256>::try_from(bytes), expected) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(FromBytesError::InvalidUtf8(got)), Err(exp)) => assert_public_utf8_error_eq(got, exp),
+      (got, exp) => panic!("Utf8BytesN::<256>::try_from mismatch: {got:?} vs {exp:?}"),
+    }
+  }
+  if let Some(raw) = BytesMutN::<256>::try_from_slice(bytes) {
+    match (Utf8BytesMutN::<256>::from_utf8(raw), expected) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(got), Err(exp)) => {
+        assert_eq!(got.as_bytes(), bytes);
+        assert_public_utf8_error_eq(got.utf8_error(), exp);
+      }
+      _ => panic!("Utf8BytesMutN::<256>::from_utf8 mismatch"),
+    }
+    match (Utf8BytesMutN::<256>::try_from(bytes), expected) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(FromBytesError::InvalidUtf8(got)), Err(exp)) => assert_public_utf8_error_eq(got, exp),
+      (got, exp) => panic!("Utf8BytesMutN::<256>::try_from mismatch: {got:?} vs {exp:?}"),
+    }
+  }
+
+  if let Err(exp) = expected {
+    match Utf8Bytes::try_from(bytes) {
+      Err(FromBytesError::InvalidUtf8(got)) => assert_public_utf8_error_eq(got, exp),
+      other => panic!("expected InvalidUtf8 from Utf8Bytes::try_from, got {other:?}"),
+    }
+    match Utf8BytesMut::try_from(bytes) {
+      Err(FromBytesError::InvalidUtf8(got)) => assert_public_utf8_error_eq(got, exp),
+      other => panic!("expected InvalidUtf8 from Utf8BytesMut::try_from, got {other:?}"),
+    }
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  {
+    let expected_lossy = String::from_utf8_lossy(bytes);
+    match (Utf8BytesMut::from_utf8(BytesMut::from(bytes)), expected) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(got), Err(exp)) => {
+        assert_eq!(got.as_bytes(), bytes);
+        assert_public_utf8_error_eq(got.utf8_error(), exp);
+      }
+      _ => panic!("Utf8BytesMut::from_utf8 heap mismatch"),
+    }
+    match (Utf8BytesMut::try_from(bytes), expected) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(FromBytesError::InvalidUtf8(got)), Err(exp)) => assert_public_utf8_error_eq(got, exp),
+      (got, exp) => panic!("Utf8BytesMut::try_from mismatch: {got:?} vs {exp:?}"),
+    }
+    let lossy_mut = Utf8BytesMut::try_from_utf8_lossy(BytesMut::from(bytes)).unwrap();
+    assert_eq!(lossy_mut.as_str(), expected_lossy.as_ref());
+  }
+
+  #[cfg(packvec_atomic)]
+  {
+    let expected_lossy = String::from_utf8_lossy(bytes);
+    match (
+      Utf8Bytes::from_utf8(Bytes::copy_from_slice(bytes)),
+      expected,
+    ) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(got), Err(exp)) => {
+        assert_eq!(got.as_bytes(), bytes);
+        assert_public_utf8_error_eq(got.utf8_error(), exp);
+      }
+      _ => panic!("Utf8Bytes::from_utf8 heap mismatch"),
+    }
+    match (Utf8Bytes::try_from(bytes), expected) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(FromBytesError::InvalidUtf8(got)), Err(exp)) => assert_public_utf8_error_eq(got, exp),
+      (got, exp) => panic!("Utf8Bytes::try_from mismatch: {got:?} vs {exp:?}"),
+    }
+    match (Utf8Bytes::try_from(bytes.to_vec()), expected) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(got), Err(exp)) => {
+        assert_eq!(got.as_bytes(), bytes);
+        assert_public_utf8_error_eq(got.utf8_error(), exp);
+      }
+      _ => panic!("Utf8Bytes::try_from(Vec<u8>) mismatch"),
+    }
+    let lossy = Utf8Bytes::try_from_utf8_lossy(Bytes::copy_from_slice(bytes)).unwrap();
+    assert_eq!(lossy.as_str(), expected_lossy.as_ref());
+  }
+}
+
+fn make_multibyte_vec(len: usize) -> Vec<u8> {
+  let mut out = vec![b'x'; len];
+  let mut pos = 0;
+  while pos + MULTIBYTE_BLOCK_13.len() <= len {
+    out[pos..pos + MULTIBYTE_BLOCK_13.len()].copy_from_slice(MULTIBYTE_BLOCK_13);
+    pos += MULTIBYTE_BLOCK_13.len();
+  }
+  out
+}
+
+#[test]
+fn utf8_validation_parity_across_sizes_simd_lanes_and_error_classes() {
+  check_public_utf8_parity(b"");
+  for len in 1..=64 {
+    check_public_utf8_parity(&PUBLIC_ASCII_64K[..len]);
+    let multi = make_multibyte_vec(len);
+    check_public_utf8_parity(&multi);
+  }
+  for len in [128_usize, 1024, 65536] {
+    check_public_utf8_parity(&PUBLIC_ASCII_64K[..len]);
+    let multi = make_multibyte_vec(len);
+    check_public_utf8_parity(&multi);
+  }
+  assert_eq!(
+    Utf8Bytes::from_utf8(Bytes::from_static(&PUBLIC_ASCII_64K))
+      .unwrap()
+      .len(),
+    PUBLIC_ASCII_64K.len()
+  );
+  assert_eq!(
+    Utf8Bytes::from_utf8(Bytes::from_static(&PUBLIC_MULTIBYTE_64K))
+      .unwrap()
+      .len(),
+    PUBLIC_MULTIBYTE_64K.len()
+  );
+
+  // Multibyte characters straddling 16B, 32B, and 64B SIMD lanes (valid + broken mid-character).
+  for boundary in [16_usize, 32, 64, 128] {
+    for ch in ["é", "中", "🦀"] {
+      let encoded = ch.as_bytes();
+      for delta in 0..=encoded.len() {
+        let start = boundary - delta;
+        let mut buf = vec![b'a'; boundary + 64];
+        buf[start..start + encoded.len()].copy_from_slice(encoded);
+        check_public_utf8_parity(&buf);
+
+        for i in 0..encoded.len() {
+          let mut broken = buf.clone();
+          broken[start + i] = if i == 0 { 0x80 } else { b'!' };
+          check_public_utf8_parity(&broken);
+        }
+      }
+    }
+  }
+
+  // Error classes across inline, SIMD lane boundaries, 128B, 1 KiB, and 64 KiB payloads.
+  let bad_sequences: &[&[u8]] = &[
+    &[0xC3],
+    &[0xE4, 0xB8],
+    &[0xF0, 0x9F, 0xA6],
+    &[0xC0, 0x80],
+    &[0xC1, 0xBF],
+    &[0xE0, 0x80, 0x80],
+    &[0xE0, 0x9F, 0xBF],
+    &[0xF0, 0x80, 0x80, 0x80],
+    &[0xF0, 0x8F, 0xBF, 0xBF],
+    &[0xED, 0xA0, 0x80],
+    &[0xED, 0xBF, 0xBF],
+    &[0xF4, 0x90, 0x80, 0x80],
+    &[0xF5, 0x80, 0x80, 0x80],
+    &[0xFF],
+    &[0x80],
+    &[0xBF],
+    &[0xC3, 0x20],
+    &[0xE4, 0xB8, 0x7F],
+    &[0xF0, 0x9F, 0x20, 0x80],
+  ];
+  for seq in bad_sequences {
+    for offset in [0_usize, 15, 16, 31, 32, 63, 64, 127] {
+      let mut eof_buf = vec![b'a'; offset + seq.len()];
+      eof_buf[offset..].copy_from_slice(seq);
+      check_public_utf8_parity(&eof_buf);
+
+      let mut mid_buf = vec![b'a'; (offset + seq.len() + 32).max(128)];
+      mid_buf[offset..offset + seq.len()].copy_from_slice(seq);
+      check_public_utf8_parity(&mid_buf);
+    }
+  }
+
+  for &(len, offset, bad) in &[
+    (1024_usize, 63_usize, &[0xED_u8, 0xA0, 0x80][..]),
+    (1024, 1021, &[0xF0, 0x9F, 0xA6]),
+    (65536, 63, &[0xC0, 0x80]),
+    (65536, 65534, &[0xE4, 0xB8]),
+  ] {
+    let mut large = PUBLIC_ASCII_64K[..len].to_vec();
+    large[offset..offset + bad.len()].copy_from_slice(bad);
+    check_public_utf8_parity(&large);
+  }
 }
