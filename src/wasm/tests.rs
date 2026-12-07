@@ -1,8 +1,11 @@
-use core::error::Error as _;
+use core::{
+  error::Error as _,
+  panic::{RefUnwindSafe, UnwindSafe},
+};
 
 use super::{
-  ByteIterator, CharIterator, FromJsStringError, InvalidUtf16, InvalidUtf16Scalar, WasmBytes,
-  WasmBytesMut, WasmUtf8Bytes, WasmUtf8BytesMut,
+  ByteIterator, CharIterator, FromJsStringError, FromJsValueError, InvalidUtf16,
+  InvalidUtf16Scalar, WasmBytes, WasmBytesMut, WasmUtf8Bytes, WasmUtf8BytesMut,
   alloc::{format, string::String, string::ToString, vec::Vec as AllocVec},
   decode_utf16_scalar, utf8_vec_from_utf16_units, utf8_vec_mut_from_utf16_units, validate_utf16,
 };
@@ -550,24 +553,24 @@ fn wasm_bytes_and_bytes_mut_numeric_getters_and_putters() {
   assert_eq!(bd_lef.get_f64_le().unwrap(), -6.5);
 
   let mut bv = WasmBytesMut::new();
-  bv.put_uint(0x0102_03, 3).unwrap();
-  bv.put_uint_le(0x0405_06, 3).unwrap();
-  bv.put_uint_ne(0x0708_09, 3).unwrap();
+  bv.put_uint(0x0001_0203, 3).unwrap();
+  bv.put_uint_le(0x0004_0506, 3).unwrap();
+  bv.put_uint_ne(0x0007_0809, 3).unwrap();
   bv.put_int(-500, 2).unwrap();
   bv.put_int_le(-600, 2).unwrap();
   bv.put_int_ne(-700, 2).unwrap();
   let mut bvf = bv.clone_wasm().freeze().unwrap();
 
-  assert_eq!(bv.get_uint(3).unwrap(), 0x0102_03);
-  assert_eq!(bv.get_uint_le(3).unwrap(), 0x0405_06);
-  assert_eq!(bv.get_uint_ne(3).unwrap(), 0x0708_09);
+  assert_eq!(bv.get_uint(3).unwrap(), 0x0001_0203);
+  assert_eq!(bv.get_uint_le(3).unwrap(), 0x0004_0506);
+  assert_eq!(bv.get_uint_ne(3).unwrap(), 0x0007_0809);
   assert_eq!(bv.get_int(2).unwrap(), -500);
   assert_eq!(bv.get_int_le(2).unwrap(), -600);
   assert_eq!(bv.get_int_ne(2).unwrap(), -700);
 
-  assert_eq!(bvf.get_uint(3).unwrap(), 0x0102_03);
-  assert_eq!(bvf.get_uint_le(3).unwrap(), 0x0405_06);
-  assert_eq!(bvf.get_uint_ne(3).unwrap(), 0x0708_09);
+  assert_eq!(bvf.get_uint(3).unwrap(), 0x0001_0203);
+  assert_eq!(bvf.get_uint_le(3).unwrap(), 0x0004_0506);
+  assert_eq!(bvf.get_uint_ne(3).unwrap(), 0x0007_0809);
   assert_eq!(bvf.get_int(2).unwrap(), -500);
   assert_eq!(bvf.get_int_le(2).unwrap(), -600);
   assert_eq!(bvf.get_int_ne(2).unwrap(), -700);
@@ -714,4 +717,20 @@ fn wasm_utf8_bytes_and_utf8_bytes_mut_pure_rust_operations() {
     assert!(heap_lossy_mut.is_heap());
     assert!(heap_lossy_mut.as_str().ends_with('\u{FFFD}'));
   }
+}
+
+#[test]
+fn wasm_wrappers_and_errors_are_unwind_safe() {
+  fn assert_unwind_safe<T: UnwindSafe + RefUnwindSafe>() {}
+
+  assert_unwind_safe::<WasmBytes>();
+  assert_unwind_safe::<WasmBytesMut>();
+  assert_unwind_safe::<WasmUtf8Bytes>();
+  assert_unwind_safe::<WasmUtf8BytesMut>();
+  assert_unwind_safe::<ByteIterator>();
+  assert_unwind_safe::<CharIterator>();
+  assert_unwind_safe::<InvalidUtf16>();
+  assert_unwind_safe::<InvalidUtf16Scalar>();
+  assert_unwind_safe::<FromJsStringError>();
+  assert_unwind_safe::<FromJsValueError>();
 }

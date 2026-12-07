@@ -64,10 +64,7 @@ mod utf8;
 #[cfg(test)]
 mod tests;
 
-use core::{
-  fmt,
-  panic::{RefUnwindSafe, UnwindSafe},
-};
+use core::fmt;
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 use alloc::rc::Rc;
@@ -1462,13 +1459,3 @@ impl<S: WritableSize<u8>> TryFrom<JsString> for Utf8VecMut<S> {
     Self::try_from_js_string(&value)
   }
 }
-
-const fn assert_unwind_safe<T: UnwindSafe + RefUnwindSafe>() {}
-const _: () = {
-  assert_unwind_safe::<WasmBytes>();
-  assert_unwind_safe::<WasmBytesMut>();
-  assert_unwind_safe::<WasmUtf8Bytes>();
-  assert_unwind_safe::<WasmUtf8BytesMut>();
-  assert_unwind_safe::<ByteIterator>();
-  assert_unwind_safe::<CharIterator>();
-};
