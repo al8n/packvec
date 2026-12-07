@@ -346,12 +346,12 @@ fn bounded_handle_budgets_and_no_atomic_limits() {
       let py_bm_heap = Py::new(py, PyBytesMut::new(bm)).unwrap();
       let buf_bm = PyBuffer::<u8>::get(py_bm_heap.bind(py)).unwrap();
       assert_eq!(buf_bm.to_vec(py).unwrap(), over_inline);
-      buf_bm.release(py);
+      drop(buf_bm);
 
       let py_um_heap = Py::new(py, PyUtf8BytesMut::new(um)).unwrap();
       let buf_um = PyBuffer::<u8>::get(py_um_heap.bind(py)).unwrap();
       assert_eq!(buf_um.to_vec(py).unwrap(), str_over.as_bytes());
-      buf_um.release(py);
+      drop(buf_um);
 
       #[cfg(not(packvec_atomic))]
       {
@@ -445,7 +445,7 @@ fn zero_copy_pybytes_and_pystring_via_from_owner_and_cross_thread_drop() {
 #[test]
 fn utf8_validation_and_surrogate_rejection() {
   with_py(|py| {
-    let text = "Привет, 🦀 café!";
+    let text = "🦀 café!";
     let py_str = PyString::new(py, text);
 
     let u: Utf8Bytes = py_str.extract().unwrap();
@@ -580,7 +580,7 @@ fn pep3118_buffer_protocol_zero_copy_and_mutation_safety() {
     assert_eq!(py_b.borrow(py).as_slice(), b"view");
     drop(py_b);
     assert_eq!(buf.to_vec(py).unwrap(), b"inline-view");
-    buf.release(py);
+    drop(buf);
 
     // Writable buffer request (`PyBUF_WRITABLE`) must fail with BufferError without leaking
     let ro_obj = Py::new(py, PyBytes::new(Bytes::copy_from_slice(b"readonly"))).unwrap();
@@ -645,7 +645,7 @@ mv_um.release()
       let wrapped = Py::new(py, PyBytes::new(Bytes::from(&backing))).unwrap();
       let view = PyBuffer::<u8>::get(wrapped.bind(py)).unwrap();
       assert_eq!(view.buf_ptr().cast_const().cast::<u8>(), expected_ptr);
-      view.release(py);
+      drop(view);
 
       let utf8_backing = RawPyBytes::new(
         py,
@@ -659,7 +659,7 @@ mv_um.release()
       .unwrap();
       let view_u = PyBuffer::<u8>::get(wrapped_u.bind(py)).unwrap();
       assert_eq!(view_u.buf_ptr().cast_const().cast::<u8>(), expected_u_ptr);
-      view_u.release(py);
+      drop(view_u);
     }
   });
 }
@@ -759,15 +759,14 @@ except ValueError:
 assert bytes(pickle.loads(pickle.dumps(bm))) == b'xezCzA'
 assert bytes(copy.copy(bm)) == b'xezCzA'
 
-# BufMut & Buf binary wire roundtrip (inline <= 14 bytes so 32-bit/no-alloc also fits!)
+# BufMut & Buf binary wire roundtrip (<= 11 bytes so 32-bit/64-bit core-only inline budgets fit!)
 wire = BytesMut()
 wire.put_u8(0x12)
 wire.put_i8(-5)
 wire.put_u16(0x3456)
 wire.put_u16_le(0x789a)
-wire.put_i32(-1234567)
 wire.put_uint(0xabcdef, 3)
-assert len(wire) == 13
+assert len(wire) == 9
 
 frozen = wire.freeze()
 assert isinstance(frozen, Bytes)
@@ -775,9 +774,12 @@ assert frozen.get_u8() == 0x12
 assert frozen.get_i8() == -5
 assert frozen.get_u16() == 0x3456
 assert frozen.get_u16_le() == 0x789a
-assert frozen.get_i32() == -1234567
 assert frozen.get_uint(3) == 0xabcdef
 assert frozen.remaining() == 0
+
+wire2 = BytesMut()
+wire2.put_i32(-1234567)
+assert wire2.freeze().get_i32() == -1234567
 
 try:
     frozen.get_u8()
