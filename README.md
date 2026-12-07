@@ -566,7 +566,9 @@ with pointer-width atomics, which thumbv6m-none-eabi lacks, whereas `bytes` forw
 `bytemuck` and `zerocopy` use only
 `core` (without `derive` or `alloc` enabled by default) and enable typed byte-owner constructors
 (`try_from_bytemuck_owner`, `try_from_zerocopy_owner`) returning `ByteOwnerError` /
-`ByteOwnerErrorKind` when heap ownership is enabled. Under the optional `bytes` feature:
+`ByteOwnerErrorKind` when heap ownership is enabled, and `simdutf8` uses only `core` (`std`
+forwards `simdutf8/std` for runtime CPU feature detection on `x86` and `x86_64`). Under the
+optional `bytes` feature:
 
 - `Vec<u8, S>` and `VecMut<u8, S>` implement `bytes::Buf` (with `copy_to_bytes` splitting static
   and shared storage without copying), and `VecMut<u8, S>` implements `bytes::BufMut`.
@@ -640,6 +642,20 @@ Under the optional `async-graphql` feature (integrating with `async-graphql` 7.2
   strings up to `INLINE_CAPACITY` inline and moving longer `String` buffers directly into heap
   storage where supported; inputs exceeding a bounded budget return an `InputValueError` carrying
   `TryPutError`.
+
+Under the optional `simdutf8` feature (integrating with `simdutf8` 0.1.5, compatible with this
+crate's Rust 1.85 MSRV and `no_std` `core`-only builds):
+
+- Runtime byte-to-UTF-8 validation across `Utf8Vec::from_utf8`, `Utf8VecMut::from_utf8`,
+  `TryFrom<&[u8]>`, `TryFrom<std::vec::Vec<u8>>`, `try_from_utf8_lossy` / `from_utf8_lossy`, and
+  the `serde`, `borsh`, `arbitrary`, `bytes`, `pyo3`, and `wasm` byte-decoding paths uses
+  SIMD-accelerated checking (`AVX2` / `SSE4.2` on `x86` and `x86_64`, `NEON` on `aarch64`, and
+  `simd128` on `wasm32` when compiled with `+simd128`; `std` forwards `simdutf8/std` for runtime CPU
+  feature detection on `x86` and `x86_64`, while `no_std` uses compile-time target features or
+  scalar fallback).
+- Malformed byte sequences fall back to a cold `core::str::from_utf8` check so `FromUtf8Error` and
+  `FromBytesError` preserve byte-exact `core::str::Utf8Error` details (`valid_up_to()`,
+  `error_len()`, `Display`, and `Eq`) with zero public API changes.
 
 This crate's MSRV remains Rust 1.85. Enabling `async-graphql` requires Rust 1.89 (`async-graphql`
 7.2's MSRV), and enabling `sqlx` requires Rust 1.94 (`sqlx` 0.9's MSRV). The `proptest` feature
