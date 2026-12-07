@@ -442,7 +442,7 @@ fn sdl_declares_bytes_once_never_redeclares_string_and_keeps_claimants_identical
   #[Object(name = "Query")]
   impl BoundedOnly {
     async fn value(&self) -> BytesN<WORD> {
-      BytesN::new()
+      BytesN::<WORD>::new()
     }
   }
 
