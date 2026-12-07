@@ -21,6 +21,8 @@ mod bytes_interop;
 #[cfg_attr(docsrs, doc(cfg(feature = "bytes")))]
 pub mod compat;
 pub mod error;
+#[cfg(feature = "async-graphql")]
+mod graphql;
 mod layout;
 #[cfg(feature = "proptest")]
 pub mod proptest;
@@ -33,6 +35,8 @@ mod quickcheck;
 mod schemars;
 #[cfg(feature = "serde")]
 mod serde;
+#[cfg(feature = "sqlx")]
+mod sql;
 mod thin;
 mod traits;
 mod utf8;

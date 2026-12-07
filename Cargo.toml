@@ -21,14 +21,17 @@ alloc = ["serde_core?/alloc"]
 # Shared ownership on targets without native pointer-width compare-and-swap.
 extra-platforms = ["alloc", "dep:portable-atomic", "dep:portable-atomic-util", "bytes?/extra-platforms"]
 # The integrations. Each turns on its dependency and nothing else, and the tiers above forward to
-# the dependency's own. `arbitrary` and `quickcheck` are std crates, `proptest` is built with its
-# `std` feature, and `pyo3` links `std` and a host CPython shared library, so those four link the
-# standard library in every build, and need a target that has it. `quickcheck` and `proptest` seed
-# from `getrandom`, which on wasm32-unknown-unknown needs a backend that the application selects.
-# `borsh`, `schemars`, `bytes` and `wasm` link `alloc` in every build, so a binary that uses them
-# needs a global allocator, whatever the tier. `schemars` implements its trait for
-# `alloc::sync::Arc`, so it needs a target with pointer-width atomics, which thumbv6m-none-eabi
-# lacks. `bytemuck` and `zerocopy` use only `core`.
+# the dependency's own. `arbitrary`, `quickcheck`, `sqlx` and `async-graphql` are std crates,
+# `proptest` is built with its `std` feature, and `pyo3` links `std` and a host CPython shared
+# library, so those six link the standard library in every build, and need a target that has it.
+# `quickcheck` and `proptest` seed from `getrandom`, which on wasm32-unknown-unknown needs a
+# backend that the application selects. `borsh`, `schemars`, `bytes` and `wasm` link `alloc` in
+# every build, so a binary that uses them needs a global allocator, whatever the tier. `schemars`
+# implements its trait for `alloc::sync::Arc`, so it needs a target with pointer-width atomics,
+# which thumbv6m-none-eabi lacks. `bytemuck` and `zerocopy` use only `core`. `async-graphql` also
+# links `dep:bytes` (which `async-graphql` already requires for `Value::Binary`) without enabling
+# this crate's `bytes` feature. `async-graphql` 7.2 requires Rust 1.89 and `sqlx` 0.9 requires Rust
+# 1.94; this crate's 1.85 floor applies when neither is enabled.
 serde = ["dep:serde_core"]
 borsh = ["dep:borsh"]
 schemars = ["dep:schemars"]
@@ -40,6 +43,8 @@ zerocopy = ["dep:zerocopy"]
 bytes = ["dep:bytes"]
 pyo3 = ["dep:pyo3"]
 wasm = ["dep:wasm-bindgen", "dep:js-sys"]
+sqlx = ["dep:sqlx"]
+async-graphql = ["dep:async-graphql", "dep:bytes"]
 
 [dependencies]
 typenum = { version = "1.20", default-features = false }
@@ -60,6 +65,10 @@ bytes = { version = "1.12", optional = true, default-features = false }
 pyo3 = { version = "0.30", optional = true, default-features = false, features = ["macros", "abi3-py311"] }
 wasm-bindgen = { version = "0.2.130", optional = true, default-features = false, features = ["strict-macro"] }
 js-sys = { version = "0.3.107", optional = true, default-features = false }
+# `sqlx` 0.9 requires Rust 1.94 and `async-graphql` 7.2 requires Rust 1.89; `any` enables only
+# `sqlx_core::any` without pulling database drivers or C dependencies.
+sqlx = { version = "0.9", optional = true, default-features = false, features = ["any"] }
+async-graphql = { version = "7.2", optional = true, default-features = false }
 
 [dev-dependencies]
 allocation-counter = "0.8.1"
