@@ -1,3 +1,6 @@
+#[cfg(not(feature = "std"))]
+extern crate std;
+
 use core::{
   ffi::c_int,
   ops::{Deref, DerefMut},
@@ -13,7 +16,7 @@ use pyo3::{
 };
 
 use super::{
-  PyBytes, PyUtf8BytesMut, char_offset_to_byte,
+  BufferBacking, PyBytes, PyUtf8BytesMut, char_offset_to_byte,
   conversions::{extract_utf8_vec, extract_vec_u8},
   fill_readonly_pybuffer, py_char_offset, py_char_range, py_check_alloc, py_integer_width,
   py_offset, py_readable_buffer_snapshot, py_str_contains, py_str_getitem, py_str_richcmp,
@@ -285,7 +288,7 @@ impl PyUtf8Bytes {
     flags: c_int,
   ) -> PyResult<()> {
     let py = slf.py();
-    let cloned = slf.inner.clone().into_bytes();
+    let cloned = BufferBacking::Shared(slf.inner.clone().into_bytes());
     // SAFETY: `view` is forwarded directly from Python's `bf_getbuffer` slot.
     unsafe { fill_readonly_pybuffer(py, view, cloned, flags) }
   }
@@ -312,9 +315,15 @@ impl PyUtf8Bytes {
       Ok(mutable) => Ok(PyUtf8BytesMut::new(mutable)),
       Err(shared) => {
         let s = shared.as_str();
-        py_check_alloc(s.len())?;
-        let copied = Utf8BytesMut::try_copy_from_str(s)?;
-        Ok(PyUtf8BytesMut::new(copied))
+        let result = py_check_alloc(s.len())
+          .and_then(|()| Utf8BytesMut::try_copy_from_str(s).map_err(Into::into));
+        match result {
+          Ok(copied) => Ok(PyUtf8BytesMut::new(copied)),
+          Err(err) => {
+            self.inner = shared;
+            Err(err)
+          }
+        }
       }
     }
   }

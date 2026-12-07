@@ -24,6 +24,8 @@ use packvec::{
   typenum::U0,
 };
 
+const WORD: usize = size_of::<usize>();
+
 fn with_py<R>(f: impl FnOnce(Python<'_>) -> R) -> R {
   Python::initialize();
   Python::attach(f)
@@ -168,45 +170,124 @@ fn direct_bytes_and_bytearray_conversions() {
 }
 
 #[test]
+fn rust_wrapper_types_and_from_py_object_api() {
+  with_py(|py| {
+    // PyBytes
+    let mut wb = PyBytes::from(Bytes::copy_from_slice(b"abcdef"));
+    assert_eq!(wb.as_slice(), b"abcdef");
+    assert_eq!(AsRef::<[u8]>::as_ref(&wb), b"abcdef");
+    assert_eq!(AsRef::<Bytes>::as_ref(&wb).as_slice(), b"abcdef");
+    assert_eq!(wb.as_inner().as_slice(), b"abcdef");
+    wb.as_inner_mut().advance(2);
+    assert_eq!(&*wb, b"cdef");
+    let py_wb = Py::new(py, wb.clone()).unwrap();
+    let extracted_wb: PyBytes = py_wb.bind(py).extract().unwrap();
+    assert_eq!(extracted_wb, wb);
+    let unwrapped_b: Bytes = extracted_wb.into_inner();
+    assert_eq!(unwrapped_b.as_slice(), b"cdef");
+    assert_eq!(Bytes::from(PyBytes::default()).as_slice(), b"");
+
+    // PyBytesMut
+    let mut wbm = PyBytesMut::from(BytesMut::try_copy_from_slice(b"hello").unwrap());
+    assert_eq!(wbm.as_slice(), b"hello");
+    wbm.as_mut_slice()[0] = b'H';
+    assert_eq!(AsRef::<[u8]>::as_ref(&wbm), b"Hello");
+    AsMut::<[u8]>::as_mut(&mut wbm)[4] = b'O';
+    assert_eq!(AsRef::<BytesMut>::as_ref(&wbm).as_slice(), b"HellO");
+    AsMut::<BytesMut>::as_mut(&mut wbm).truncate(4);
+    assert_eq!(wbm.as_inner().as_slice(), b"Hell");
+    wbm.as_inner_mut().try_put_u8(b'!').unwrap();
+    assert_eq!(&*wbm, b"Hell!");
+    let py_wbm = Py::new(py, wbm.clone()).unwrap();
+    let extracted_wbm: PyBytesMut = py_wbm.bind(py).extract().unwrap();
+    assert_eq!(extracted_wbm, wbm);
+    assert_eq!(extracted_wbm.into_inner().as_slice(), b"Hell!");
+    assert_eq!(BytesMut::from(PyBytesMut::default()).as_slice(), b"");
+
+    // PyUtf8Bytes
+    let mut wu = PyUtf8Bytes::from(Utf8Bytes::copy_from_str("rust-py"));
+    assert_eq!(wu.as_str(), "rust-py");
+    assert_eq!(wu.as_bytes(), b"rust-py");
+    assert_eq!(AsRef::<str>::as_ref(&wu), "rust-py");
+    assert_eq!(AsRef::<[u8]>::as_ref(&wu), b"rust-py");
+    assert_eq!(AsRef::<Utf8Bytes>::as_ref(&wu).as_str(), "rust-py");
+    assert_eq!(wu.as_inner().as_str(), "rust-py");
+    wu.as_inner_mut().advance(5);
+    assert_eq!(&*wu, "py");
+    let py_wu = Py::new(py, wu.clone()).unwrap();
+    let extracted_wu: PyUtf8Bytes = py_wu.bind(py).extract().unwrap();
+    assert_eq!(extracted_wu, wu);
+    assert_eq!(extracted_wu.into_inner().as_str(), "py");
+    assert_eq!(Utf8Bytes::from(PyUtf8Bytes::default()).as_str(), "");
+
+    // PyUtf8BytesMut
+    let mut wum = PyUtf8BytesMut::from(Utf8BytesMut::try_copy_from_str("edit").unwrap());
+    assert_eq!(wum.as_str(), "edit");
+    assert_eq!(wum.as_bytes(), b"edit");
+    wum.as_mut_str().make_ascii_uppercase();
+    assert_eq!(AsRef::<str>::as_ref(&wum), "EDIT");
+    assert_eq!(AsRef::<[u8]>::as_ref(&wum), b"EDIT");
+    AsMut::<str>::as_mut(&mut wum).make_ascii_lowercase();
+    assert_eq!(AsRef::<Utf8BytesMut>::as_ref(&wum).as_str(), "edit");
+    AsMut::<Utf8BytesMut>::as_mut(&mut wum)
+      .try_push('!')
+      .unwrap();
+    assert_eq!(wum.as_inner().as_str(), "edit!");
+    wum.as_inner_mut().try_push('?').unwrap();
+    assert_eq!(&*wum, "edit!?");
+    let py_wum = Py::new(py, wum.clone()).unwrap();
+    let extracted_wum: PyUtf8BytesMut = py_wum.bind(py).extract().unwrap();
+    assert_eq!(extracted_wum, wum);
+    assert_eq!(extracted_wum.into_inner().as_str(), "edit!?");
+    assert_eq!(Utf8BytesMut::from(PyUtf8BytesMut::default()).as_str(), "");
+  });
+}
+
+#[test]
 fn bounded_handle_budgets_and_no_atomic_limits() {
   with_py(|py| {
-    // 1-word handles on 64-bit (`BytesN<8>` holds at most 7 inline bytes)
-    let ok_small = RawPyBytes::new(py, b"1234567");
-    let small_b: BytesN<8> = ok_small.extract().unwrap();
-    assert_eq!(small_b.as_slice(), b"1234567");
-    let small_bm: BytesMutN<8> = ok_small.extract().unwrap();
-    assert_eq!(small_bm.as_slice(), b"1234567");
+    // 1-word handles (`BytesN<WORD>` holds `WORD - 1` inline bytes on both 32-bit and 64-bit)
+    let fit_bytes = &b"1234567"[..WORD - 1];
+    let over_bytes = &b"12345678"[..WORD];
+    let fit_text = &"1234567"[..WORD - 1];
+    let over_text = &"12345678"[..WORD];
 
-    let too_big_8 = RawPyBytes::new(py, b"12345678");
+    let ok_small = RawPyBytes::new(py, fit_bytes);
+    let small_b: BytesN<WORD> = ok_small.extract().unwrap();
+    assert_eq!(small_b.as_slice(), fit_bytes);
+    let small_bm: BytesMutN<WORD> = ok_small.extract().unwrap();
+    assert_eq!(small_bm.as_slice(), fit_bytes);
+
+    let too_big_word = RawPyBytes::new(py, over_bytes);
     assert!(
-      too_big_8
-        .extract::<BytesN<8>>()
+      too_big_word
+        .extract::<BytesN<WORD>>()
         .unwrap_err()
         .is_instance_of::<PyBufferError>(py)
     );
     assert!(
-      too_big_8
-        .extract::<BytesMutN<8>>()
+      too_big_word
+        .extract::<BytesMutN<WORD>>()
         .unwrap_err()
         .is_instance_of::<PyBufferError>(py)
     );
 
-    let small_str = PyString::new(py, "1234567");
-    let small_u: Utf8BytesN<8> = small_str.extract().unwrap();
-    assert_eq!(small_u.as_str(), "1234567");
-    let small_um: Utf8BytesMutN<8> = small_str.extract().unwrap();
-    assert_eq!(small_um.as_str(), "1234567");
+    let small_str = PyString::new(py, fit_text);
+    let small_u: Utf8BytesN<WORD> = small_str.extract().unwrap();
+    assert_eq!(small_u.as_str(), fit_text);
+    let small_um: Utf8BytesMutN<WORD> = small_str.extract().unwrap();
+    assert_eq!(small_um.as_str(), fit_text);
 
-    let big_str = PyString::new(py, "12345678");
+    let big_str = PyString::new(py, over_text);
     assert!(
       big_str
-        .extract::<Utf8BytesN<8>>()
+        .extract::<Utf8BytesN<WORD>>()
         .unwrap_err()
         .is_instance_of::<PyBufferError>(py)
     );
     assert!(
       big_str
-        .extract::<Utf8BytesMutN<8>>()
+        .extract::<Utf8BytesMutN<WORD>>()
         .unwrap_err()
         .is_instance_of::<PyBufferError>(py)
     );
@@ -255,10 +336,33 @@ fn bounded_handle_budgets_and_no_atomic_limits() {
       let bm: BytesMut = py_over.extract().unwrap();
       assert_eq!(bm.as_slice(), over_inline.as_slice());
 
-      let str_over = std::string::String::from_utf8(over_inline).unwrap();
+      let str_over = std::string::String::from_utf8(over_inline.clone()).unwrap();
       let py_str_over = PyString::new(py, &str_over);
       let um: Utf8BytesMut = py_str_over.extract().unwrap();
       assert_eq!(um.as_str(), str_over.as_str());
+
+      // PEP 3118 memoryview export on > INLINE_CAPACITY PyBytesMut / PyUtf8BytesMut works even
+      // under packvec_no_atomic, and a failed freeze() preserves self.inner intact.
+      let py_bm_heap = Py::new(py, PyBytesMut::new(bm)).unwrap();
+      let buf_bm = PyBuffer::<u8>::get(py_bm_heap.bind(py)).unwrap();
+      assert_eq!(buf_bm.to_vec(py).unwrap(), over_inline);
+      buf_bm.release(py);
+
+      let py_um_heap = Py::new(py, PyUtf8BytesMut::new(um)).unwrap();
+      let buf_um = PyBuffer::<u8>::get(py_um_heap.bind(py)).unwrap();
+      assert_eq!(buf_um.to_vec(py).unwrap(), str_over.as_bytes());
+      buf_um.release(py);
+
+      #[cfg(not(packvec_atomic))]
+      {
+        let freeze_bm_err = py_bm_heap.bind(py).call_method0("freeze").unwrap_err();
+        assert!(freeze_bm_err.is_instance_of::<PyBufferError>(py));
+        assert_eq!(py_bm_heap.borrow(py).as_slice(), over_inline.as_slice());
+
+        let freeze_um_err = py_um_heap.bind(py).call_method0("freeze").unwrap_err();
+        assert!(freeze_um_err.is_instance_of::<PyBufferError>(py));
+        assert_eq!(py_um_heap.borrow(py).as_str(), str_over.as_str());
+      }
     }
   });
 }

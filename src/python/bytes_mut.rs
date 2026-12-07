@@ -1,3 +1,6 @@
+#[cfg(not(feature = "std"))]
+extern crate std;
+
 use core::{
   ffi::c_int,
   ops::{Deref, DerefMut},
@@ -487,12 +490,13 @@ impl PyBytesMut {
     let taken = core::mem::take(&mut self.inner);
     match taken.try_freeze() {
       Ok(frozen) => Ok(PyBytes::new(frozen)),
-      Err(unfrozen) => {
-        let slice = unfrozen.as_slice();
-        Bytes::try_copy_from_slice(slice)
-          .map(PyBytes::new)
-          .map_err(Into::into)
-      }
+      Err(unfrozen) => match Bytes::try_copy_from_slice(unfrozen.as_slice()) {
+        Ok(copied) => Ok(PyBytes::new(copied)),
+        Err(err) => {
+          self.inner = unfrozen;
+          Err(err.into())
+        }
+      },
     }
   }
 

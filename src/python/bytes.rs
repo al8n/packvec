@@ -1,3 +1,6 @@
+#[cfg(not(feature = "std"))]
+extern crate std;
+
 use core::{
   ffi::c_int,
   ops::{Deref, DerefMut},
@@ -12,8 +15,8 @@ use pyo3::{
 };
 
 use super::{
-  PyBufExt, PyBytesMut, conversions::extract_vec_u8, fill_readonly_pybuffer, py_byte_range,
-  py_check_alloc, py_offset, py_raw_str,
+  BufferBacking, PyBufExt, PyBytesMut, conversions::extract_vec_u8, fill_readonly_pybuffer,
+  py_byte_range, py_check_alloc, py_offset, py_raw_str,
 };
 use crate::{Buf, Bytes, BytesMut};
 
@@ -224,7 +227,7 @@ impl PyBytes {
     flags: c_int,
   ) -> PyResult<()> {
     let py = slf.py();
-    let cloned = slf.inner.clone();
+    let cloned = BufferBacking::Shared(slf.inner.clone());
     // SAFETY: `view` is forwarded directly from Python's `bf_getbuffer` slot.
     unsafe { fill_readonly_pybuffer(py, view, cloned, flags) }
   }
@@ -321,10 +324,15 @@ impl PyBytes {
     match taken.try_into_mut() {
       Ok(mutable) => Ok(PyBytesMut::new(mutable)),
       Err(shared) => {
-        let slice = shared.as_slice();
-        py_check_alloc(slice.len())?;
-        let copied = BytesMut::try_copy_from_slice(slice)?;
-        Ok(PyBytesMut::new(copied))
+        let result = py_check_alloc(shared.len())
+          .and_then(|()| BytesMut::try_copy_from_slice(shared.as_slice()).map_err(Into::into));
+        match result {
+          Ok(copied) => Ok(PyBytesMut::new(copied)),
+          Err(err) => {
+            self.inner = shared;
+            Err(err)
+          }
+        }
       }
     }
   }

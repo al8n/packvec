@@ -205,6 +205,16 @@ pub(crate) fn extract_utf8_vec<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResul
       return match Utf8Vec::<S>::try_from_owner(inner.clone()) {
         Ok(utf8) => Ok(utf8),
         Err(owned) => {
+          let limit = Utf8Vec::<S>::copy_limit();
+          if owned.len() > limit {
+            return Err(
+              TryPutError {
+                requested: owned.len(),
+                available: limit,
+              }
+              .into(),
+            );
+          }
           py_check_alloc(owned.len())?;
           Utf8Vec::<S>::try_copy_from_str(owned.as_str()).map_err(Into::into)
         }
@@ -219,6 +229,16 @@ pub(crate) fn extract_utf8_vec<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResul
   if let Ok(wrapper) = obj.cast::<PyUtf8BytesMut>() {
     let guard = wrapper.try_borrow()?;
     let s = guard.as_str();
+    let limit = Utf8Vec::<S>::copy_limit();
+    if s.len() > limit {
+      return Err(
+        TryPutError {
+          requested: s.len(),
+          available: limit,
+        }
+        .into(),
+      );
+    }
     py_check_alloc(s.len())?;
     return Utf8Vec::<S>::try_copy_from_str(s).map_err(Into::into);
   }

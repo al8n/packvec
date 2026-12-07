@@ -1,6 +1,5 @@
-//! Python bindings and PyO3 conversions for [`Bytes`](crate::Bytes),
-//! [`BytesMut`](crate::BytesMut), [`Utf8Bytes`](crate::Utf8Bytes), and
-//! [`Utf8BytesMut`](crate::Utf8BytesMut).
+//! Python bindings and PyO3 conversions for [`Bytes`], [`BytesMut`],
+//! [`Utf8Bytes`](crate::Utf8Bytes), and [`Utf8BytesMut`](crate::Utf8BytesMut).
 //!
 //! Enabling the `pyo3` feature provides:
 //!
@@ -192,12 +191,30 @@ pub(crate) fn py_readable_buffer_snapshot(value: &Bound<'_, PyAny>) -> PyResult<
   py_readable_buffer_snapshot_bounded(value, isize::MAX as usize)
 }
 
-/// Frozen heap owner that pins an immutable [`Bytes`] handle for the lifetime of an exported
+/// Immutable byte storage pinned inside a [`BufferOwner`] for the lifetime of an exported
+/// PEP 3118 `Py_buffer`.
+pub(crate) enum BufferBacking {
+  Shared(Bytes),
+  #[cfg(not(packvec_atomic))]
+  Owned(StdVec<u8>),
+}
+
+impl BufferBacking {
+  fn as_slice(&self) -> &[u8] {
+    match self {
+      Self::Shared(bytes) => bytes.as_slice(),
+      #[cfg(not(packvec_atomic))]
+      Self::Owned(vec) => vec.as_slice(),
+    }
+  }
+}
+
+/// Frozen heap owner that pins immutable byte storage for the lifetime of an exported
 /// PEP 3118 `Py_buffer`.
 #[pyclass(frozen)]
-struct BufferOwner(Bytes);
+struct BufferOwner(BufferBacking);
 
-/// Populates a read-only PEP 3118 `Py_buffer` backed by `bytes` pinned inside a frozen Python
+/// Populates a read-only PEP 3118 `Py_buffer` backed by `backing` pinned inside a frozen Python
 /// heap object.
 ///
 /// # Safety
@@ -207,23 +224,23 @@ struct BufferOwner(Bytes);
 pub(crate) unsafe fn fill_readonly_pybuffer(
   py: Python<'_>,
   view: *mut ffi::Py_buffer,
-  bytes: Bytes,
+  backing: BufferBacking,
   flags: c_int,
 ) -> PyResult<()> {
   if view.is_null() {
     return Err(PyBufferError::new_err("Py_buffer pointer is null"));
   }
-  let len = ffi::Py_ssize_t::try_from(bytes.len())
+  let len = ffi::Py_ssize_t::try_from(backing.as_slice().len())
     .map_err(|_| PyBufferError::new_err("buffer length exceeds Py_ssize_t::MAX"))?;
-  let owner = Py::new(py, BufferOwner(bytes))?;
+  let owner = Py::new(py, BufferOwner(backing))?;
   let slice_ptr = owner.get().0.as_slice().as_ptr();
   // SAFETY:
   // - `py` proves the current thread is attached to the Python interpreter.
   // - `view` was checked non-null above and satisfies the caller's `Py_buffer` contract.
   // - `owner` is a `#[pyclass(frozen)]` object allocated on the Python heap, so `owner.get().0`
   //   is never moved or mutably aliased while `owner`'s Python reference count remains positive;
-  //   both external and inline `Bytes` payloads keep a stable, aligned `slice_ptr` for `len`
-  //   bytes across the entire lifetime of `owner`.
+  //   external `Bytes`, inline `Bytes`, and heap `StdVec<u8>` payloads all keep a stable, aligned
+  //   `slice_ptr` for `len` bytes across the entire lifetime of `owner`.
   // - `readonly` is `1`: on success (`rc == 0`), `PyBuffer_FillInfo` increments `owner`'s
   //   reference count and stores it in `(*view).obj` until `PyBuffer_Release`; on failure
   //   (`rc < 0`, e.g. `PyBUF_WRITABLE`), `PyBuffer_FillInfo` sets `BufferError` without retaining
@@ -244,26 +261,31 @@ pub(crate) unsafe fn fill_readonly_pybuffer(
   Ok(())
 }
 
-/// Snapshots `slice` into a pinned [`Bytes`] handle for read-only PEP 3118 export on mutable
+/// Snapshots `slice` into a pinned [`BufferBacking`] for read-only PEP 3118 export on mutable
 /// wrapper classes (`BytesMut` and `Utf8BytesMut`) so later mutations or reallocations never
 /// dangle or alias an open `memoryview`.
-pub(crate) fn snapshot_bytes_for_pybuffer(slice: &[u8]) -> PyResult<Bytes> {
+pub(crate) fn snapshot_bytes_for_pybuffer(slice: &[u8]) -> PyResult<BufferBacking> {
   if slice.is_empty() {
-    return Ok(Bytes::new());
+    return Ok(BufferBacking::Shared(Bytes::new()));
+  }
+  if slice.len() <= Bytes::INLINE_CAPACITY {
+    return Bytes::try_copy_from_slice(slice)
+      .map(BufferBacking::Shared)
+      .map_err(Into::into);
   }
   py_check_alloc(slice.len())?;
+  let mut owned = StdVec::new();
+  owned
+    .try_reserve_exact(slice.len())
+    .map_err(|_| PyMemoryError::new_err("allocation failed"))?;
+  owned.extend_from_slice(slice);
   #[cfg(packvec_atomic)]
   {
-    let mut owned = StdVec::new();
-    owned
-      .try_reserve_exact(slice.len())
-      .map_err(|_| PyMemoryError::new_err("allocation failed"))?;
-    owned.extend_from_slice(slice);
-    Ok(Bytes::from(owned))
+    Ok(BufferBacking::Shared(Bytes::from(owned)))
   }
   #[cfg(not(packvec_atomic))]
   {
-    Bytes::try_copy_from_slice(slice).map_err(Into::into)
+    Ok(BufferBacking::Owned(owned))
   }
 }
 
