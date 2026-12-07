@@ -749,15 +749,15 @@ assert bytes(bm) == b'FeDCBA'
 
 # Extended-step slice assignment and size mismatch error
 bm[::2] = b'xyz'
-assert bytes(bm) == b'xezCzA'
+assert bytes(bm) == b'xeyCzA'
 try:
     bm[0:2] = b'too-long'
     raise AssertionError('expected ValueError')
 except ValueError:
     pass
 
-assert bytes(pickle.loads(pickle.dumps(bm))) == b'xezCzA'
-assert bytes(copy.copy(bm)) == b'xezCzA'
+assert bytes(pickle.loads(pickle.dumps(bm))) == b'xeyCzA'
+assert bytes(copy.copy(bm)) == b'xeyCzA'
 
 # BufMut & Buf binary wire roundtrip (<= 11 bytes so 32-bit/64-bit core-only inline budgets fit!)
 wire = BytesMut()
