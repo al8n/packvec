@@ -229,15 +229,22 @@ fn direct_bytes_buf_mut_bounded_reclaim_and_safety_checks() {
     assert_eq!(bytes::BufMut::remaining_mut(&buf), cap - 5);
     assert_eq!(bytes::Buf::chunk(&buf), &[0x7f, 0x12, 0x34, b'!', b'!']);
 
-    // Advance front and verify tail reclaim through `chunk_mut` + `advance_mut`.
+    // Advance front, fill remaining tail slots, then verify front-prefix reclaim on the next `chunk_mut`.
     bytes::Buf::advance(&mut buf, 3);
     assert_eq!(bytes::BufMut::remaining_mut(&buf), cap - 2);
     let chunk = bytes::BufMut::chunk_mut(&mut buf);
-    assert_eq!(chunk.len(), cap - 2);
+    assert_eq!(chunk.len(), cap - 5);
     chunk[..2].copy_from_slice(b"XY");
     // SAFETY: Just initialized the first 2 bytes of `chunk_mut`.
     unsafe { bytes::BufMut::advance_mut(&mut buf, 2) };
     assert_eq!(bytes::Buf::chunk(&buf), b"!!XY");
+
+    let reclaimed = bytes::BufMut::chunk_mut(&mut buf);
+    assert_eq!(reclaimed.len(), cap - 4);
+    reclaimed[..3].copy_from_slice(b"123");
+    // SAFETY: Just initialized the 3 reclaimed slots of `chunk_mut`.
+    unsafe { bytes::BufMut::advance_mut(&mut buf, 3) };
+    assert_eq!(bytes::Buf::chunk(&buf), b"!!XY123");
   } else {
     bytes::BufMut::put_bytes(&mut buf, b'a', cap);
     bytes::Buf::advance(&mut buf, 1);
@@ -285,7 +292,10 @@ fn direct_bytes_buf_mut_growable_and_ported_scenarios() {
   let mut buf = BytesMut::new();
   assert_eq!(bytes::BufMut::remaining_mut(&buf), isize::MAX as usize);
   let chunk = bytes::BufMut::chunk_mut(&mut buf);
-  assert!(chunk.len() >= 64);
+  assert_eq!(chunk.len(), BytesMut::INLINE_CAPACITY);
+
+  let mut zero_inline = BytesMutN::<0>::new();
+  assert!(bytes::BufMut::chunk_mut(&mut zero_inline).len() >= 64);
 
   // Put from bytes::Bytes, bytes::BytesMut, and disjoint Chain.
   bytes::BufMut::put(&mut buf, bytes::Bytes::from_static(b"hello "));
