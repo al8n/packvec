@@ -34,8 +34,16 @@ fn default_utf8_aliases_require_no_type_annotations() {
   buf.push_str("café");
   assert_eq!(buf, "café");
 
-  let reserved = Utf8BytesMut::with_capacity(64);
-  assert!(reserved.capacity() >= 64);
+  let inline_reserved = Utf8BytesMut::with_capacity(8);
+  assert!(inline_reserved.capacity() >= 8);
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  {
+    let reserved = Utf8BytesMut::with_capacity(64);
+    assert!(reserved.capacity() >= 64);
+  }
+  #[cfg(not(any(feature = "std", feature = "alloc")))]
+  assert!(Utf8BytesMut::try_with_capacity(64).is_err());
 
   let read_alias: Utf8Vec<DefaultSize> = Utf8Bytes::new();
   let write_alias: Utf8VecMut<DefaultSize> = Utf8BytesMut::new();
@@ -375,10 +383,7 @@ fn shared_ownership_from_owner_and_freeze_thaw_round_trips() {
   assert_eq!(handle.as_bytes().as_ptr(), ptr);
   let slice = handle.slice_ref(&handle.as_str()[6..12]);
   assert_eq!(slice, "backed");
-  assert_eq!(
-    slice.as_bytes().as_ptr(),
-    &handle.as_bytes()[6..12] as *const [u8] as *const u8
-  );
+  assert_eq!(slice.as_bytes().as_ptr(), handle.as_bytes()[6..12].as_ptr());
 
   let s = String::from("shared heap string longer than inline capacity 🦀");
   let s_ptr = s.as_ptr();
@@ -388,7 +393,8 @@ fn shared_ownership_from_owner_and_freeze_thaw_round_trips() {
     Cow::<str>::Owned(String::from("another long heap string 🦀🦀🦀🦀🦀🦀")).into();
   assert!(cow_owned.len() > Utf8Bytes::INLINE_CAPACITY);
 
-  let buf = Utf8BytesMut::from("x".repeat(64).as_str());
+  let mut buf = Utf8BytesMut::with_capacity(80);
+  buf.push_str(&"x".repeat(64));
   let buf_ptr = buf.as_bytes().as_ptr();
   let frozen: Utf8Bytes = buf.into();
   assert_eq!(frozen.as_bytes().as_ptr(), buf_ptr);

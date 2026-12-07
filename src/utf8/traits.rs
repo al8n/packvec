@@ -11,7 +11,7 @@ use crate::{
   error::{Utf8FormatError, Utf8IndexError},
 };
 
-mod sealed {
+pub(super) mod sealed {
   pub trait Sealed {}
 }
 
@@ -183,12 +183,6 @@ pub trait Utf8BufMut: Utf8Buf + AsMut<str> {
   /// Clears the buffer, removing all contents while retaining capacity.
   fn clear(&mut self);
 }
-
-pub(super) trait SealUtf8Buf: sealed::Sealed {}
-
-impl<T: sealed::Sealed> SealUtf8Buf for T {}
-
-pub(super) use sealed::Sealed;
 
 /// Converts a value implementing [`fmt::Display`] into [`Utf8Bytes`] or [`Utf8BytesN`].
 ///

@@ -251,10 +251,7 @@ fn immutable_constructors_conversions_and_borrow_hash_coherence() {
   let view = Utf8Bytes::from_static("  café  ");
   let trimmed = view.slice_ref(view.as_str().trim());
   assert_eq!(trimmed.as_str(), "café");
-  assert_eq!(
-    trimmed.as_bytes().as_ptr(),
-    &view.as_bytes()[2..7] as *const [u8] as *const u8
-  );
+  assert_eq!(trimmed.as_bytes().as_ptr(), view.as_bytes()[2..7].as_ptr());
   assert!(view.try_slice_ref("café").is_none());
   assert_eq!(view.try_slice_ref(""), Some(Utf8Bytes::new()));
 
@@ -285,14 +282,19 @@ fn immutable_constructors_conversions_and_borrow_hash_coherence() {
   assert_eq!(formatted.as_str(), "42");
 
   // Trait dispatch via `Utf8Buf` / `Utf8BufMut`.
+  fn read_len<B: Utf8Buf>(buf: &B) -> usize {
+    buf.len()
+  }
   fn helper<B: Utf8BufMut>(buf: &mut B) -> Result<(), B::CapacityError> {
     buf.push_str("a");
     buf.try_push('é')?;
     assert_eq!(buf.as_mut_str().len(), 3);
     Ok(())
   }
+  assert_eq!(read_len(&val), "borrow-key-é".len());
   let mut small_mut = Utf8BytesMutN::<8>::new();
   assert!(helper(&mut small_mut).is_ok());
+  assert_eq!(read_len(&small_mut), 3);
   assert_eq!(small_mut.as_str(), "aé");
 }
 
@@ -328,11 +330,21 @@ mod alloc_tests {
     assert_eq!(lossy_mut.as_str(), "hi\u{FFFD}there");
     assert_eq!(lossy_mut.pop(), Some('e'));
 
-    let valid_raw = Bytes::copy_from_slice(b"valid-caf\xc3\xa9");
-    let valid_ptr = valid_raw.as_ptr();
-    let valid = Utf8Bytes::from_utf8_lossy(valid_raw);
+    let valid_static = Bytes::from_static(b"valid-caf\xc3\xa9");
+    let valid_static_ptr = valid_static.as_ptr();
+    let valid = Utf8Bytes::from_utf8_lossy(valid_static);
     assert_eq!(valid.as_str(), "valid-café");
-    assert_eq!(valid.as_bytes().as_ptr(), valid_ptr);
+    assert_eq!(valid.as_bytes().as_ptr(), valid_static_ptr);
+
+    #[cfg(packvec_atomic)]
+    {
+      let long = "café-".repeat(16);
+      let valid_heap = Bytes::copy_from_slice(long.as_bytes());
+      let valid_heap_ptr = valid_heap.as_ptr();
+      let valid = Utf8Bytes::from_utf8_lossy(valid_heap);
+      assert_eq!(valid.as_str(), long);
+      assert_eq!(valid.as_bytes().as_ptr(), valid_heap_ptr);
+    }
 
     assert!(
       Utf8BytesN::<8>::try_from_utf8_lossy(
@@ -484,39 +496,67 @@ mod std_tests {
 #[cfg(packvec_atomic)]
 mod atomic_tests {
   use super::*;
-  use core::cell::Cell;
   use std::{boxed::Box, string::String};
 
   #[test]
   fn from_owner_and_zero_copy_string_adoption() {
-    // Address-sensitive custom owner (`Send`, `!Sync`) is pinned in heap before `as_ref`.
-    struct PinnedOwner {
-      text: Box<str>,
-      stack_addr: usize,
-      projected_addr: Cell<usize>,
-    }
-    impl AsRef<str> for PinnedOwner {
-      fn as_ref(&self) -> &str {
-        let current = &raw const *self as usize;
-        assert_ne!(current, self.stack_addr);
-        self.projected_addr.set(current);
-        &self.text
-      }
-    }
+    #[cfg(target_has_atomic = "ptr")]
+    {
+      use core::{
+        cell::Cell,
+        sync::atomic::{AtomicUsize, Ordering},
+      };
+      use std::sync::Arc;
 
-    let boxed: Box<str> = "pinned custom UTF-8 owner payload with 🦀".into();
-    let ptr = boxed.as_ptr();
-    let owner = PinnedOwner {
-      text: boxed,
-      stack_addr: 0,
-      projected_addr: Cell::new(0),
-    };
-    let mut owner = owner;
-    owner.stack_addr = &raw const owner as usize;
-    let owned = Utf8Bytes::from_owner(owner);
-    assert_eq!(owned.as_bytes().as_ptr(), ptr);
-    assert!(!owned.is_unique());
-    assert_eq!(owned.slice(7..13).as_str(), "custom");
+      // Address-sensitive custom owner (`Send`, `!Sync`) is pinned in heap before `as_ref`.
+      struct PinnedOwner {
+        text: Box<str>,
+        stack_addr: usize,
+        projected_addr: Arc<AtomicUsize>,
+        dropped_addr: Arc<AtomicUsize>,
+        _not_sync: core::marker::PhantomData<Cell<()>>,
+      }
+      impl AsRef<str> for PinnedOwner {
+        fn as_ref(&self) -> &str {
+          let current = &raw const *self as usize;
+          assert_ne!(current, self.stack_addr);
+          self.projected_addr.store(current, Ordering::Relaxed);
+          &self.text
+        }
+      }
+      impl Drop for PinnedOwner {
+        fn drop(&mut self) {
+          self
+            .dropped_addr
+            .store(&raw const *self as usize, Ordering::Relaxed);
+        }
+      }
+
+      let boxed: Box<str> = "pinned custom UTF-8 owner payload with 🦀".into();
+      let ptr = boxed.as_ptr();
+      let projected_addr = Arc::new(AtomicUsize::new(0));
+      let dropped_addr = Arc::new(AtomicUsize::new(0));
+      let mut owner = PinnedOwner {
+        text: boxed,
+        stack_addr: 0,
+        projected_addr: Arc::clone(&projected_addr),
+        dropped_addr: Arc::clone(&dropped_addr),
+        _not_sync: core::marker::PhantomData,
+      };
+      owner.stack_addr = &raw const owner as usize;
+      let owned = Utf8Bytes::from_owner(owner);
+      let seen = projected_addr.load(Ordering::Relaxed);
+      assert_ne!(seen, 0);
+      assert_eq!(dropped_addr.load(Ordering::Relaxed), 0);
+      assert_eq!(owned.as_bytes().as_ptr(), ptr);
+      assert!(!owned.is_unique());
+      let slice = owned.slice(7..13);
+      assert_eq!(slice.as_str(), "custom");
+      drop(owned);
+      assert_eq!(dropped_addr.load(Ordering::Relaxed), 0);
+      drop(slice);
+      assert_eq!(dropped_addr.load(Ordering::Relaxed), seen);
+    }
 
     struct StrHolder(Box<str>);
     impl AsRef<str> for StrHolder {

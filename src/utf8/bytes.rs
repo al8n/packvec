@@ -310,7 +310,11 @@ impl<S: InlineSize> Utf8Vec<S> {
   #[inline]
   pub fn try_into_mut(self) -> Result<Utf8VecMut<S>, Self> {
     match self.inner.try_into_mut() {
-      Ok(inner) => Ok(Utf8VecMut::from_valid_utf8(inner)),
+      Ok(inner) => {
+        debug_assert!(core::str::from_utf8(inner.as_slice()).is_ok());
+        // SAFETY: `self.inner` held valid UTF-8 and thawing preserves those bytes.
+        Ok(unsafe { Utf8VecMut::from_utf8_unchecked(inner) })
+      }
       Err(inner) => Err(Self { inner }),
     }
   }
@@ -320,7 +324,10 @@ impl<S: InlineSize> Utf8Vec<S> {
   #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
   #[inline]
   pub fn into_mut(self) -> Utf8VecMut<S> {
-    Utf8VecMut::from_valid_utf8(self.inner.into_mut())
+    let inner = self.inner.into_mut();
+    debug_assert!(core::str::from_utf8(inner.as_slice()).is_ok());
+    // SAFETY: `self.inner` held valid UTF-8 and thawing or cloning preserves those bytes.
+    unsafe { Utf8VecMut::from_utf8_unchecked(inner) }
   }
 
   /// Attempts to move the contents into a `String` without cloning bytes when

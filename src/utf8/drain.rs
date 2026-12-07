@@ -100,6 +100,8 @@ impl<S: InlineSize> FusedIterator for Utf8Drain<'_, S> {}
 
 impl<S: InlineSize> Drop for Utf8Drain<'_, S> {
   fn drop(&mut self) {
-    self.buf.remove_char_range(self.start, self.end);
+    // SAFETY: `Utf8Drain::new` verified `self.start <= self.end <= self.buf.len()`
+    // at UTF-8 character boundaries, and `self.buf` stays exclusively borrowed here.
+    unsafe { self.buf.remove_char_range(self.start, self.end) };
   }
 }

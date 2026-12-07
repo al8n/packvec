@@ -70,12 +70,6 @@ impl<S: InlineSize> Utf8VecMut<S> {
   /// The maximum number of inline UTF-8 bytes stored directly in this buffer.
   pub const INLINE_CAPACITY: usize = VecMut::<u8, S>::INLINE_CAPACITY;
 
-  #[inline]
-  pub(super) fn from_valid_utf8(inner: VecMut<u8, S>) -> Self {
-    debug_assert!(core::str::from_utf8(inner.as_slice()).is_ok());
-    Self { inner }
-  }
-
   /// Creates an allocation-free, empty mutable UTF-8 buffer.
   pub const fn new() -> Self
   where
@@ -742,8 +736,15 @@ impl<S: InlineSize> Utf8VecMut<S> {
     Ok(Utf8Drain::new(self, range.start, range.end))
   }
 
+  /// # Safety
+  ///
+  /// `start` and `end` must satisfy `start <= end <= self.len()`, and both
+  /// must lie on UTF-8 character boundaries in `self`.
   #[inline]
-  pub(super) fn remove_char_range(&mut self, start: usize, end: usize) {
+  pub(super) unsafe fn remove_char_range(&mut self, start: usize, end: usize) {
+    debug_assert!(start <= end && end <= self.len());
+    debug_assert!(self.as_str().is_char_boundary(start));
+    debug_assert!(self.as_str().is_char_boundary(end));
     if start < end {
       let len = self.len();
       self.inner.as_mut_slice().copy_within(end..len, start);
