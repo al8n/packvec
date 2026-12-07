@@ -229,18 +229,21 @@ impl PyUtf8BytesMut {
       Utf8BytesMut::INLINE_CAPACITY
     };
     let snapshot = py_readable_buffer_snapshot_bounded(data, max_len)?;
-    if core::str::from_utf8(&snapshot).is_ok() {
-      #[cfg(any(feature = "std", feature = "alloc"))]
-      if BytesMut::GROWS && snapshot.len() > Utf8BytesMut::INLINE_CAPACITY {
-        let raw = BytesMut::try_from_vec(snapshot).expect("growable budget accepts heap Vec");
-        return Utf8BytesMut::from_utf8(raw)
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    let snapshot = if BytesMut::GROWS && snapshot.len() > Utf8BytesMut::INLINE_CAPACITY {
+      match Utf8BytesMut::try_from(snapshot) {
+        Ok(utf8) => return Ok(Self::new(utf8)),
+        Err(err) => err.into_bytes(),
+      }
+    } else {
+      snapshot
+    };
+    if snapshot.len() <= Utf8BytesMut::INLINE_CAPACITY {
+      if let Ok(valid) = crate::utf8::validate_utf8(&snapshot) {
+        return Utf8BytesMut::try_copy_from_str(valid)
           .map(Self::new)
           .map_err(Into::into);
       }
-      let valid = core::str::from_utf8(&snapshot).expect("checked valid UTF-8");
-      return Utf8BytesMut::try_copy_from_str(valid)
-        .map(Self::new)
-        .map_err(Into::into);
     }
     py_check_alloc(snapshot.len().saturating_mul(3))?;
     let replaced = String::from_utf8_lossy(&snapshot).into_owned();
