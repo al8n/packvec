@@ -401,18 +401,18 @@ fn reverse_packvec_buf_on_bytes_and_bytes_mut() {
 
   let mut bm = bytes::BytesMut::from(INPUT);
   let bm_ptr = bm.as_ptr();
-  let bm_first = Buf::copy_to_bytes(&mut bm, 16);
-  assert_eq!(&bm_first[..], &INPUT[..16]);
+  let bm_first = Buf::copy_to_bytes(&mut bm, 12);
+  assert_eq!(&bm_first[..], &INPUT[..12]);
   #[cfg(packvec_atomic)]
   assert_eq!(bm_first.as_ptr(), bm_ptr);
   #[cfg(not(packvec_atomic))]
   let _ = bm_ptr;
-  assert_eq!(Buf::remaining(&bm), 48);
+  assert_eq!(Buf::remaining(&bm), 52);
   assert_eq!(
-    Buf::try_copy_to_bytes(&mut bm, 49),
+    Buf::try_copy_to_bytes(&mut bm, 53),
     Err(TryCopyToBytesError::NotEnoughBytes(TryGetError {
-      requested: 49,
-      available: 48,
+      requested: 53,
+      available: 52,
     }))
   );
 }
@@ -700,6 +700,38 @@ fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
     })
   );
   assert_eq!(bytes::Buf::try_get_int_le(&mut tb, 3), Ok(0x0302_01_i64));
+
+  // Zero-byte signed reads and negative 3-byte sign extension through FromBytes and ToBytes.
+  let mut empty_fb = FromBytes::new(&b""[..]);
+  assert_eq!(Buf::try_get_int(&mut empty_fb, 0), Ok(0));
+  assert_eq!(Buf::try_get_int_le(&mut empty_fb, 0), Ok(0));
+  assert_eq!(Buf::get_int(&mut empty_fb, 0), 0);
+  assert_eq!(Buf::get_int_le(&mut empty_fb, 0), 0);
+
+  let mut empty_tb = ToBytes::new(&b""[..]);
+  assert_eq!(bytes::Buf::try_get_int(&mut empty_tb, 0), Ok(0));
+  assert_eq!(bytes::Buf::try_get_int_le(&mut empty_tb, 0), Ok(0));
+  assert_eq!(bytes::Buf::get_int(&mut empty_tb, 0), 0);
+  assert_eq!(bytes::Buf::get_int_le(&mut empty_tb, 0), 0);
+
+  let mut neg_fb = FromBytes::new(&b"\xab\xcd\xef\xef\xcd\xab\xff\xff\xff"[..]);
+  assert_eq!(Buf::try_get_int(&mut neg_fb, 0), Ok(0));
+  assert_eq!(Buf::get_int(&mut neg_fb, 0), 0);
+  assert_eq!(Buf::remaining(&neg_fb), 9);
+  assert_eq!(Buf::try_get_int(&mut neg_fb, 3), Ok(-0x54_3211));
+  assert_eq!(Buf::try_get_int_le(&mut neg_fb, 3), Ok(-0x54_3211));
+  assert_eq!(Buf::try_get_int(&mut neg_fb, 3), Ok(-1));
+  assert_eq!(Buf::remaining(&neg_fb), 0);
+
+  let mut neg_tb = ToBytes::new(&b"\xab\xcd\xef\xef\xcd\xab\xff\xff\xff"[..]);
+  assert_eq!(bytes::Buf::try_get_int(&mut neg_tb, 0), Ok(0));
+  assert_eq!(bytes::Buf::get_int(&mut neg_tb, 0), 0);
+  assert_eq!(bytes::Buf::remaining(&neg_tb), 9);
+  assert_eq!(bytes::Buf::try_get_int(&mut neg_tb, 3), Ok(-0x54_3211));
+  assert_eq!(bytes::Buf::try_get_int_le(&mut neg_tb, 3), Ok(-0x54_3211));
+  assert_eq!(bytes::Buf::try_get_int_le(&mut neg_tb, 3), Ok(-1));
+  assert_eq!(bytes::Buf::remaining(&neg_tb), 0);
+
   let panic = catch_unwind(AssertUnwindSafe(|| {
     let mut tb2 = ToBytes::new(&b"0123456789"[..]);
     let _ = bytes::Buf::try_get_uint(&mut tb2, 9);
@@ -753,6 +785,60 @@ fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
     let inline_frame = Buf::try_copy_to_bytes(&mut fb_bytes, 4).unwrap();
     assert_eq!(&inline_frame[..], &INPUT[..4]);
   }
+
+  // `FromBytes::try_copy_to_bytes` checks `Bytes::copy_limit()` even when `remaining() >= len`
+  // (such as a multi-chunk `Chain` saturating `remaining()` to `usize::MAX`).
+  struct HugeBytesBuf;
+  impl bytes::Buf for HugeBytesBuf {
+    fn remaining(&self) -> usize {
+      usize::MAX
+    }
+
+    fn chunk(&self) -> &[u8] {
+      b"ab"
+    }
+
+    fn advance(&mut self, _: usize) {
+      panic!("must not advance when capacity check fails");
+    }
+  }
+
+  let mut huge_fb = FromBytes::new(HugeBytesBuf);
+  let over_limit = (isize::MAX as usize) + 1;
+  assert_eq!(
+    Buf::try_copy_to_bytes(&mut huge_fb, over_limit),
+    Err(TryCopyToBytesError::Capacity(TryPutError {
+      requested: over_limit,
+      available: if cfg!(packvec_atomic) {
+        isize::MAX as usize
+      } else {
+        Bytes::INLINE_CAPACITY
+      },
+    }))
+  );
+
+  // Stalled `packvec::Buf` wrapped in `ToBytes` panics cleanly on `copy_to_bytes` past
+  // `INLINE_CAPACITY` instead of looping forever.
+  struct StalledPackvecBuf;
+  impl Buf for StalledPackvecBuf {
+    fn remaining(&self) -> usize {
+      64
+    }
+
+    fn chunk(&self) -> &[u8] {
+      &[]
+    }
+
+    fn advance(&mut self, _: usize) {}
+  }
+
+  assert!(
+    catch_unwind(AssertUnwindSafe(|| {
+      let mut stalled_tb = ToBytes::new(StalledPackvecBuf);
+      let _ = bytes::Buf::copy_to_bytes(&mut stalled_tb, 64);
+    }))
+    .is_err()
+  );
 }
 
 #[test]

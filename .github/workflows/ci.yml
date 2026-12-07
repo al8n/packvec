@@ -107,7 +107,7 @@ jobs:
   # switch on. `--feature-powerset --depth 2` builds every feature alone and every pair, the empty
   # set included: `no features`, `alloc`, `std` and `std + alloc`, the four builds the house tier
   # rules ask for, and each integration alone, with each tier and beside each other integration.
-  # The whole powerset of the eleven features would be 2048 builds.
+  # The whole powerset of the twelve features would be 4096 builds.
   build:
     name: build
     strategy:
@@ -162,7 +162,7 @@ jobs:
         with:
           tool: cargo-hack
       # The integrations are one feature here: every combination of the tiers, with all of them on
-      # and with none, 16 runs where the whole powerset would be 2048. Each integration's tests are
+      # and with none, 16 runs where the whole powerset would be 4096. Each integration's tests are
       # gated on its own feature, and `build` and `clippy` take each integration alone.
       - name: cargo hack test --feature-powerset --group-features <the integrations>
         run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy,bytes --keep-going

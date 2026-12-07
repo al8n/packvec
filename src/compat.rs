@@ -10,13 +10,18 @@
 //! reverse). Both wrappers forward every required and provided method so custom overrides stay
 //! intact.
 //!
-//! # Variable-width `try_get_*` behavior
+//! # Variable-width `try_get_*` and `try_advance_mut` behavior
 //!
 //! `bytes::Buf::try_get_uint` and `try_get_int` (and their `_le` / `_ne` variants) return
 //! `bytes::TryGetError` and panic if `nbytes > 8`, whereas [`Buf`](crate::Buf) returns
 //! [`TryGetIntegerError::InvalidLength`](crate::TryGetIntegerError::InvalidLength). [`FromBytes`]
 //! checks `nbytes > 8` before forwarding so its `try_*` reads never panic; [`ToBytes`] maps
 //! `InvalidLength` back into `bytes`' panic and `NotEnoughBytes` into `bytes::TryGetError`.
+//!
+//! Because `bytes::BufMut` exposes no non-mutating spare-capacity query (`chunk_mut` may grow a
+//! full buffer), [`BufMut::try_advance_mut`](crate::BufMut::try_advance_mut) on [`FromBytes`]
+//! checks `B::remaining_mut()` rather than the current uninitialized spare slice length (unlike the
+//! direct [`BufMut`](crate::BufMut) implementation on [`bytes::BytesMut`]).
 //!
 //! ```
 //! use packvec::Buf;
@@ -40,7 +45,9 @@ use std::io::IoSlice;
 use crate::{
   Buf, BufMut, Bytes, InvalidIntegerLength, TryCopyToBytesError, TryGetError, TryGetIntegerError,
   TryPutError,
-  buf::{UninitSlice, copy_buf_checked, panic_does_not_fit},
+  buf::{
+    UninitSlice, copy_buf_checked, copy_to_bytes_check, panic_copy_to_bytes, panic_does_not_fit,
+  },
 };
 
 /// Adapts a [`bytes::Buf`] or [`bytes::BufMut`] to implement [`packvec::Buf`](crate::Buf) or
@@ -330,44 +337,20 @@ impl<B: bytes::Buf> Buf for FromBytes<B> {
 
   #[inline]
   fn copy_to_bytes(&mut self, len: usize) -> Bytes {
-    #[cfg(packvec_atomic)]
-    {
-      Bytes::from(self.0.copy_to_bytes(len))
-    }
-    #[cfg(not(packvec_atomic))]
     match self.try_copy_to_bytes(len) {
       Ok(bytes) => bytes,
-      Err(error) => crate::buf::panic_copy_to_bytes(error),
+      Err(error) => panic_copy_to_bytes(error),
     }
   }
 
   fn try_copy_to_bytes(&mut self, len: usize) -> Result<Bytes, TryCopyToBytesError> {
-    let available = self.0.remaining();
-    if len > available {
-      return Err(
-        TryGetError {
-          requested: len,
-          available,
-        }
-        .into(),
-      );
-    }
+    copy_to_bytes_check(self.0.remaining(), len)?;
     #[cfg(packvec_atomic)]
     {
       Ok(Bytes::from(self.0.copy_to_bytes(len)))
     }
     #[cfg(not(packvec_atomic))]
     {
-      let copy_limit = Bytes::copy_limit();
-      if len > copy_limit {
-        return Err(
-          TryPutError {
-            requested: len,
-            available: copy_limit,
-          }
-          .into(),
-        );
-      }
       let bytes = self.0.copy_to_bytes(len);
       Bytes::try_copy_from_slice(&bytes).map_err(Into::into)
     }
@@ -441,8 +424,13 @@ impl<B: Buf> bytes::Buf for ToBytes<B> {
       Err(TryCopyToBytesError::Capacity(_)) => {
         // Without shared ownership in `packvec`, `try_copy_to_bytes` cannot allocate a
         // heap `Bytes` past `INLINE_CAPACITY`, whereas `bytes` always has heap allocation.
+        if len != 0 && self.0.chunk().is_empty() {
+          panic_copy_to_bytes(crate::buf::stalled_copy(len, self.0.remaining()));
+        }
         let mut dst = bytes::BytesMut::with_capacity(len);
-        bytes::BufMut::put(&mut dst, bytes::Buf::take(&mut *self, len));
+        if let Err(err) = crate::buf::pull(&mut self.0, len, |b| dst.extend_from_slice(b)) {
+          panic_copy_to_bytes(err);
+        }
         dst.freeze()
       }
     }
