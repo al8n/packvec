@@ -4,10 +4,14 @@
 #![cfg_attr(docsrs, allow(unused_attributes))]
 #![deny(missing_docs)]
 
-#[cfg(all(not(feature = "std"), feature = "alloc"))]
+#[cfg(all(
+  not(feature = "std"),
+  not(feature = "async-graphql"),
+  feature = "alloc"
+))]
 extern crate alloc as std;
 
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", feature = "async-graphql"))]
 extern crate std;
 
 #[cfg(feature = "arbitrary")]

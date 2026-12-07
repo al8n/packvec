@@ -34,107 +34,14 @@
 //!
 //! Enabling the `async-graphql` feature requires Rust 1.89 (the MSRV of `async-graphql` 7.2).
 
-// async-graphql is a std crate, which links the standard library in every build.
-#[cfg(not(feature = "std"))]
-extern crate std;
-
 use crate::{InlineSize, TryPutError, Utf8Vec, Utf8VecMut, Vec, VecMut, WritableSize};
-use async_graphql::{
-  ContextSelectionSet, InputType, InputValueError, InputValueResult, OutputType, Positioned,
-  ScalarType, ServerResult, Value,
-  parser::types::Field,
-  registry::{MetaType, MetaTypeId, Registry},
-};
-use std::{borrow::Cow, future::Future, string::String, sync::Arc, vec::Vec as StdVec};
+use async_graphql::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
+use std::string::String;
+#[cfg(any(feature = "std", feature = "alloc"))]
+use std::vec::Vec as StdVec;
 
-const BYTES_SCALAR: &str = "Bytes";
-const BYTES_DESCRIPTION: &str = "Binary data of any length.";
-
-const STRING_SCALAR: &str = "String";
-const STRING_DESCRIPTION: &str = "UTF-8 text of any length.";
-
-fn scalar_meta<T: ScalarType + 'static>(name: &'static str, description: &'static str) -> MetaType {
-  MetaType::Scalar {
-    name: String::from(name),
-    description: Some(String::from(description)),
-    is_valid: Some(Arc::new(<T as ScalarType>::is_valid)),
-    visible: None,
-    inaccessible: false,
-    tags: StdVec::new(),
-    specified_by_url: None,
-    directive_invocations: StdVec::new(),
-    requires_scopes: StdVec::new(),
-  }
-}
-
-macro_rules! impl_input_and_output {
-  (
-    [$($generics:tt)*]
-    for $ty:ty
-    where [$($bounds:tt)*]
-    name = $scalar_name:ident,
-    desc = $scalar_desc:ident
-  ) => {
-    /// Parses and represents this handle as a GraphQL input scalar.
-    #[cfg_attr(docsrs, doc(cfg(feature = "async-graphql")))]
-    impl<$($generics)*> InputType for $ty
-    where
-      $($bounds)*
-    {
-      type RawValueType = Self;
-
-      fn type_name() -> Cow<'static, str> {
-        Cow::Borrowed($scalar_name)
-      }
-
-      fn create_type_info(registry: &mut Registry) -> String {
-        registry.create_input_type::<Self, _>(MetaTypeId::Scalar, |_| {
-          scalar_meta::<Self>($scalar_name, $scalar_desc)
-        })
-      }
-
-      fn parse(value: Option<Value>) -> InputValueResult<Self> {
-        <Self as ScalarType>::parse(value.unwrap_or_default())
-      }
-
-      fn to_value(&self) -> Value {
-        <Self as ScalarType>::to_value(self)
-      }
-
-      fn as_raw_value(&self) -> Option<&Self::RawValueType> {
-        Some(self)
-      }
-    }
-
-    /// Resolves and registers this handle as a GraphQL output scalar.
-    #[cfg_attr(docsrs, doc(cfg(feature = "async-graphql")))]
-    impl<$($generics)*> OutputType for $ty
-    where
-      $($bounds)*
-    {
-      fn type_name() -> Cow<'static, str> {
-        Cow::Borrowed($scalar_name)
-      }
-
-      fn create_type_info(registry: &mut Registry) -> String {
-        registry.create_output_type::<Self, _>(MetaTypeId::Scalar, |_| {
-          scalar_meta::<Self>($scalar_name, $scalar_desc)
-        })
-      }
-
-      fn resolve(
-        &self,
-        _ctx: &ContextSelectionSet<'_>,
-        _field: &Positioned<Field>,
-      ) -> impl Future<Output = ServerResult<Value>> + Send {
-        async move { Ok(<Self as ScalarType>::to_value(self)) }
-      }
-    }
-  };
-}
-
-/// Binary data of any length (`Bytes` scalar over `Value::Binary`).
-#[cfg_attr(docsrs, doc(cfg(feature = "async-graphql")))]
+/// Binary data of any length.
+#[Scalar(name = "Bytes")]
 impl<S: InlineSize> ScalarType for Vec<u8, S> {
   fn parse(value: Value) -> InputValueResult<Self> {
     match value {
@@ -172,16 +79,8 @@ impl<S: InlineSize> ScalarType for Vec<u8, S> {
   }
 }
 
-impl_input_and_output!(
-  [S: InlineSize]
-  for Vec<u8, S>
-  where []
-  name = BYTES_SCALAR,
-  desc = BYTES_DESCRIPTION
-);
-
-/// Binary data of any length (`Bytes` scalar over `Value::Binary`).
-#[cfg_attr(docsrs, doc(cfg(feature = "async-graphql")))]
+/// Binary data of any length.
+#[Scalar(name = "Bytes")]
 impl<S> ScalarType for VecMut<u8, S>
 where
   S: WritableSize<u8>,
@@ -227,16 +126,8 @@ where
   }
 }
 
-impl_input_and_output!(
-  [S]
-  for VecMut<u8, S>
-  where [S: WritableSize<u8>, Self: Send + Sync]
-  name = BYTES_SCALAR,
-  desc = BYTES_DESCRIPTION
-);
-
-/// UTF-8 text of any length (built-in `String` scalar over `Value::String`).
-#[cfg_attr(docsrs, doc(cfg(feature = "async-graphql")))]
+/// UTF-8 text of any length.
+#[Scalar(name = "String")]
 impl<S: InlineSize> ScalarType for Utf8Vec<S> {
   fn parse(value: Value) -> InputValueResult<Self> {
     match value {
@@ -267,16 +158,8 @@ impl<S: InlineSize> ScalarType for Utf8Vec<S> {
   }
 }
 
-impl_input_and_output!(
-  [S: InlineSize]
-  for Utf8Vec<S>
-  where []
-  name = STRING_SCALAR,
-  desc = STRING_DESCRIPTION
-);
-
-/// UTF-8 text of any length (built-in `String` scalar over `Value::String`).
-#[cfg_attr(docsrs, doc(cfg(feature = "async-graphql")))]
+/// UTF-8 text of any length.
+#[Scalar(name = "String")]
 impl<S> ScalarType for Utf8VecMut<S>
 where
   S: WritableSize<u8>,
@@ -310,11 +193,3 @@ where
     Value::String(String::from(self.as_str()))
   }
 }
-
-impl_input_and_output!(
-  [S]
-  for Utf8VecMut<S>
-  where [S: WritableSize<u8>, Self: Send + Sync]
-  name = STRING_SCALAR,
-  desc = STRING_DESCRIPTION
-);

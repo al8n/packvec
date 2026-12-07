@@ -173,6 +173,25 @@ fn shared_byte_and_utf8_scalars_preserve_heap_allocations_zero_copy() {
     other => panic!("expected Value::Binary, got {other:?}"),
   }
 
+  // Two-word budgets cannot adopt a `bytes::Bytes` custom owner, so `parse` falls back to
+  // `TWO_WORD_VEC` heap copy and `to_value` shares that heap vector zero-copy.
+  let two_payload = vec![0x55u8; BytesN::<TWO_WORDS>::INLINE_CAPACITY + 32];
+  let parsed_two = <BytesN<TWO_WORDS> as ScalarType>::parse(binary(&two_payload)).unwrap();
+  assert_eq!(parsed_two.as_slice(), two_payload.as_slice());
+  let two_ptr = parsed_two.as_slice().as_ptr();
+  match <BytesN<TWO_WORDS> as ScalarType>::to_value(&parsed_two) {
+    Value::Binary(out) => {
+      assert_eq!(&out[..], two_payload.as_slice());
+      assert_eq!(out.as_ptr(), two_ptr);
+    }
+    other => panic!("expected Value::Binary, got {other:?}"),
+  }
+
+  let two_utf8 = "é".repeat(Utf8BytesN::<TWO_WORDS>::INLINE_CAPACITY);
+  let parsed_two_utf8 =
+    <Utf8BytesN<TWO_WORDS> as ScalarType>::parse(Value::String(two_utf8.clone())).unwrap();
+  assert_eq!(parsed_two_utf8.as_str(), two_utf8);
+
   // Inline `Bytes` copies on output without sharing a stack pointer.
   let inline_bytes = Bytes::copy_from_slice(b"inline-only");
   match <Bytes as ScalarType>::to_value(&inline_bytes) {
@@ -303,13 +322,7 @@ fn strict_value_validation_and_bounded_budget_rejection() {
     fits_one.as_slice()
   );
   let err_one = <BytesN<WORD> as ScalarType>::parse(binary(&over_one)).unwrap_err();
-  assert!(
-    format!("{err_one:?}").contains("TryPutError") || format!("{err_one:?}").contains("bytes")
-  );
-
-  let cap_two = BytesN::<TWO_WORDS>::INLINE_CAPACITY;
-  let over_two = vec![b'q'; cap_two + 1];
-  assert!(<BytesN<TWO_WORDS> as ScalarType>::parse(binary(&over_two)).is_err());
+  assert!(format!("{err_one:?}").contains("Not enough capacity remaining in buffer"));
 
   assert_eq!(
     <BytesMutN<WORD> as ScalarType>::parse(binary(&fits_one))
@@ -328,12 +341,6 @@ fn strict_value_validation_and_bounded_budget_rejection() {
     str_fits
   );
   assert!(<Utf8BytesN<WORD> as ScalarType>::parse(Value::String(str_over.clone())).is_err());
-  assert!(
-    <Utf8BytesN<TWO_WORDS> as ScalarType>::parse(Value::String(
-      "m".repeat(Utf8BytesN::<TWO_WORDS>::INLINE_CAPACITY + 1)
-    ))
-    .is_err()
-  );
   assert_eq!(
     <Utf8BytesMutN<WORD> as ScalarType>::parse(Value::String(str_fits.clone()))
       .unwrap()
@@ -344,6 +351,16 @@ fn strict_value_validation_and_bounded_budget_rejection() {
 
   #[cfg(not(packvec_atomic))]
   {
+    let cap_two = BytesN::<TWO_WORDS>::INLINE_CAPACITY;
+    let over_two = vec![b'q'; cap_two + 1];
+    assert!(<BytesN<TWO_WORDS> as ScalarType>::parse(binary(&over_two)).is_err());
+    assert!(
+      <Utf8BytesN<TWO_WORDS> as ScalarType>::parse(Value::String(
+        "m".repeat(Utf8BytesN::<TWO_WORDS>::INLINE_CAPACITY + 1)
+      ))
+      .is_err()
+    );
+
     let over_default = vec![b'z'; Bytes::INLINE_CAPACITY + 1];
     assert!(<Bytes as ScalarType>::parse(binary(&over_default)).is_err());
     assert!(<BytesN<0> as ScalarType>::parse(binary(b"x")).is_err());

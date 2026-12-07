@@ -4,7 +4,6 @@
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::rc::Rc;
-use std::sync::Arc;
 
 use packvec::{
   Bytes, BytesMut, BytesMutN, BytesN, TryPutError, TryReserveError, Utf8Bytes, Utf8BytesMut,
@@ -14,7 +13,7 @@ use packvec::{
 use packvec::{LocalVec, LocalVecN};
 use sqlx::{
   Any, Arguments, Database, Decode, Encode, Type, Value,
-  any::{AnyArgumentBuffer, AnyArguments, AnyTypeInfo, AnyTypeInfoKind, AnyValue, AnyValueKind},
+  any::{AnyArguments, AnyTypeInfo, AnyTypeInfoKind, AnyValue},
   encode::IsNull,
 };
 
@@ -22,30 +21,34 @@ const WORD: usize = size_of::<usize>();
 const TWO_WORDS: usize = 2 * WORD;
 
 fn blob_value(bytes: &[u8]) -> (AnyValue, *const u8) {
-  let backing = Arc::new(bytes.to_vec());
-  let ptr = backing.as_ptr();
-  (
-    AnyValue {
-      kind: AnyValueKind::Blob(backing),
-    },
-    ptr,
-  )
+  let mut args = AnyArguments::default();
+  args.add(bytes).unwrap();
+  let val = AnyValue {
+    kind: args.values.0.pop().unwrap(),
+  };
+  let ptr = <&[u8] as Decode<'_, Any>>::decode(val.as_ref())
+    .unwrap()
+    .as_ptr();
+  (val, ptr)
 }
 
 fn text_value(text: &str) -> (AnyValue, *const u8) {
-  let backing = Arc::new(text.to_owned());
-  let ptr = backing.as_ptr();
-  (
-    AnyValue {
-      kind: AnyValueKind::Text(backing),
-    },
-    ptr,
-  )
+  let mut args = AnyArguments::default();
+  args.add(text).unwrap();
+  let val = AnyValue {
+    kind: args.values.0.pop().unwrap(),
+  };
+  let ptr = <&str as Decode<'_, Any>>::decode(val.as_ref())
+    .unwrap()
+    .as_ptr();
+  (val, ptr)
 }
 
 fn int_value(n: i32) -> AnyValue {
+  let mut args = AnyArguments::default();
+  args.add(n).unwrap();
   AnyValue {
-    kind: AnyValueKind::Integer(n),
+    kind: args.values.0.pop().unwrap(),
   }
 }
 
@@ -57,33 +60,31 @@ where
   &'r [u8]: Decode<'r, DB>,
   &'r str: Decode<'r, DB>,
 {
-  fn decodes<'r, DB: Database, T: Decode<'r, DB>>() {}
-
-  decodes::<DB, Bytes>();
-  decodes::<DB, BytesN<0>>();
-  decodes::<DB, BytesN<WORD>>();
-  decodes::<DB, BytesN<TWO_WORDS>>();
-  decodes::<DB, BytesN<64>>();
-  decodes::<DB, BytesMut>();
-  decodes::<DB, BytesMutN<0>>();
-  decodes::<DB, BytesMutN<WORD>>();
-  decodes::<DB, BytesMutN<TWO_WORDS>>();
-  decodes::<DB, BytesMutN<64>>();
-  decodes::<DB, Utf8Bytes>();
-  decodes::<DB, Utf8BytesN<0>>();
-  decodes::<DB, Utf8BytesN<WORD>>();
-  decodes::<DB, Utf8BytesN<TWO_WORDS>>();
-  decodes::<DB, Utf8BytesN<64>>();
-  decodes::<DB, Utf8BytesMut>();
-  decodes::<DB, Utf8BytesMutN<0>>();
-  decodes::<DB, Utf8BytesMutN<WORD>>();
-  decodes::<DB, Utf8BytesMutN<TWO_WORDS>>();
-  decodes::<DB, Utf8BytesMutN<64>>();
+  let _ = <Bytes as Decode<'r, DB>>::decode;
+  let _ = <BytesN<0> as Decode<'r, DB>>::decode;
+  let _ = <BytesN<WORD> as Decode<'r, DB>>::decode;
+  let _ = <BytesN<TWO_WORDS> as Decode<'r, DB>>::decode;
+  let _ = <BytesN<64> as Decode<'r, DB>>::decode;
+  let _ = <BytesMut as Decode<'r, DB>>::decode;
+  let _ = <BytesMutN<0> as Decode<'r, DB>>::decode;
+  let _ = <BytesMutN<WORD> as Decode<'r, DB>>::decode;
+  let _ = <BytesMutN<TWO_WORDS> as Decode<'r, DB>>::decode;
+  let _ = <BytesMutN<64> as Decode<'r, DB>>::decode;
+  let _ = <Utf8Bytes as Decode<'r, DB>>::decode;
+  let _ = <Utf8BytesN<0> as Decode<'r, DB>>::decode;
+  let _ = <Utf8BytesN<WORD> as Decode<'r, DB>>::decode;
+  let _ = <Utf8BytesN<TWO_WORDS> as Decode<'r, DB>>::decode;
+  let _ = <Utf8BytesN<64> as Decode<'r, DB>>::decode;
+  let _ = <Utf8BytesMut as Decode<'r, DB>>::decode;
+  let _ = <Utf8BytesMutN<0> as Decode<'r, DB>>::decode;
+  let _ = <Utf8BytesMutN<WORD> as Decode<'r, DB>>::decode;
+  let _ = <Utf8BytesMutN<TWO_WORDS> as Decode<'r, DB>>::decode;
+  let _ = <Utf8BytesMutN<64> as Decode<'r, DB>>::decode;
   #[cfg(any(feature = "std", feature = "alloc"))]
   {
-    decodes::<DB, LocalVec<u8>>();
-    decodes::<DB, LocalVecN<u8, 0>>();
-    decodes::<DB, LocalVecN<u8, 64>>();
+    let _ = <LocalVec<u8> as Decode<'r, DB>>::decode;
+    let _ = <LocalVecN<u8, 0> as Decode<'r, DB>>::decode;
+    let _ = <LocalVecN<u8, 64> as Decode<'r, DB>>::decode;
   }
 }
 
@@ -195,15 +196,21 @@ fn encode_and_decode_round_trip_across_handles_slices_and_options() {
   utf8_mut.advance(5);
   assert_eq!(<Utf8BytesMut as Encode<'_, Any>>::size_hint(&utf8_mut), 7);
 
-  let mut buf = AnyArgumentBuffer::default();
-  assert!(matches!(bytes.encode_by_ref(&mut buf).unwrap(), IsNull::No));
+  let mut buf = <Any as Database>::ArgumentBuffer::default();
   assert!(matches!(
-    bytes_mut.clone().encode(&mut buf).unwrap(),
+    <Bytes as Encode<'_, Any>>::encode_by_ref(&bytes, &mut buf).unwrap(),
     IsNull::No
   ));
-  assert!(matches!(utf8.encode_by_ref(&mut buf).unwrap(), IsNull::No));
   assert!(matches!(
-    utf8_mut.clone().encode(&mut buf).unwrap(),
+    <BytesMut as Encode<'_, Any>>::encode(bytes_mut.clone(), &mut buf).unwrap(),
+    IsNull::No
+  ));
+  assert!(matches!(
+    <Utf8Bytes as Encode<'_, Any>>::encode_by_ref(&utf8, &mut buf).unwrap(),
+    IsNull::No
+  ));
+  assert!(matches!(
+    <Utf8BytesMut as Encode<'_, Any>>::encode(utf8_mut.clone(), &mut buf).unwrap(),
     IsNull::No
   ));
 
@@ -267,6 +274,10 @@ fn heap_sized_decode_copies_into_distinct_shared_storage() {
   assert_eq!(decoded_u0.as_slice(), payload.as_slice());
   assert_ne!(decoded_u0.as_slice().as_ptr(), row_ptr);
 
+  let decoded_two: BytesN<TWO_WORDS> = blob.try_decode().unwrap();
+  assert_eq!(decoded_two.as_slice(), payload.as_slice());
+  assert_ne!(decoded_two.as_slice().as_ptr(), row_ptr);
+
   let decoded_wide: BytesN<64> = blob.try_decode().unwrap();
   assert_eq!(decoded_wide.as_slice(), payload.as_slice());
   assert_ne!(decoded_wide.as_slice().as_ptr(), row_ptr);
@@ -281,6 +292,10 @@ fn heap_sized_decode_copies_into_distinct_shared_storage() {
   let decoded_text_u0: Utf8BytesN<0> = text.try_decode().unwrap();
   assert_eq!(decoded_text_u0.as_str(), text_payload);
   assert_ne!(decoded_text_u0.as_str().as_ptr(), text_row_ptr);
+
+  let decoded_text_two: Utf8BytesN<TWO_WORDS> = text.try_decode().unwrap();
+  assert_eq!(decoded_text_two.as_str(), text_payload);
+  assert_ne!(decoded_text_two.as_str().as_ptr(), text_row_ptr);
 
   let decoded_text_wide: Utf8BytesN<64> = text.try_decode().unwrap();
   assert_eq!(decoded_text_wide.as_str(), text_payload);
@@ -329,9 +344,9 @@ fn growable_mutable_and_local_handles_round_trip_heap_columns() {
   assert_eq!(round_trip.as_slice(), &payload[16..]);
 
   let empty_local = LocalVec::<u8>::try_from_rc(Rc::from(&b""[..])).unwrap();
-  let mut empty_buf = AnyArgumentBuffer::default();
+  let mut empty_buf = <Any as Database>::ArgumentBuffer::default();
   assert!(matches!(
-    empty_local.encode_by_ref(&mut empty_buf).unwrap(),
+    <LocalVec<u8> as Encode<'_, Any>>::encode_by_ref(&empty_local, &mut empty_buf).unwrap(),
     IsNull::No
   ));
 
@@ -371,23 +386,14 @@ fn bounded_budgets_and_mismatched_column_types_return_errors_without_panicking()
     })
   );
 
-  let cap_two = BytesN::<TWO_WORDS>::INLINE_CAPACITY;
-  let over_two = vec![b'b'; cap_two + 1];
-  let err_two =
-    <BytesN<TWO_WORDS> as Decode<'_, Any>>::decode(blob_value(&over_two).0.as_ref()).unwrap_err();
-  assert_eq!(
-    err_two.downcast_ref::<TryPutError>(),
-    Some(&TryPutError {
-      requested: cap_two + 1,
-      available: cap_two,
-    })
-  );
-
   let err_mut_one =
     <BytesMutN<WORD> as Decode<'_, Any>>::decode(blob_value(&over_one).0.as_ref()).unwrap_err();
   assert_eq!(
     err_mut_one.downcast_ref::<TryReserveError>(),
-    Some(&TryReserveError::CapacityOverflow)
+    Some(&TryReserveError::Bounded(TryPutError {
+      requested: cap_one + 1,
+      available: cap_one,
+    }))
   );
 
   let str_fits = "x".repeat(Utf8BytesN::<WORD>::INLINE_CAPACITY);
@@ -409,11 +415,26 @@ fn bounded_budgets_and_mismatched_column_types_return_errors_without_panicking()
     <Utf8BytesMutN<WORD> as Decode<'_, Any>>::decode(text_value(&str_over).0.as_ref()).unwrap_err();
   assert_eq!(
     err_utf8_mut.downcast_ref::<TryReserveError>(),
-    Some(&TryReserveError::CapacityOverflow)
+    Some(&TryReserveError::Bounded(TryPutError {
+      requested: str_over.len(),
+      available: Utf8BytesMutN::<WORD>::INLINE_CAPACITY,
+    }))
   );
 
   #[cfg(not(packvec_atomic))]
   {
+    let cap_two = BytesN::<TWO_WORDS>::INLINE_CAPACITY;
+    let over_two = vec![b'b'; cap_two + 1];
+    let err_two =
+      <BytesN<TWO_WORDS> as Decode<'_, Any>>::decode(blob_value(&over_two).0.as_ref()).unwrap_err();
+    assert_eq!(
+      err_two.downcast_ref::<TryPutError>(),
+      Some(&TryPutError {
+        requested: cap_two + 1,
+        available: cap_two,
+      })
+    );
+
     let over_default = vec![b'z'; Bytes::INLINE_CAPACITY + 1];
     let err_default =
       <Bytes as Decode<'_, Any>>::decode(blob_value(&over_default).0.as_ref()).unwrap_err();
@@ -425,6 +446,14 @@ fn bounded_budgets_and_mismatched_column_types_return_errors_without_panicking()
       })
     );
     assert!(blob_value(b"x").0.try_decode::<BytesN<0>>().is_err());
+
+    let over_str_two = "y".repeat(Utf8BytesN::<TWO_WORDS>::INLINE_CAPACITY + 1);
+    assert!(
+      text_value(&over_str_two)
+        .0
+        .try_decode::<Utf8BytesN<TWO_WORDS>>()
+        .is_err()
+    );
 
     let over_str_default = "z".repeat(Utf8Bytes::INLINE_CAPACITY + 1);
     assert!(
