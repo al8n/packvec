@@ -4,8 +4,8 @@ use core::{
 };
 
 use super::{
-  ByteIterator, CharIterator, FromJsStringError, FromJsValueError, InvalidUtf16,
-  InvalidUtf16Scalar, WasmBytes, WasmBytesMut, WasmUtf8Bytes, WasmUtf8BytesMut,
+  ByteIterator, CharIterator, FromJsStringError, InvalidUtf16, InvalidUtf16Scalar, WasmBytes,
+  WasmBytesMut, WasmUtf8Bytes, WasmUtf8BytesMut,
   alloc::{format, string::String, string::ToString, vec::Vec as AllocVec},
   decode_utf16_scalar, utf8_vec_from_utf16_units, utf8_vec_mut_from_utf16_units, validate_utf16,
 };
@@ -732,5 +732,4 @@ fn wasm_wrappers_and_errors_are_unwind_safe() {
   assert_unwind_safe::<InvalidUtf16>();
   assert_unwind_safe::<InvalidUtf16Scalar>();
   assert_unwind_safe::<FromJsStringError>();
-  assert_unwind_safe::<FromJsValueError>();
 }
