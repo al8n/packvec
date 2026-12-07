@@ -110,7 +110,7 @@ jobs:
   # switch on. `--feature-powerset --depth 2` builds every feature alone and every pair, the empty
   # set included: `no features`, `alloc`, `std` and `std + alloc`, the four builds the house tier
   # rules ask for, and each integration alone, with each tier and beside each other integration.
-  # The whole powerset of the thirteen features would be 8192 builds.
+  # The whole powerset of the fourteen features would be 16384 builds.
   build:
     name: build
     strategy:
@@ -171,10 +171,10 @@ jobs:
         with:
           tool: cargo-hack
       # The integrations are one feature here: every combination of the tiers, with all of them on
-      # and with none, 16 runs where the whole powerset would be 8192. Each integration's tests are
+      # and with none, 16 runs where the whole powerset would be 16384. Each integration's tests are
       # gated on its own feature, and `build` and `clippy` take each integration alone.
       - name: cargo hack test --feature-powerset --group-features <the integrations>
-        run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy,bytes,pyo3 --keep-going
+        run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy,bytes,pyo3,wasm --keep-going
       # The profile users ship. `debug_assertions` and overflow checks are what separate the two
       # profiles, and a suite that only runs in debug cannot see a divergence between them.
       - name: cargo test --release --all-features
@@ -194,6 +194,64 @@ jobs:
         env:
           RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
         run: cargo test --no-default-features --features alloc,pyo3 --test pyo3
+      - name: cargo test --features alloc,wasm --test wasm (no shared ownership)
+        env:
+          RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
+        run: cargo test --no-default-features --features alloc,wasm --test wasm
+
+  # JavaScript-calling wasm-bindgen tests only execute on a Wasm runtime; on the host `test` job
+  # only the pure-Rust UTF-16 validation and wrapper kernels run. `wasm-bindgen-cli` must match
+  # the `wasm-bindgen` version resolved in `Cargo.lock`, so the lockfile is generated first and
+  # the exact CLI version is read from `cargo metadata`.
+  wasm:
+    name: wasm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache cargo build and registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-wasm-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-wasm-
+      - name: Install Rust and wasm32-unknown-unknown
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
+          node --version
+      - name: Resolve wasm-bindgen version
+        id: wb
+        run: |
+          cargo generate-lockfile
+          ver=$(cargo metadata --format-version 1 | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version' | head -n 1)
+          if [ -z "$ver" ] || [ "$ver" = "null" ]; then
+            echo "::error::could not resolve wasm-bindgen version from cargo metadata"
+            exit 1
+          fi
+          echo "Resolved wasm-bindgen: $ver"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+      - name: Install wasm-bindgen-cli
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@${{ steps.wb.outputs.version }}
+      - name: cargo check --lib --target wasm32-unknown-unknown (no_std tiers)
+        run: |
+          cargo check --lib --target wasm32-unknown-unknown --no-default-features --features wasm
+          cargo check --lib --target wasm32-unknown-unknown --no-default-features --features alloc,wasm
+      - name: cargo test --target wasm32-unknown-unknown --features wasm --test wasm
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+        run: cargo test --target wasm32-unknown-unknown --features wasm --test wasm
+      - name: cargo test --target wasm32-unknown-unknown --features alloc,wasm --test wasm (no shared ownership)
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+          RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
+        run: cargo test --target wasm32-unknown-unknown --no-default-features --features alloc,wasm --test wasm
 
   # A host build cannot show that a crate is `no_std`: `std` is linkable on the host whether or
   # not the crate reaches for it. These targets have no `std`, so a crate that links it does not

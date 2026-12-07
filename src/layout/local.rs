@@ -49,7 +49,8 @@ pub type LocalVecN<T, const N: usize> = LocalVec<T, <[u8; N] as AssocInlineSize>
   feature = "arbitrary",
   feature = "quickcheck",
   feature = "proptest",
-  feature = "schemars"
+  feature = "schemars",
+  feature = "wasm"
 ))]
 pub(crate) const MAX_RC_BYTES: usize =
   (isize::MAX as usize & !(align_of::<usize>() - 1)) - 2 * size_of::<usize>();
