@@ -385,6 +385,16 @@ jobs:
       # application chooses. Each cross target builds every other feature.
       - name: cargo build --all-features --target ${{ matrix.target }}
         run: |
+          case "${{ matrix.target }}" in
+            x86_64-pc-windows-gnu)
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends binutils-mingw-w64-x86-64
+              ;;
+            i686-pc-windows-gnu)
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends binutils-mingw-w64-i686
+              ;;
+          esac
           rustup target add ${{ matrix.target }}
           if [ "${{ matrix.target }}" = wasm32-unknown-unknown ]; then
             features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "pyo3", "quickcheck", "proptest"] | join(",")')

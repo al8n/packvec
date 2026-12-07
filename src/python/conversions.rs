@@ -5,9 +5,7 @@ use pyo3::pybacked::{PyBackedBytes, PyBackedStr};
 use pyo3::{
   Borrowed, Bound, FromPyObject, IntoPyObject, PyAny, PyErr, PyResult, Python,
   exceptions::{PyTypeError, PyUnicodeDecodeError},
-  types::{
-    PyAnyMethods, PyByteArray, PyBytes as RawPyBytes, PyBytesMethods, PyString, PyStringMethods,
-  },
+  types::{PyByteArray, PyBytes as RawPyBytes, PyBytesMethods, PyString, PyStringMethods},
 };
 
 use super::{
@@ -30,7 +28,7 @@ pub(crate) fn extract_vec_u8<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResult<
     }
     #[cfg(packvec_atomic)]
     {
-      let backed = PyBackedBytes::from(py_bytes.to_owned());
+      let backed = PyBackedBytes::from(py_bytes.clone());
       return match Vec::<u8, S>::try_from_owner(backed) {
         Ok(vec) => Ok(vec),
         Err(backed) => {
@@ -166,7 +164,7 @@ pub(crate) fn extract_utf8_vec<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResul
     }
     #[cfg(packvec_atomic)]
     {
-      let backed = PyBackedStr::try_from(py_str.to_owned())?;
+      let backed = PyBackedStr::try_from(py_str.clone())?;
       return match Utf8Vec::<S>::try_from_owner(backed) {
         Ok(utf8) => Ok(utf8),
         Err(backed) => {

@@ -61,7 +61,7 @@ fn direct_bytes_and_bytearray_conversions() {
     let extracted: Bytes = inline_py.extract().unwrap();
     assert_eq!(extracted.as_slice(), b"hello pyo3");
 
-    let back_ref = (&extracted).into_pyobject(py).unwrap();
+    let back_ref = IntoPyObject::into_pyobject(&extracted, py).unwrap();
     assert!(back_ref.is_instance_of::<RawPyBytes>());
     assert_eq!(back_ref.as_bytes(), b"hello pyo3");
 
@@ -87,7 +87,7 @@ fn direct_bytes_and_bytearray_conversions() {
     assert_eq!(bm_try.as_slice(), b"mutable");
 
     // BytesMut converts into Python bytearray
-    let out_ba_ref = (&bm_from_ba).into_pyobject(py).unwrap();
+    let out_ba_ref = IntoPyObject::into_pyobject(&bm_from_ba, py).unwrap();
     assert!(out_ba_ref.is_instance_of::<PyByteArray>());
     assert_eq!(out_ba_ref.to_vec(), b"mutable");
     let out_ba = bm_from_ba.into_pyobject(py).unwrap();
@@ -587,7 +587,7 @@ fn pep3118_buffer_protocol_zero_copy_and_mutation_safety() {
     let mut raw_view = ffi::Py_buffer::new();
     // SAFETY: `ro_obj` is a valid Python object and `raw_view` is stack-allocated for GetBuffer.
     let rc =
-      unsafe { ffi::PyObject_GetBuffer(ro_obj.as_ptr(), &mut raw_view, ffi::PyBUF_WRITABLE) };
+      unsafe { ffi::PyObject_GetBuffer(ro_obj.as_ptr(), &raw mut raw_view, ffi::PyBUF_WRITABLE) };
     assert_eq!(rc, -1);
     let err = PyErr::fetch(py);
     assert!(err.is_instance_of::<PyBufferError>(py));

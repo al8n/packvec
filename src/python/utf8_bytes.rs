@@ -20,7 +20,7 @@ use super::{
   conversions::{extract_utf8_vec, extract_vec_u8},
   fill_readonly_pybuffer, py_char_offset, py_char_range, py_check_alloc, py_integer_width,
   py_offset, py_readable_buffer_snapshot, py_str_contains, py_str_getitem, py_str_richcmp,
-  validate_utf8_advance,
+  read_utf8_buf, read_utf8_buf_width, validate_utf8_advance,
 };
 use crate::{Buf, Utf8Bytes, Utf8BytesMut};
 
@@ -92,14 +92,6 @@ impl PyUtf8Bytes {
   #[inline]
   pub fn as_bytes(&self) -> &[u8] {
     self.inner.as_bytes()
-  }
-
-  fn read_checked<T>(&mut self, width: usize, decode: impl FnOnce(&mut &[u8]) -> T) -> PyResult<T> {
-    validate_utf8_advance(self.inner.as_str(), width)?;
-    let mut slice = &self.inner.as_bytes()[..width];
-    let value = decode(&mut slice);
-    self.inner.advance(width);
-    Ok(value)
   }
 }
 
@@ -184,11 +176,12 @@ impl PyUtf8Bytes {
   #[staticmethod]
   #[pyo3(name = "from_bytes_lossy")]
   fn py_from_bytes_lossy(data: &Bound<'_, PyAny>) -> PyResult<Self> {
-    if let Ok(raw_bytes) = data.cast::<RawPyBytes>() {
-      if core::str::from_utf8(raw_bytes.as_bytes()).is_ok() {
-        let raw = extract_vec_u8(data)?;
-        return Utf8Bytes::from_utf8(raw).map(Self::new).map_err(Into::into);
-      }
+    if data
+      .cast::<RawPyBytes>()
+      .is_ok_and(|raw_bytes| core::str::from_utf8(raw_bytes.as_bytes()).is_ok())
+    {
+      let raw = extract_vec_u8(data)?;
+      return Utf8Bytes::from_utf8(raw).map(Self::new).map_err(Into::into);
     }
     let snapshot = py_readable_buffer_snapshot(data)?;
     if core::str::from_utf8(&snapshot).is_ok() {
@@ -440,135 +433,131 @@ impl PyUtf8Bytes {
 
   #[pyo3(name = "get_u8")]
   fn py_get_u8(&mut self) -> PyResult<u8> {
-    self.read_checked(1, Buf::get_u8)
+    read_utf8_buf!(self, 1, get_u8)
   }
 
   #[pyo3(name = "get_i8")]
   fn py_get_i8(&mut self) -> PyResult<i8> {
-    self.read_checked(1, Buf::get_i8)
+    read_utf8_buf!(self, 1, get_i8)
   }
 
   #[pyo3(name = "get_u16")]
   fn py_get_u16(&mut self) -> PyResult<u16> {
-    self.read_checked(2, Buf::get_u16)
+    read_utf8_buf!(self, 2, get_u16)
   }
 
   #[pyo3(name = "get_u16_le")]
   fn py_get_u16_le(&mut self) -> PyResult<u16> {
-    self.read_checked(2, Buf::get_u16_le)
+    read_utf8_buf!(self, 2, get_u16_le)
   }
 
   #[pyo3(name = "get_i16")]
   fn py_get_i16(&mut self) -> PyResult<i16> {
-    self.read_checked(2, Buf::get_i16)
+    read_utf8_buf!(self, 2, get_i16)
   }
 
   #[pyo3(name = "get_i16_le")]
   fn py_get_i16_le(&mut self) -> PyResult<i16> {
-    self.read_checked(2, Buf::get_i16_le)
+    read_utf8_buf!(self, 2, get_i16_le)
   }
 
   #[pyo3(name = "get_u32")]
   fn py_get_u32(&mut self) -> PyResult<u32> {
-    self.read_checked(4, Buf::get_u32)
+    read_utf8_buf!(self, 4, get_u32)
   }
 
   #[pyo3(name = "get_u32_le")]
   fn py_get_u32_le(&mut self) -> PyResult<u32> {
-    self.read_checked(4, Buf::get_u32_le)
+    read_utf8_buf!(self, 4, get_u32_le)
   }
 
   #[pyo3(name = "get_i32")]
   fn py_get_i32(&mut self) -> PyResult<i32> {
-    self.read_checked(4, Buf::get_i32)
+    read_utf8_buf!(self, 4, get_i32)
   }
 
   #[pyo3(name = "get_i32_le")]
   fn py_get_i32_le(&mut self) -> PyResult<i32> {
-    self.read_checked(4, Buf::get_i32_le)
+    read_utf8_buf!(self, 4, get_i32_le)
   }
 
   #[pyo3(name = "get_f32")]
   fn py_get_f32(&mut self) -> PyResult<f32> {
-    self.read_checked(4, Buf::get_f32)
+    read_utf8_buf!(self, 4, get_f32)
   }
 
   #[pyo3(name = "get_f32_le")]
   fn py_get_f32_le(&mut self) -> PyResult<f32> {
-    self.read_checked(4, Buf::get_f32_le)
+    read_utf8_buf!(self, 4, get_f32_le)
   }
 
   #[pyo3(name = "get_u64")]
   fn py_get_u64(&mut self) -> PyResult<u64> {
-    self.read_checked(8, Buf::get_u64)
+    read_utf8_buf!(self, 8, get_u64)
   }
 
   #[pyo3(name = "get_u64_le")]
   fn py_get_u64_le(&mut self) -> PyResult<u64> {
-    self.read_checked(8, Buf::get_u64_le)
+    read_utf8_buf!(self, 8, get_u64_le)
   }
 
   #[pyo3(name = "get_i64")]
   fn py_get_i64(&mut self) -> PyResult<i64> {
-    self.read_checked(8, Buf::get_i64)
+    read_utf8_buf!(self, 8, get_i64)
   }
 
   #[pyo3(name = "get_i64_le")]
   fn py_get_i64_le(&mut self) -> PyResult<i64> {
-    self.read_checked(8, Buf::get_i64_le)
+    read_utf8_buf!(self, 8, get_i64_le)
   }
 
   #[pyo3(name = "get_f64")]
   fn py_get_f64(&mut self) -> PyResult<f64> {
-    self.read_checked(8, Buf::get_f64)
+    read_utf8_buf!(self, 8, get_f64)
   }
 
   #[pyo3(name = "get_f64_le")]
   fn py_get_f64_le(&mut self) -> PyResult<f64> {
-    self.read_checked(8, Buf::get_f64_le)
+    read_utf8_buf!(self, 8, get_f64_le)
   }
 
   #[pyo3(name = "get_u128")]
   fn py_get_u128(&mut self) -> PyResult<u128> {
-    self.read_checked(16, Buf::get_u128)
+    read_utf8_buf!(self, 16, get_u128)
   }
 
   #[pyo3(name = "get_u128_le")]
   fn py_get_u128_le(&mut self) -> PyResult<u128> {
-    self.read_checked(16, Buf::get_u128_le)
+    read_utf8_buf!(self, 16, get_u128_le)
   }
 
   #[pyo3(name = "get_i128")]
   fn py_get_i128(&mut self) -> PyResult<i128> {
-    self.read_checked(16, Buf::get_i128)
+    read_utf8_buf!(self, 16, get_i128)
   }
 
   #[pyo3(name = "get_i128_le")]
   fn py_get_i128_le(&mut self) -> PyResult<i128> {
-    self.read_checked(16, Buf::get_i128_le)
+    read_utf8_buf!(self, 16, get_i128_le)
   }
 
   #[pyo3(name = "get_uint")]
   fn py_get_uint(&mut self, nbytes: &Bound<'_, PyAny>) -> PyResult<u64> {
-    let width = py_integer_width(nbytes)?;
-    self.read_checked(width, |slice| Buf::get_uint(slice, width))
+    read_utf8_buf_width!(self, nbytes, get_uint)
   }
 
   #[pyo3(name = "get_uint_le")]
   fn py_get_uint_le(&mut self, nbytes: &Bound<'_, PyAny>) -> PyResult<u64> {
-    let width = py_integer_width(nbytes)?;
-    self.read_checked(width, |slice| Buf::get_uint_le(slice, width))
+    read_utf8_buf_width!(self, nbytes, get_uint_le)
   }
 
   #[pyo3(name = "get_int")]
   fn py_get_int(&mut self, nbytes: &Bound<'_, PyAny>) -> PyResult<i64> {
-    let width = py_integer_width(nbytes)?;
-    self.read_checked(width, |slice| Buf::get_int(slice, width))
+    read_utf8_buf_width!(self, nbytes, get_int)
   }
 
   #[pyo3(name = "get_int_le")]
   fn py_get_int_le(&mut self, nbytes: &Bound<'_, PyAny>) -> PyResult<i64> {
-    let width = py_integer_width(nbytes)?;
-    self.read_checked(width, |slice| Buf::get_int_le(slice, width))
+    read_utf8_buf_width!(self, nbytes, get_int_le)
   }
 }

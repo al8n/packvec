@@ -308,29 +308,47 @@ pub(crate) fn validate_utf8_advance(value: &str, cnt: usize) -> PyResult<()> {
   Ok(())
 }
 
+macro_rules! read_utf8_buf {
+  ($this:ident, $width:literal, $method:ident) => {{
+    validate_utf8_advance($this.inner.as_str(), $width)?;
+    let value = {
+      let mut slice = &$this.inner.as_bytes()[..$width];
+      Buf::$method(&mut slice)
+    };
+    $this.inner.advance($width);
+    Ok(value)
+  }};
+}
+
+macro_rules! read_utf8_buf_width {
+  ($this:ident, $nbytes:ident, $method:ident) => {{
+    let width = py_integer_width($nbytes)?;
+    validate_utf8_advance($this.inner.as_str(), width)?;
+    let value = {
+      let mut slice = &$this.inner.as_bytes()[..width];
+      Buf::$method(&mut slice, width)
+    };
+    $this.inner.advance(width);
+    Ok(value)
+  }};
+}
+
+pub(crate) use {read_utf8_buf, read_utf8_buf_width};
+
 /// Converts a Unicode scalar-value offset into a UTF-8 byte offset within `s`, returning
 /// `Some(s.len())` when `char_offset` equals the scalar count and `None` past the end.
 pub(crate) fn char_offset_to_byte(s: &str, char_offset: usize) -> Option<usize> {
   if char_offset == 0 {
     return Some(0);
   }
-  let mut seen = 0usize;
-  for (byte_idx, _) in s.char_indices() {
-    if seen == char_offset {
-      return Some(byte_idx);
-    }
-    seen += 1;
-  }
-  if seen == char_offset {
-    Some(s.len())
-  } else {
-    None
-  }
+  s.char_indices()
+    .nth(char_offset - 1)
+    .map(|(byte_idx, ch)| byte_idx + ch.len_utf8())
 }
 
 /// Mirrors `str(bytes(value))` for raw byte wrappers.
 pub(crate) fn py_raw_str(value: &[u8], py: Python<'_>) -> PyResult<String> {
-  Ok(RawPyBytes::new(py, value).str()?.to_str()?.to_owned())
+  Ok(String::from(RawPyBytes::new(py, value).str()?.to_str()?))
 }
 
 fn richcmp_ordering_to_bool(ordering: Ordering, op: CompareOp) -> bool {
@@ -466,7 +484,7 @@ pub(crate) fn normalize_subscript(
   } else {
     Some(index)
   };
-  match normalized.filter(|&idx| idx >= 0 && idx < logical_len) {
+  match normalized.filter(|idx| (0..logical_len).contains(idx)) {
     Some(idx) => Ok(NormalizedSubscript::Index(idx as usize)),
     None => Err(PyIndexError::new_err(index_error)),
   }
