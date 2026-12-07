@@ -1,6 +1,6 @@
 //! Explicit compatibility adapters between `packvec` and `bytes` buffer traits.
 //!
-//! When the `bytes` feature is enabled, this crate's own handles ([`Bytes`](crate::Bytes),
+//! When the `bytes` feature is enabled, this crate's own handles ([`Bytes`],
 //! [`BytesMut`](crate::BytesMut), [`Vec<u8, S>`](crate::Vec), [`VecMut<u8, S>`](crate::VecMut)) and
 //! [`bytes::Bytes`], [`bytes::BytesMut`] implement both traits directly.
 //!
@@ -13,15 +13,15 @@
 //! # Variable-width `try_get_*` and `try_advance_mut` behavior
 //!
 //! `bytes::Buf::try_get_uint` and `try_get_int` (and their `_le` / `_ne` variants) return
-//! `bytes::TryGetError` and panic if `nbytes > 8`, whereas [`Buf`](crate::Buf) returns
-//! [`TryGetIntegerError::InvalidLength`](crate::TryGetIntegerError::InvalidLength). [`FromBytes`]
-//! checks `nbytes > 8` before forwarding so its `try_*` reads never panic; [`ToBytes`] maps
-//! `InvalidLength` back into `bytes`' panic and `NotEnoughBytes` into `bytes::TryGetError`.
+//! `bytes::TryGetError` and panic if `nbytes > 8`, whereas [`Buf`] returns
+//! [`TryGetIntegerError::InvalidLength`]. [`FromBytes`] checks `nbytes > 8` before forwarding so
+//! its `try_*` reads never panic; [`ToBytes`] maps `InvalidLength` back into `bytes`' panic and
+//! `NotEnoughBytes` into `bytes::TryGetError`.
 //!
 //! Because `bytes::BufMut` exposes no non-mutating spare-capacity query (`chunk_mut` may grow a
-//! full buffer), [`BufMut::try_advance_mut`](crate::BufMut::try_advance_mut) on [`FromBytes`]
-//! checks `B::remaining_mut()` rather than the current uninitialized spare slice length (unlike the
-//! direct [`BufMut`](crate::BufMut) implementation on [`bytes::BytesMut`]).
+//! full buffer), [`BufMut::try_advance_mut`] on [`FromBytes`] checks `B::remaining_mut()` rather
+//! than the current uninitialized spare slice length (unlike the direct [`BufMut`] implementation
+//! on [`bytes::BytesMut`]).
 //!
 //! ```
 //! use packvec::Buf;

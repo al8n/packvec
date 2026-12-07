@@ -27,6 +27,7 @@ const WORD: usize = size_of::<usize>();
 const INPUT: &[u8] = b"\xffFqrjrDqPhvTc45vvq33f6bJrUtyHESuTeklWKgYd64xgzxJwvAkpYYnpNJyZSRn";
 
 #[cfg(packvec_atomic)]
+#[derive(Debug)]
 struct DropTrackOwner {
   data: std::vec::Vec<u8>,
   drops: Arc<AtomicUsize>,
@@ -135,7 +136,8 @@ fn direct_bytes_buf_on_inline_and_static_vec() {
 
   assert!(
     catch_unwind(AssertUnwindSafe(|| {
-      bytes::Buf::advance(&mut st, bytes::Buf::remaining(&st) + 1)
+      let rem = bytes::Buf::remaining(&st);
+      bytes::Buf::advance(&mut st, rem + 1);
     }))
     .is_err()
   );
@@ -148,7 +150,8 @@ fn direct_bytes_buf_on_inline_and_static_vec() {
   );
   assert!(
     catch_unwind(AssertUnwindSafe(|| {
-      let _ = bytes::Buf::copy_to_bytes(&mut st, bytes::Buf::remaining(&st) + 1);
+      let rem = bytes::Buf::remaining(&st);
+      let _ = bytes::Buf::copy_to_bytes(&mut st, rem + 1);
     }))
     .is_err()
   );
@@ -699,7 +702,7 @@ fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
       available: 3,
     })
   );
-  assert_eq!(bytes::Buf::try_get_int_le(&mut tb, 3), Ok(0x0302_01_i64));
+  assert_eq!(bytes::Buf::try_get_int_le(&mut tb, 3), Ok(0x0003_0201_i64));
 
   // Zero-byte signed reads and negative 3-byte sign extension through FromBytes and ToBytes.
   let mut empty_fb = FromBytes::new(&b""[..]);
@@ -928,7 +931,7 @@ fn compat_preserves_custom_buf_and_bufmut_overrides() {
 
     fn copy_to_bytes(&mut self, len: usize) -> bytes::Bytes {
       self.copy_to_bytes_calls += 1;
-      let slice = &self.chunk()[..len];
+      let slice = &self.data[self.pos..self.pos + len];
       self.pos += len;
       bytes::Bytes::from_static(slice)
     }
@@ -1117,7 +1120,7 @@ fn compat_preserves_custom_buf_and_bufmut_overrides() {
 
     fn copy_to_bytes(&mut self, len: usize) -> Bytes {
       self.copy_to_bytes_calls += 1;
-      let s = &self.chunk()[..len];
+      let s = &self.data[self.pos..self.pos + len];
       self.pos += len;
       Bytes::from_static(s)
     }
