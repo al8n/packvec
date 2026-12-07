@@ -48,5 +48,7 @@ export MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-disable-isolation -Zmiri-symbo
 # No `--all-targets`: it would interpret the criterion benches, which are measurement code and not
 # code under test. The default selection runs the unit tests, the integration tests and the
 # doctests, and only builds the examples.
-cargo miri test --target "$TARGET" --all-features
+# `pyo3` links and calls CPython FFI, which Miri cannot interpret or cross-link across targets.
+features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "pyo3"] | join(",")')
+cargo miri test --target "$TARGET" --no-default-features --features "$features"
 cargo miri test --target "$TARGET" --no-default-features

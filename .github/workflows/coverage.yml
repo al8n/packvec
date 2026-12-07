@@ -76,6 +76,9 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
       # No `--tests` next to `--doctests`: cargo-llvm-cov refuses the pair. `--doctests` alone runs
       # the default set (unit tests and `tests/`) as well as the doctests.
       - name: cargo llvm-cov --all-features --doctests

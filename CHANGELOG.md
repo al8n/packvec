@@ -9,6 +9,23 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+- Optional `pyo3` feature (integrating with `pyo3` 0.30 via `abi3-py311`,
+  preserving the crate's Rust 1.85 MSRV):
+  - `FromPyObject` and `IntoPyObject` on `Vec<u8, S>`, `VecMut<u8, S>`,
+    `Utf8Vec<S>`, and `Utf8VecMut<S>` across all handle budgets (converting
+    between raw byte handles and Python `bytes` / `bytearray` / 1D C-contiguous
+    byte buffers, and between UTF-8 handles and Python `str`), with zero-copy
+    adoption of held `PyBytes` and `PyString` owners via `from_owner` when
+    shared ownership is enabled, UTF-8 and lone-surrogate validation, and
+    `MemoryError` preflight for caller-sized allocations.
+  - Rust `From` / `TryFrom` conversions with `Bound<'_, PyBytes>`,
+    `Bound<'_, PyByteArray>`, and `Bound<'_, PyString>`, plus `From<Error> for
+    PyErr` mappings for all fallible `packvec` error types.
+  - `python::{PyBytes, PyBytesMut, PyUtf8Bytes, PyUtf8BytesMut}` and
+    `register_classes` exposing Python `Bytes`, `BytesMut`, `Utf8Bytes`, and
+    `Utf8BytesMut` classes with Python indexing, extended-step slice assignment,
+    rich comparisons, `pickle`, `Buf` / `BufMut` reads and writes, and read-only
+    PEP 3118 buffer-protocol (`memoryview`) exports.
 - Optional `bytes` feature (integrating with `bytes` 1.12, forwarding `std` and
   `extra-platforms` without pulling them into core-only builds):
   - Direct `bytes::Buf` on `Vec<u8, S>` and `VecMut<u8, S>` (zero-copy
