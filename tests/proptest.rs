@@ -339,7 +339,8 @@ proptest::proptest! {
     proptest::prop_assert_eq!(Utf8Bytes::try_copy_from_str(&value).unwrap(), value);
     let before = buf.as_str().to_owned();
     if buf.try_push_str(&tail).is_ok() {
-      proptest::prop_assert_eq!(buf.as_str(), format!("{before}{tail}").as_str());
+      let expected = format!("{before}{tail}");
+      proptest::prop_assert_eq!(buf.as_str(), expected.as_str());
     } else {
       proptest::prop_assert_eq!(buf.as_str(), before.as_str());
     }
