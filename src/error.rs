@@ -881,7 +881,7 @@ impl<B: fmt::Debug + Send + Sync + 'static> From<FromUtf8Error<B>> for std::io::
 /// The error of converting a raw byte slice into a UTF-8 handle.
 ///
 /// Combines UTF-8 validation and handle-capacity errors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FromBytesError {
   /// The bytes are not valid UTF-8.
   InvalidUtf8(core::str::Utf8Error),

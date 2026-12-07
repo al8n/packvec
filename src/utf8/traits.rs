@@ -136,7 +136,7 @@ pub trait Utf8BufMut: Utf8Buf + AsMut<str> {
 
   /// Truncates the buffer at a UTF-8 character boundary.
   ///
-  /// A length at or beyond [`Self::len`] is a no-op. On error, `self` is unchanged.
+  /// A length at or beyond [`Utf8Buf::len`] is a no-op. On error, `self` is unchanged.
   ///
   /// # Errors
   ///

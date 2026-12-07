@@ -1398,7 +1398,7 @@ impl<S: InlineSize> VecMut<u8, S> {
     }
 
     let original_len = self.len();
-    let mut guard = FormatTruncateGuard {
+    let guard = FormatTruncateGuard {
       buffer: self,
       original_len,
     };

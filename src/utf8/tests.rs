@@ -321,6 +321,7 @@ fn error_values_expose_details_cleanly() {
 mod alloc_tests {
   use super::super::StrExt;
   use super::*;
+  use crate::BytesN;
   use std::{format, string::String, vec::Vec as StdVec};
 
   #[test]
