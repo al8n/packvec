@@ -90,6 +90,9 @@ pub use uninit_slice::UninitSlice;
 #[cfg(feature = "std")]
 pub use writer::Writer;
 
+#[cfg(feature = "bytes")]
+pub(crate) use buf_mut::copy_buf_checked;
+
 use crate::{
   Bytes, BytesMut,
   error::{TryCopyToBytesError, TryGetError, TryPutError},
