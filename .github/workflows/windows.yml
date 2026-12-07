@@ -149,4 +149,4 @@ jobs:
         with:
           tool: cargo-hack
       - name: cargo hack test --feature-powerset --group-features <the integrations>
-        run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy --keep-going
+        run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy,bytes --keep-going

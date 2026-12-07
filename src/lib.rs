@@ -15,6 +15,11 @@ mod arbitrary;
 #[cfg(feature = "borsh")]
 mod borsh;
 pub mod buf;
+#[cfg(feature = "bytes")]
+mod bytes_interop;
+#[cfg(feature = "bytes")]
+#[cfg_attr(docsrs, doc(cfg(feature = "bytes")))]
+pub mod compat;
 pub mod error;
 mod layout;
 #[cfg(feature = "proptest")]

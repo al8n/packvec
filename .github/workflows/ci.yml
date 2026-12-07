@@ -165,7 +165,7 @@ jobs:
       # and with none, 16 runs where the whole powerset would be 2048. Each integration's tests are
       # gated on its own feature, and `build` and `clippy` take each integration alone.
       - name: cargo hack test --feature-powerset --group-features <the integrations>
-        run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy --keep-going
+        run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy,bytes --keep-going
       # The profile users ship. `debug_assertions` and overflow checks are what separate the two
       # profiles, and a suite that only runs in debug cannot see a divergence between them.
       - name: cargo test --release --all-features
@@ -177,6 +177,10 @@ jobs:
         env:
           RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
         run: cargo test --no-default-features --features alloc --test put_without_shared_ownership
+      - name: cargo test --features alloc,bytes --test bytes_interop (no shared ownership)
+        env:
+          RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
+        run: cargo test --no-default-features --features alloc,bytes --test bytes_interop
 
   # A host build cannot show that a crate is `no_std`: `std` is linkable on the host whether or
   # not the crate reaches for it. These targets have no `std`, so a crate that links it does not

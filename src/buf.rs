@@ -103,7 +103,7 @@ use std::vec::Vec as StdVec;
 #[cold]
 #[inline(never)]
 #[track_caller]
-fn panic_advance(error: &TryGetError) -> ! {
+pub(crate) fn panic_advance(error: &TryGetError) -> ! {
   panic!(
     "advance out of bounds: the len is {} but advancing by {}",
     error.available, error.requested
@@ -126,7 +126,7 @@ fn panic_put(error: TryPutError) -> ! {
 #[cold]
 #[inline(never)]
 #[track_caller]
-fn panic_does_not_fit(size: usize, nbytes: usize) -> ! {
+pub(crate) fn panic_does_not_fit(size: usize, nbytes: usize) -> ! {
   panic!("size too large: the integer type can fit {size} bytes, but nbytes is {nbytes}")
 }
 
@@ -134,7 +134,7 @@ fn panic_does_not_fit(size: usize, nbytes: usize) -> ! {
 #[cold]
 #[inline(never)]
 #[track_caller]
-fn panic_copy_to_bytes(error: TryCopyToBytesError) -> ! {
+pub(crate) fn panic_copy_to_bytes(error: TryCopyToBytesError) -> ! {
   match error {
     TryCopyToBytesError::NotEnoughBytes(error) => panic_advance(&error),
     TryCopyToBytesError::Capacity(error) => panic!(
