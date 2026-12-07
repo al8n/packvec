@@ -66,6 +66,7 @@ impl ByteIterator {
 impl ByteIterator {
   /// Advances the iterator and returns `{ value, done }` per the JavaScript
   /// iterator protocol.
+  #[allow(clippy::should_implement_trait)]
   pub fn next(&mut self) -> JsValue {
     let obj = js_sys::Object::new();
     if let Some(val) = self.next_byte() {
@@ -144,6 +145,7 @@ impl CharIterator {
 impl CharIterator {
   /// Advances the iterator and returns `{ value, done }` per the JavaScript
   /// iterator protocol.
+  #[allow(clippy::should_implement_trait)]
   pub fn next(&mut self) -> JsValue {
     let obj = js_sys::Object::new();
     if let Some(val) = self.next_str() {

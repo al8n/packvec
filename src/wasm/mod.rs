@@ -176,6 +176,32 @@ impl InvalidUtf16Scalar {
       Self::Empty | Self::MultipleScalars => None,
     }
   }
+
+  /// Unwraps the underlying [`InvalidUtf16`] error, or returns `Err(self)` if
+  /// this error has a different variant.
+  #[inline]
+  pub const fn try_unwrap_invalid_utf16(self) -> Result<InvalidUtf16, Self> {
+    match self {
+      Self::InvalidUtf16(error) => Ok(error),
+      other => Err(other),
+    }
+  }
+
+  /// Unwraps the underlying [`InvalidUtf16`] error.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `self` is not [`Self::InvalidUtf16`].
+  #[inline]
+  #[track_caller]
+  pub const fn unwrap_invalid_utf16(self) -> InvalidUtf16 {
+    match self {
+      Self::InvalidUtf16(error) => error,
+      Self::Empty | Self::MultipleScalars => {
+        panic!("called `InvalidUtf16Scalar::unwrap_invalid_utf16()` on a non-`InvalidUtf16` value")
+      }
+    }
+  }
 }
 
 impl fmt::Display for InvalidUtf16Scalar {
@@ -253,6 +279,58 @@ impl FromJsStringError {
       Self::InvalidUtf16(_) => None,
     }
   }
+
+  /// Unwraps the underlying [`InvalidUtf16`] error, or returns `Err(self)` if
+  /// conversion failed due to capacity limits.
+  #[inline]
+  pub const fn try_unwrap_invalid_utf16(self) -> Result<InvalidUtf16, Self> {
+    match self {
+      Self::InvalidUtf16(error) => Ok(error),
+      other => Err(other),
+    }
+  }
+
+  /// Unwraps the underlying [`InvalidUtf16`] error.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `self` is not [`Self::InvalidUtf16`].
+  #[inline]
+  #[track_caller]
+  pub const fn unwrap_invalid_utf16(self) -> InvalidUtf16 {
+    match self {
+      Self::InvalidUtf16(error) => error,
+      Self::Capacity(_) => {
+        panic!("called `FromJsStringError::unwrap_invalid_utf16()` on a `Capacity` value")
+      }
+    }
+  }
+
+  /// Unwraps the underlying [`TryReserveError`], or returns `Err(self)` if
+  /// conversion failed due to an unpaired UTF-16 surrogate.
+  #[inline]
+  pub const fn try_unwrap_capacity(self) -> Result<TryReserveError, Self> {
+    match self {
+      Self::Capacity(error) => Ok(error),
+      other => Err(other),
+    }
+  }
+
+  /// Unwraps the underlying [`TryReserveError`].
+  ///
+  /// # Panics
+  ///
+  /// Panics if `self` is not [`Self::Capacity`].
+  #[inline]
+  #[track_caller]
+  pub const fn unwrap_capacity(self) -> TryReserveError {
+    match self {
+      Self::Capacity(error) => error,
+      Self::InvalidUtf16(_) => {
+        panic!("called `FromJsStringError::unwrap_capacity()` on an `InvalidUtf16` value")
+      }
+    }
+  }
 }
 
 impl fmt::Display for FromJsStringError {
@@ -302,7 +380,7 @@ impl From<FromJsStringError> for std::io::Error {
 }
 
 #[inline]
-pub(super) fn validate_utf16_units(
+fn validate_utf16_units(
   len: usize,
   mut code_unit: impl FnMut(usize) -> u16,
 ) -> Result<usize, InvalidUtf16> {
@@ -465,7 +543,7 @@ pub fn js_string_to_char(value: &JsString) -> Result<char, InvalidUtf16Scalar> {
   decode_utf16_scalar_units(len, |index| value.char_code_at(index as u32) as u16)
 }
 
-pub(super) fn utf8_vec_from_utf16_units<S: WritableSize<u8>>(
+fn utf8_vec_from_utf16_units<S: WritableSize<u8>>(
   len: usize,
   mut code_unit: impl FnMut(usize) -> u16,
   fast_string: impl FnOnce() -> Option<alloc::string::String>,
@@ -518,7 +596,7 @@ pub(super) fn utf8_vec_from_utf16_units<S: WritableSize<u8>>(
   }
 }
 
-pub(super) fn utf8_vec_mut_from_utf16_units<S: WritableSize<u8>>(
+fn utf8_vec_mut_from_utf16_units<S: WritableSize<u8>>(
   len: usize,
   mut code_unit: impl FnMut(usize) -> u16,
   fast_string: impl FnOnce() -> Option<alloc::string::String>,

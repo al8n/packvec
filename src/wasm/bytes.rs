@@ -843,13 +843,13 @@ impl WasmBytesMut {
   /// Writes a range-checked `width`-byte little-endian unsigned integer.
   #[wasm_bindgen(js_name = "putUintLe")]
   pub fn put_uint_le(&mut self, value: u64, width: usize) -> Result<(), JsError> {
-    BufMut::try_put_uint_le_checked(&mut self.inner, value, width).map_err(JsError::from)
+    BufMut::try_put_uint_checked_le(&mut self.inner, value, width).map_err(JsError::from)
   }
 
   /// Writes a range-checked `width`-byte native-endian unsigned integer.
   #[wasm_bindgen(js_name = "putUintNe")]
   pub fn put_uint_ne(&mut self, value: u64, width: usize) -> Result<(), JsError> {
-    BufMut::try_put_uint_ne_checked(&mut self.inner, value, width).map_err(JsError::from)
+    BufMut::try_put_uint_checked_ne(&mut self.inner, value, width).map_err(JsError::from)
   }
 
   /// Writes a range-checked `width`-byte big-endian signed integer.
@@ -861,13 +861,13 @@ impl WasmBytesMut {
   /// Writes a range-checked `width`-byte little-endian signed integer.
   #[wasm_bindgen(js_name = "putIntLe")]
   pub fn put_int_le(&mut self, value: i64, width: usize) -> Result<(), JsError> {
-    BufMut::try_put_int_le_checked(&mut self.inner, value, width).map_err(JsError::from)
+    BufMut::try_put_int_checked_le(&mut self.inner, value, width).map_err(JsError::from)
   }
 
   /// Writes a range-checked `width`-byte native-endian signed integer.
   #[wasm_bindgen(js_name = "putIntNe")]
   pub fn put_int_ne(&mut self, value: i64, width: usize) -> Result<(), JsError> {
-    BufMut::try_put_int_ne_checked(&mut self.inner, value, width).map_err(JsError::from)
+    BufMut::try_put_int_checked_ne(&mut self.inner, value, width).map_err(JsError::from)
   }
 
   /// Appends an unsigned 8-bit integer.

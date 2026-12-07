@@ -222,6 +222,7 @@ jobs:
         run: |
           rustup update stable --no-self-update
           rustup default stable
+          rustup component add clippy
           rustup target add wasm32-unknown-unknown
           node --version
       - name: Resolve wasm-bindgen version
@@ -239,14 +240,19 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen-cli@${{ steps.wb.outputs.version }}
-      - name: cargo check --lib --target wasm32-unknown-unknown (no_std tiers)
+      - name: cargo clippy --lib --target wasm32-unknown-unknown (each tier)
         run: |
-          cargo check --lib --target wasm32-unknown-unknown --no-default-features --features wasm
-          cargo check --lib --target wasm32-unknown-unknown --no-default-features --features alloc,wasm
+          cargo clippy --lib --target wasm32-unknown-unknown --no-default-features --features wasm -- -D warnings
+          cargo clippy --lib --target wasm32-unknown-unknown --no-default-features --features alloc,wasm -- -D warnings
+          cargo clippy --lib --target wasm32-unknown-unknown --no-default-features --features std,wasm -- -D warnings
       - name: cargo test --target wasm32-unknown-unknown --features wasm --test wasm
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
         run: cargo test --target wasm32-unknown-unknown --features wasm --test wasm
+      - name: cargo test --target wasm32-unknown-unknown --features alloc,wasm --test wasm
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+        run: cargo test --target wasm32-unknown-unknown --no-default-features --features alloc,wasm --test wasm
       - name: cargo test --target wasm32-unknown-unknown --features alloc,wasm --test wasm (no shared ownership)
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
@@ -440,7 +446,10 @@ jobs:
         run: rustup update stable --no-self-update && rustup default stable
       # `pyo3` links a host CPython shared library. `quickcheck` and `proptest` seed from
       # `getrandom`, which builds for wasm32-unknown-unknown only with a backend that the
-      # application chooses. Each cross target builds every other feature.
+      # application chooses. `wasm32-wasip1-threads` enables Wasm `target_feature = "atomics"` by
+      # default, which activates nightly `#![feature(thread_local, stdarch_wasm_atomic_wait)]` in
+      # `wasm-bindgen` and `js-sys`, so `wasm` is excluded on that stable cross row. Each cross
+      # target builds every other feature.
       - name: cargo build --all-features --target ${{ matrix.target }}
         run: |
           case "${{ matrix.target }}" in
@@ -454,11 +463,17 @@ jobs:
               ;;
           esac
           rustup target add ${{ matrix.target }}
-          if [ "${{ matrix.target }}" = wasm32-unknown-unknown ]; then
-            features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "pyo3", "quickcheck", "proptest"] | join(",")')
-          else
-            features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "pyo3"] | join(",")')
-          fi
+          case "${{ matrix.target }}" in
+            wasm32-unknown-unknown)
+              features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "pyo3", "quickcheck", "proptest"] | join(",")')
+              ;;
+            wasm32-wasip1-threads)
+              features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "pyo3", "wasm"] | join(",")')
+              ;;
+            *)
+              features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "pyo3"] | join(",")')
+              ;;
+          esac
           cargo build --no-default-features --features "$features" --target ${{ matrix.target }}
 
   # Nightly, and only here. `address` is the one sanitizer in the matrix; `ci/sanitizer.sh` says

@@ -3,7 +3,7 @@ use core::error::Error as _;
 use super::{
   ByteIterator, CharIterator, FromJsStringError, InvalidUtf16, InvalidUtf16Scalar, WasmBytes,
   WasmBytesMut, WasmUtf8Bytes, WasmUtf8BytesMut,
-  alloc::{format, string::String, string::ToString, vec, vec::Vec as AllocVec},
+  alloc::{format, string::String, string::ToString, vec::Vec as AllocVec},
   decode_utf16_scalar, utf8_vec_from_utf16_units, utf8_vec_mut_from_utf16_units, validate_utf16,
 };
 use crate::{
@@ -297,6 +297,9 @@ fn error_types_display_source_and_predicates() {
   let scalar_surrogate = InvalidUtf16Scalar::from(utf16_err);
   assert!(scalar_surrogate.is_invalid_utf16());
   assert_eq!(scalar_surrogate.invalid_utf16(), Some(utf16_err));
+  assert_eq!(scalar_surrogate.try_unwrap_invalid_utf16(), Ok(utf16_err));
+  assert_eq!(scalar_surrogate.unwrap_invalid_utf16(), utf16_err);
+  assert_eq!(empty.try_unwrap_invalid_utf16(), Err(empty));
   assert!(scalar_surrogate.source().is_some());
   assert_eq!(scalar_surrogate.to_string(), msg);
 
@@ -305,6 +308,9 @@ fn error_types_display_source_and_predicates() {
   assert!(!js_surrogate.is_capacity());
   assert_eq!(js_surrogate.invalid_utf16(), Some(utf16_err));
   assert_eq!(js_surrogate.capacity_error(), None);
+  assert_eq!(js_surrogate.try_unwrap_invalid_utf16(), Ok(utf16_err));
+  assert_eq!(js_surrogate.unwrap_invalid_utf16(), utf16_err);
+  assert_eq!(js_surrogate.try_unwrap_capacity(), Err(js_surrogate));
   assert!(js_surrogate.source().is_some());
   assert_eq!(js_surrogate.to_string(), msg);
 
@@ -320,6 +326,12 @@ fn error_types_display_source_and_predicates() {
     js_cap.capacity_error(),
     Some(TryReserveError::Bounded(put_err))
   );
+  assert_eq!(js_cap.try_unwrap_invalid_utf16(), Err(js_cap));
+  assert_eq!(
+    js_cap.try_unwrap_capacity(),
+    Ok(TryReserveError::Bounded(put_err))
+  );
+  assert_eq!(js_cap.unwrap_capacity(), TryReserveError::Bounded(put_err));
   assert!(js_cap.source().is_some());
   assert_eq!(js_cap.to_string(), put_err.to_string());
 
@@ -692,7 +704,7 @@ fn wasm_utf8_bytes_and_utf8_bytes_mut_pure_rust_operations() {
 
   #[cfg(packvec_atomic)]
   {
-    let mut heap_bytes = vec![b'x'; 80];
+    let mut heap_bytes = super::alloc::vec![b'x'; 80];
     heap_bytes.push(0xFF);
     let heap_lossy = WasmUtf8Bytes::from_bytes_lossy(&heap_bytes).unwrap();
     assert!(heap_lossy.is_heap());
