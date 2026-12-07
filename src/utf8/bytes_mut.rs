@@ -772,7 +772,7 @@ impl<S: InlineSize> Utf8VecMut<S> {
 
   /// Splits at `at`, returning `[at..)` and leaving `[0..at)` in `self`.
   ///
-  /// Unlike [`crate::VecMut::split_off`], `at` is bounded by [`Self::len`], not
+  /// Unlike [`crate::VecMut`]'s `split_off`, `at` is bounded by [`Self::len`], not
   /// [`Self::capacity`].
   ///
   /// # Panics

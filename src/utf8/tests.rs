@@ -32,9 +32,9 @@ fn size_alignment_and_option_niche_match_byte_handles() {
 fn drain_partial_double_ended_and_mem_forget_preserve_utf8() {
   let mut buf = Utf8BytesMutN::<16>::copy_from_str("aéz🦀b");
   {
-    let mut d = buf.drain(1..9);
+    let mut d = buf.drain(1..8);
     assert_eq!(d.as_str(), "éz🦀");
-    assert_eq!(d.size_hint(), (8_usize.div_ceil(4), Some(8)));
+    assert_eq!(d.size_hint(), (7_usize.div_ceil(4), Some(7)));
     assert_eq!(d.next(), Some('é'));
     assert_eq!(d.next_back(), Some('🦀'));
     assert_eq!(d.as_str(), "z");
@@ -62,7 +62,7 @@ fn drain_partial_double_ended_and_mem_forget_preserve_utf8() {
 
   // Forgetting a drain mid-iteration leaves the original buffer whole and valid UTF-8.
   let mut buf = Utf8BytesMutN::<16>::copy_from_str("aéz🦀b");
-  let mut d = buf.drain(1..9);
+  let mut d = buf.drain(1..8);
   assert_eq!(d.next(), Some('é'));
   assert_eq!(d.next_back(), Some('🦀'));
   forget(d);
@@ -71,7 +71,7 @@ fn drain_partial_double_ended_and_mem_forget_preserve_utf8() {
 
   // Invalid boundary on drain leaves buffer intact.
   assert!(matches!(
-    buf.try_drain(2..9),
+    buf.try_drain(2..8),
     Err(Utf8IndexError::InvalidCharBoundary(e)) if e == InvalidCharBoundary::new(2)
   ));
   assert!(matches!(
@@ -228,8 +228,8 @@ fn try_write_fmt_on_bytes_mut_and_utf8_bytes_mut_is_all_or_nothing() {
 
 #[test]
 fn immutable_constructors_conversions_and_borrow_hash_coherence() {
-  const STATIC: Utf8Bytes = Utf8Bytes::from_static("hello, 🦀");
-  assert_eq!(STATIC.as_str(), "hello, 🦀");
+  let static_val = const { Utf8Bytes::from_static("hello, 🦀") };
+  assert_eq!(static_val.as_str(), "hello, 🦀");
   assert!(Utf8BytesN::<8>::try_from_static("hi").is_none());
   assert!(Utf8Bytes::try_from_static("hi").is_some());
   assert!(Utf8Vec::<typenum::U0>::empty().is_empty());

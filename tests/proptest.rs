@@ -27,7 +27,7 @@ const DRAWS: usize = if cfg!(miri) { 32 } else { 512 };
 
 // The bytes of each value that `strategy` draws from a runner with a fixed seed, so that every run
 // draws the same values.
-fn draw<S: Strategy>(strategy: &S, bytes: fn(&S::Value) -> &[u8]) -> Vec<Vec<u8>> {
+fn draw<S: Strategy>(strategy: &S, bytes: impl Fn(&S::Value) -> &[u8]) -> Vec<Vec<u8>> {
   let mut runner = TestRunner::deterministic();
   (0..DRAWS)
     .map(|_| bytes(&strategy.new_tree(&mut runner).unwrap().current()).to_vec())
@@ -253,11 +253,13 @@ fn shrinks_utf8<S: Strategy>(
   let mut runner = TestRunner::deterministic();
   let mut tree = strategy.new_tree(&mut runner).unwrap();
   while tree.simplify() {
-    let s = as_str(&tree.current());
+    let current = tree.current();
+    let s = as_str(&current);
     assert!(core::str::from_utf8(s.as_bytes()).is_ok());
     assert!(s.len() <= max_bytes);
   }
-  let final_str = as_str(&tree.current());
+  let current = tree.current();
+  let final_str = as_str(&current);
   assert!(core::str::from_utf8(final_str.as_bytes()).is_ok());
   assert!(final_str.chars().count() <= min_chars);
 }
@@ -337,9 +339,9 @@ proptest::proptest! {
     proptest::prop_assert_eq!(Utf8Bytes::try_copy_from_str(&value).unwrap(), value);
     let before = buf.as_str().to_owned();
     if buf.try_push_str(&tail).is_ok() {
-      proptest::prop_assert_eq!(buf.as_str(), format!("{before}{tail}"));
+      proptest::prop_assert_eq!(buf.as_str(), format!("{before}{tail}").as_str());
     } else {
-      proptest::prop_assert_eq!(buf.as_str(), before);
+      proptest::prop_assert_eq!(buf.as_str(), before.as_str());
     }
   }
 }

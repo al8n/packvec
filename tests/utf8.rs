@@ -263,6 +263,7 @@ fn comparisons_indexing_borrow_and_conversions_match_str() {
   assert_eq!(&ro[0..2], "bc");
   assert_eq!(&rw[1..3], "cd");
 
+  #[allow(clippy::mutable_key_type)]
   let mut set: BTreeSet<Utf8Bytes> = BTreeSet::new();
   set.insert(Utf8Bytes::from_static("alpha"));
   set.insert(Utf8Bytes::from_static("beta"));
