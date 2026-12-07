@@ -592,31 +592,59 @@ fn make_multibyte_vec(len: usize) -> Vec<u8> {
 #[test]
 fn utf8_validation_parity_across_sizes_simd_lanes_and_error_classes() {
   check_public_utf8_parity(b"");
-  for len in 1..=64 {
+  if cfg!(miri) {
+    for len in [1_usize, 2, 3, 4, 7, 8, 15, 16, 23, 24, 31, 32, 63, 64] {
+      check_public_utf8_parity(&PUBLIC_ASCII_64K[..len]);
+      let multi = make_multibyte_vec(len);
+      check_public_utf8_parity(&multi);
+    }
+  } else {
+    for len in 1..=64 {
+      check_public_utf8_parity(&PUBLIC_ASCII_64K[..len]);
+      let multi = make_multibyte_vec(len);
+      check_public_utf8_parity(&multi);
+    }
+  }
+  let large_lens: &[usize] = if cfg!(miri) {
+    &[128, 256]
+  } else {
+    &[128, 1024, 65536]
+  };
+  for &len in large_lens {
     check_public_utf8_parity(&PUBLIC_ASCII_64K[..len]);
     let multi = make_multibyte_vec(len);
     check_public_utf8_parity(&multi);
   }
-  for len in [128_usize, 1024, 65536] {
-    check_public_utf8_parity(&PUBLIC_ASCII_64K[..len]);
-    let multi = make_multibyte_vec(len);
-    check_public_utf8_parity(&multi);
-  }
+  let static_ascii = if cfg!(miri) {
+    &PUBLIC_ASCII_64K[..256]
+  } else {
+    &PUBLIC_ASCII_64K[..]
+  };
+  let static_multibyte = if cfg!(miri) {
+    &PUBLIC_MULTIBYTE_64K[..MULTIBYTE_BLOCK_13.len() * 19]
+  } else {
+    &PUBLIC_MULTIBYTE_64K[..]
+  };
   assert_eq!(
-    Utf8Bytes::from_utf8(Bytes::from_static(&PUBLIC_ASCII_64K))
+    Utf8Bytes::from_utf8(Bytes::from_static(static_ascii))
       .unwrap()
       .len(),
-    PUBLIC_ASCII_64K.len()
+    static_ascii.len()
   );
   assert_eq!(
-    Utf8Bytes::from_utf8(Bytes::from_static(&PUBLIC_MULTIBYTE_64K))
+    Utf8Bytes::from_utf8(Bytes::from_static(static_multibyte))
       .unwrap()
       .len(),
-    PUBLIC_MULTIBYTE_64K.len()
+    static_multibyte.len()
   );
 
   // Multibyte characters straddling 16B, 32B, and 64B SIMD lanes (valid + broken mid-character).
-  for boundary in [16_usize, 32, 64, 128] {
+  let boundaries: &[usize] = if cfg!(miri) {
+    &[16, 64]
+  } else {
+    &[16, 32, 64, 128]
+  };
+  for &boundary in boundaries {
     for ch in ["é", "中", "🦀"] {
       let encoded = ch.as_bytes();
       for delta in 0..=encoded.len() {
@@ -656,8 +684,13 @@ fn utf8_validation_parity_across_sizes_simd_lanes_and_error_classes() {
     &[0xE4, 0xB8, 0x7F],
     &[0xF0, 0x9F, 0x20, 0x80],
   ];
+  let offsets: &[usize] = if cfg!(miri) {
+    &[0, 15, 16, 32, 63, 64]
+  } else {
+    &[0, 15, 16, 31, 32, 63, 64, 127]
+  };
   for seq in bad_sequences {
-    for offset in [0_usize, 15, 16, 31, 32, 63, 64, 127] {
+    for &offset in offsets {
       let mut eof_buf = vec![b'a'; offset + seq.len()];
       eof_buf[offset..].copy_from_slice(seq);
       check_public_utf8_parity(&eof_buf);
@@ -668,12 +701,22 @@ fn utf8_validation_parity_across_sizes_simd_lanes_and_error_classes() {
     }
   }
 
-  for &(len, offset, bad) in &[
-    (1024_usize, 63_usize, &[0xED_u8, 0xA0, 0x80][..]),
-    (1024, 1021, &[0xF0, 0x9F, 0xA6]),
-    (65536, 63, &[0xC0, 0x80]),
-    (65536, 65534, &[0xE4, 0xB8]),
-  ] {
+  let large_malformed: &[(usize, usize, &[u8])] = if cfg!(miri) {
+    &[
+      (256_usize, 63_usize, &[0xED_u8, 0xA0, 0x80][..]),
+      (256, 253, &[0xF0, 0x9F, 0xA6]),
+      (256, 0, &[0xC0, 0x80]),
+      (256, 254, &[0xE4, 0xB8]),
+    ]
+  } else {
+    &[
+      (1024_usize, 63_usize, &[0xED_u8, 0xA0, 0x80][..]),
+      (1024, 1021, &[0xF0, 0x9F, 0xA6]),
+      (65536, 63, &[0xC0, 0x80]),
+      (65536, 65534, &[0xE4, 0xB8]),
+    ]
+  };
+  for &(len, offset, bad) in large_malformed {
     let mut large = PUBLIC_ASCII_64K[..len].to_vec();
     large[offset..offset + bad.len()].copy_from_slice(bad);
     check_public_utf8_parity(&large);

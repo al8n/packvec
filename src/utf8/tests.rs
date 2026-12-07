@@ -474,39 +474,64 @@ fn fill_multibyte_slice(dst: &mut [u8]) {
 #[test]
 fn validate_utf8_and_handle_parity_across_sizes_lanes_and_error_classes() {
   // Empty and 1..=64B inline / SIMD-threshold ASCII and multibyte payloads.
+  // Under Miri (`simdutf8` is disabled), test representative inline and word/lane boundaries
+  // up to 256B instead of interpreting multi-kilobyte and 64 KiB loops byte-by-byte.
   assert_core_utf8_parity(b"");
   let mut multibyte_buf = [0u8; 1024];
-  for len in 1..=64 {
-    assert_core_utf8_parity(&VALID_ASCII_64K[..len]);
-    fill_multibyte_slice(&mut multibyte_buf[..len]);
-    assert_core_utf8_parity(&multibyte_buf[..len]);
+  if cfg!(miri) {
+    for len in [1_usize, 2, 3, 4, 7, 8, 15, 16, 23, 24, 31, 32, 63, 64] {
+      assert_core_utf8_parity(&VALID_ASCII_64K[..len]);
+      fill_multibyte_slice(&mut multibyte_buf[..len]);
+      assert_core_utf8_parity(&multibyte_buf[..len]);
+    }
+  } else {
+    for len in 1..=64 {
+      assert_core_utf8_parity(&VALID_ASCII_64K[..len]);
+      fill_multibyte_slice(&mut multibyte_buf[..len]);
+      assert_core_utf8_parity(&multibyte_buf[..len]);
+    }
   }
 
   // 65B, 128B, 1 KiB, and 64 KiB ASCII and multibyte payloads (including static Bytes).
-  for len in [65_usize, 128, 252, 1024] {
+  let medium_lens: &[usize] = if cfg!(miri) {
+    &[65, 128, 256]
+  } else {
+    &[65, 128, 252, 1024]
+  };
+  for &len in medium_lens {
     assert_core_utf8_parity(&VALID_ASCII_64K[..len]);
     fill_multibyte_slice(&mut multibyte_buf[..len]);
     assert_core_utf8_parity(&multibyte_buf[..len]);
   }
+  let static_ascii = if cfg!(miri) {
+    &VALID_ASCII_64K[..256]
+  } else {
+    &VALID_ASCII_64K[..]
+  };
+  let static_multibyte = if cfg!(miri) {
+    &VALID_MULTIBYTE_64K[..MULTIBYTE_UNIT_13.len() * 19]
+  } else {
+    &VALID_MULTIBYTE_64K[..]
+  };
   assert_eq!(
-    super::validate_utf8(&VALID_ASCII_64K).unwrap().len(),
-    VALID_ASCII_64K.len()
+    super::validate_utf8(static_ascii).unwrap().len(),
+    static_ascii.len()
   );
   assert_eq!(
-    super::validate_utf8(&VALID_MULTIBYTE_64K).unwrap().len(),
-    VALID_MULTIBYTE_64K.len()
+    super::validate_utf8(static_multibyte).unwrap().len(),
+    static_multibyte.len()
   );
   assert_eq!(
-    Utf8Bytes::from_utf8(Bytes::from_static(&VALID_ASCII_64K))
+    Utf8Bytes::from_utf8(Bytes::from_static(static_ascii))
       .unwrap()
       .len(),
-    VALID_ASCII_64K.len()
+    static_ascii.len()
   );
   assert_eq!(
-    Utf8Bytes::from_utf8(Bytes::from_static(&VALID_MULTIBYTE_64K))
+    Utf8Bytes::from_utf8(Bytes::from_static(static_multibyte))
       .unwrap()
       .len(),
-    VALID_MULTIBYTE_64K.len()
+    static_multibyte.len()
   );
 
   // Multibyte 2B, 3B, and 4B scalars straddling 16B, 32B, and 64B SIMD lane boundaries.
@@ -515,7 +540,12 @@ fn validate_utf8_and_handle_parity_across_sizes_lanes_and_error_classes() {
     "\u{4E2D}".as_bytes(),
     "\u{1F980}".as_bytes(),
   ];
-  for boundary in [16_usize, 32, 64, 128] {
+  let boundaries: &[usize] = if cfg!(miri) {
+    &[16, 64]
+  } else {
+    &[16, 32, 64, 128]
+  };
+  for &boundary in boundaries {
     for scalar in scalars {
       for delta in 0..=scalar.len() {
         let start = boundary - delta;
@@ -574,9 +604,13 @@ fn validate_utf8_and_handle_parity_across_sizes_lanes_and_error_classes() {
     &[0xF0, 0x9F, 0xA6, 0x20],
   ];
 
-  let offsets = [0_usize, 1, 14, 15, 16, 30, 31, 32, 62, 63, 64, 65, 127, 128];
+  let offsets: &[usize] = if cfg!(miri) {
+    &[0, 15, 16, 63, 64]
+  } else {
+    &[0, 1, 14, 15, 16, 30, 31, 32, 62, 63, 64, 65, 127, 128]
+  };
   for seq in malformed_sequences {
-    for offset in offsets {
+    for &offset in offsets {
       let mut scratch = [b'a'; 200];
       // At EOF (exposes `error_len() == None` on truncated multi-byte leads).
       let eof_len = offset + seq.len();
@@ -627,9 +661,10 @@ mod alloc_tests {
       assert_eq!(valid.as_bytes().as_ptr(), valid_heap_ptr);
     }
 
+    const WORD: usize = core::mem::size_of::<usize>();
     assert!(
-      Utf8BytesN::<8>::try_from_utf8_lossy(
-        BytesN::<8>::try_from_slice(&[0xff, 0xff, 0xff]).unwrap(),
+      Utf8BytesN::<WORD>::try_from_utf8_lossy(
+        BytesN::<WORD>::try_from_slice(&[0xff, 0xff, 0xff]).unwrap(),
       )
       .is_err()
     );
@@ -806,22 +841,40 @@ mod alloc_tests {
 
   #[test]
   fn heap_and_lossy_utf8_validation_parity_up_to_64k() {
-    for len in [0_usize, 16, 30, 31, 63, 64, 65, 128, 1024, 65536] {
+    let valid_lens: &[usize] = if cfg!(miri) {
+      &[0, 16, 31, 63, 64, 65, 128, 247, 256]
+    } else {
+      &[0, 16, 30, 31, 63, 64, 65, 128, 1024, 65536]
+    };
+    for &len in valid_lens {
       check_alloc_utf8_case(&VALID_ASCII_64K[..len]);
       check_alloc_utf8_case(&VALID_MULTIBYTE_64K[..len]);
     }
 
-    // Large 1 KiB and 64 KiB malformed inputs at front, lane boundaries, middle, and EOF.
-    for &(len, offset, bad) in &[
-      (1024_usize, 0_usize, &[0xFF_u8][..]),
-      (1024, 63, &[0xE4, 0xB8]),
-      (1024, 511, &[0xED, 0xA0, 0x80]),
-      (1024, 1022, &[0xF0, 0x9F]),
-      (65536, 0, &[0xC0, 0x80]),
-      (65536, 63, &[0xF4, 0x90, 0x80, 0x80]),
-      (65536, 32767, &[0xED, 0xBF, 0xBF]),
-      (65536, 65533, &[0xF0, 0x9F, 0xA6]),
-    ] {
+    // Large 1 KiB and 64 KiB malformed inputs at front, lane boundaries, middle, and EOF
+    // (scaled to <= 256B under Miri where simdutf8 is disabled).
+    let malformed_cases: &[(usize, usize, &[u8])] = if cfg!(miri) {
+      &[
+        (128_usize, 0_usize, &[0xFF_u8][..]),
+        (128, 63, &[0xE4, 0xB8]),
+        (256, 0, &[0xC0, 0x80]),
+        (256, 63, &[0xF4, 0x90, 0x80, 0x80]),
+        (256, 127, &[0xED, 0xBF, 0xBF]),
+        (256, 253, &[0xF0, 0x9F, 0xA6]),
+      ]
+    } else {
+      &[
+        (1024_usize, 0_usize, &[0xFF_u8][..]),
+        (1024, 63, &[0xE4, 0xB8]),
+        (1024, 511, &[0xED, 0xA0, 0x80]),
+        (1024, 1022, &[0xF0, 0x9F]),
+        (65536, 0, &[0xC0, 0x80]),
+        (65536, 63, &[0xF4, 0x90, 0x80, 0x80]),
+        (65536, 32767, &[0xED, 0xBF, 0xBF]),
+        (65536, 65533, &[0xF0, 0x9F, 0xA6]),
+      ]
+    };
+    for &(len, offset, bad) in malformed_cases {
       let mut payload = VALID_ASCII_64K[..len].to_vec();
       payload[offset..offset + bad.len()].copy_from_slice(bad);
       check_alloc_utf8_case(&payload);
