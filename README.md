@@ -451,7 +451,9 @@ slice handles with null-pointer niche optimization: `size_of` and `Option` size
 are one machine word (`size_of::<usize>()`). Empty handles (`empty()`, `new()`,
 `Default::default()`, and empty conversions) use a tagged sentinel with zero
 heap allocations and zero reference-count writes; `ThinVec` empty handles work
-with only `core`.
+with only `core`. Unlike `thin_vec::ThinVec`, which grows and has one owner, both
+are immutable and shared: their elements are fixed when they are built, and
+`clone` adds a reference to the same allocation.
 
 With shared ownership (`alloc` or `std` on targets with pointer-width atomics, or
 `extra-platforms`), non-empty `ThinVec<T>` handles store an atomic reference count,

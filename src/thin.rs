@@ -523,6 +523,11 @@ impl<T> ThinRaw<T> {
 
 /// A compact, reference-counted, immutable slice backed by a single-word thin pointer.
 ///
+/// It is a thin `Arc<[T]>`, not the vector of the same name in the `thin-vec` crate:
+/// `thin_vec::ThinVec` grows, is owned by one handle that mutates it in place, and copies its
+/// elements on `clone`. A `ThinVec` is immutable and shared: its elements are fixed when it is
+/// built, and `clone` adds a reference to the same allocation.
+///
 /// - Occupies a single pointer word (`size_of::<ThinVec<T>>() == size_of::<usize>()`).
 /// - Preserves null-pointer niche optimization (`size_of::<Option<ThinVec<T>>>() == size_of::<usize>()`).
 /// - Represents empty slices with zero heap allocation and zero atomic operations.
