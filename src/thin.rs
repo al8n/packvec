@@ -655,6 +655,11 @@ impl<T> ThinVec<T> {
 
 #[cfg(packvec_atomic)]
 impl<T> ThinVec<T> {
+  // The most elements that one block holds, `isize::MAX` bytes with its header: deserialization
+  // refuses a longer sequence.
+  #[cfg(feature = "serde")]
+  pub(crate) const MAX_LEN: usize = max_block_elements::<T, AtomicUsize>();
+
   /// Creates a `ThinVec` by cloning the elements of `values`.
   ///
   /// Returns an empty handle without allocating when `values` is empty.
@@ -845,6 +850,11 @@ impl<T> Unpin for LocalThinVec<T> {}
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl<T> LocalThinVec<T> {
+  // The most elements that one block holds, `isize::MAX` bytes with its header: deserialization
+  // refuses a longer sequence.
+  #[cfg(feature = "serde")]
+  pub(crate) const MAX_LEN: usize = max_block_elements::<T, Cell<usize>>();
+
   /// Creates an empty `LocalThinVec` without allocating.
   #[inline]
   pub const fn empty() -> Self {
