@@ -506,7 +506,8 @@ fn unwind_safety_during_construction_and_drop() {
   assert!(result.is_err());
   assert_eq!(drops.load(AtomicOrdering::SeqCst), 2);
 
-  // 4. Misbehaving ExactSizeIterator reporting fewer elements than it actually has.
+  // 4. Misbehaving ExactSizeIterator reporting fewer elements than it actually has: a panic, as
+  //    triomphe's `from_header_and_iter` panics.
   struct LongIter<'a> {
     items: StdVec<DropCounter<'a>>,
     reported: usize,
@@ -528,12 +529,21 @@ fn unwind_safety_during_construction_and_drop() {
 
   let drops = AtomicUsize::new(0);
   let items = (0..5).map(|_| DropCounter(&drops)).collect();
-  let thin = ThinVec::try_from_exact_iter(LongIter { items, reported: 2 }).unwrap();
-  assert_eq!(thin.len(), 2);
-  // The 3 unconsumed elements were dropped with the iterator.
-  assert_eq!(drops.load(AtomicOrdering::SeqCst), 3);
-  drop(thin);
+  let result = catch_unwind(AssertUnwindSafe(|| {
+    ThinVec::try_from_exact_iter(LongIter { items, reported: 2 })
+  }));
+  assert!(result.is_err());
+  // The 2 elements written, the surplus one and the 2 never taken are each dropped once.
   assert_eq!(drops.load(AtomicOrdering::SeqCst), 5);
+
+  // An iterator that reports no elements and yields some panics too, before anything allocates.
+  let drops = AtomicUsize::new(0);
+  let items = (0..2).map(|_| DropCounter(&drops)).collect();
+  let result = catch_unwind(AssertUnwindSafe(|| {
+    ThinVec::try_from_exact_iter(LongIter { items, reported: 0 })
+  }));
+  assert!(result.is_err());
+  assert_eq!(drops.load(AtomicOrdering::SeqCst), 2);
 
   // 5. Panicking T::drop when dropping the final strong reference must still free memory.
   struct BombOnDrop<'a> {
@@ -971,6 +981,34 @@ fn local_thin_vec_unwind_safety_during_construction_and_drop() {
     .is_err()
   );
   assert_eq!(drops.get(), 2);
+
+  struct LongLocalIter<'a> {
+    items: StdVec<LocalDropCounter<'a>>,
+  }
+
+  impl<'a> Iterator for LongLocalIter<'a> {
+    type Item = LocalDropCounter<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+      self.items.pop()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+      (1, Some(1))
+    }
+  }
+
+  impl ExactSizeIterator for LongLocalIter<'_> {}
+
+  let drops = Cell::new(0);
+  let items = (0..3).map(|_| LocalDropCounter(&drops)).collect();
+  assert!(
+    catch_unwind(AssertUnwindSafe(|| {
+      LocalThinVec::try_from_exact_iter(LongLocalIter { items })
+    }))
+    .is_err()
+  );
+  assert_eq!(drops.get(), 3);
 
   struct BombOnDrop<'a> {
     drops: &'a Cell<usize>,

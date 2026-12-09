@@ -437,6 +437,9 @@ impl<T> ThinRaw<T> {
     I: ExactSizeIterator<Item = T>,
   {
     if len == 0 {
+      if iter.next().is_some() {
+        panic!("ExactSizeIterator yielded more elements than reported");
+      }
       return Ok(Self::empty());
     }
     let mut guard = InitGuard::<T, C>::new(len)?;
@@ -447,6 +450,12 @@ impl<T> ThinRaw<T> {
       };
       // SAFETY: Loop runs at most `len` times, so `guard.written < len`.
       unsafe { guard.push(item) };
+    }
+    // As in triomphe's `from_header_and_iter`. The guard still owns the block, so dropping it
+    // drops the `len` elements written and frees the block before the panic.
+    if iter.next().is_some() {
+      drop(guard);
+      panic!("ExactSizeIterator yielded more elements than reported");
     }
     Ok(guard.finish())
   }
@@ -706,7 +715,9 @@ impl<T> ThinVec<T> {
   ///
   /// # Panics
   ///
-  /// Panics if a misbehaving `ExactSizeIterator` yields fewer elements than it reported.
+  /// Panics if the iterator yields fewer or more elements than its `len()` reported, a logic error
+  /// in its `ExactSizeIterator` implementation. The elements it yielded are dropped, and the
+  /// allocation is freed.
   pub fn try_from_exact_iter<I>(iter: I) -> Result<Self, TryReserveError>
   where
     I: IntoIterator<Item = T>,
@@ -723,9 +734,10 @@ impl<T> ThinVec<T> {
   ///
   /// # Panics
   ///
-  /// Panics if the block layout overflows `isize::MAX` or if a misbehaving `ExactSizeIterator`
-  /// yields fewer elements than it reported. Allocation failure invokes the global allocation
-  /// error handler. [`Self::try_from_exact_iter`] returns capacity and allocation errors instead.
+  /// Panics if the block layout overflows `isize::MAX`, or if the iterator yields fewer or more
+  /// elements than its `len()` reported, a logic error in its `ExactSizeIterator` implementation.
+  /// Allocation failure invokes the global allocation error handler.
+  /// [`Self::try_from_exact_iter`] returns capacity and allocation errors instead.
   #[track_caller]
   pub fn from_exact_iter<I>(iter: I) -> Self
   where
@@ -967,7 +979,9 @@ impl<T> LocalThinVec<T> {
   ///
   /// # Panics
   ///
-  /// Panics if a misbehaving `ExactSizeIterator` yields fewer elements than it reported.
+  /// Panics if the iterator yields fewer or more elements than its `len()` reported, a logic error
+  /// in its `ExactSizeIterator` implementation. The elements it yielded are dropped, and the
+  /// allocation is freed.
   pub fn try_from_exact_iter<I>(iter: I) -> Result<Self, TryReserveError>
   where
     I: IntoIterator<Item = T>,
@@ -987,9 +1001,10 @@ impl<T> LocalThinVec<T> {
   ///
   /// # Panics
   ///
-  /// Panics if the block layout overflows `isize::MAX` or if a misbehaving `ExactSizeIterator`
-  /// yields fewer elements than it reported. Allocation failure invokes the global allocation
-  /// error handler. [`Self::try_from_exact_iter`] returns capacity and allocation errors instead.
+  /// Panics if the block layout overflows `isize::MAX`, or if the iterator yields fewer or more
+  /// elements than its `len()` reported, a logic error in its `ExactSizeIterator` implementation.
+  /// Allocation failure invokes the global allocation error handler.
+  /// [`Self::try_from_exact_iter`] returns capacity and allocation errors instead.
   #[track_caller]
   pub fn from_exact_iter<I>(iter: I) -> Self
   where
