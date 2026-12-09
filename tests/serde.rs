@@ -48,9 +48,42 @@ fn seq(bytes: &[u8], with_len: bool) -> Vec<Token> {
   tokens
 }
 
+// What the tests below do through JSON runs outside Miri. serde_json's reader calls memchr, whose
+// SIMD loads (x86_64) and word-wise reverse search (the other targets) read through a pointer that
+// `-Zmiri-symbolic-alignment-check` takes to be unaligned, so Miri stops in a dependency's code and
+// not in this crate's. The serde_test tokens run under Miri and reach every impl that JSON does.
+
+// `value`, whose bytes are those of `text`, round-trips through JSON as the bytes, and
+// deserializes from the JSON string of `text`.
+#[cfg(not(miri))]
+fn json_round_trip<T>(value: &T, text: &str)
+where
+  T: Serialize + for<'de> Deserialize<'de> + PartialEq + fmt::Debug,
+{
+  let bytes = text.as_bytes();
+  let json = serde_json::to_string(value).unwrap();
+  assert_eq!(json, serde_json::to_string(bytes).unwrap());
+  assert_eq!(serde_json::from_str::<T>(&json).unwrap(), *value);
+  let string = serde_json::to_string(text).unwrap();
+  assert_eq!(serde_json::from_str::<T>(&string).unwrap(), *value);
+}
+
+// JSON refuses the bytes of `text`, as a string and as an array.
+#[cfg(not(miri))]
+fn json_refuses<T>(text: &str)
+where
+  T: for<'de> Deserialize<'de>,
+{
+  let string = serde_json::to_string(text).unwrap();
+  assert!(serde_json::from_str::<T>(&string).is_err());
+  let array = serde_json::to_string(text.as_bytes()).unwrap();
+  assert!(serde_json::from_str::<T>(&array).is_err());
+}
+
 // `value`, whose bytes are those of `text`, serializes as them and deserializes from each form they
 // take: bytes, borrowed or handed over, text in the same three ways, and a sequence with its
-// length or without it. It round-trips through JSON as well, and deserializes from a JSON string.
+// length or without it. Outside Miri it round-trips through JSON as well, and deserializes from a
+// JSON string.
 fn round_trip<T>(value: &T, text: &'static str)
 where
   T: Serialize + for<'de> Deserialize<'de> + PartialEq + fmt::Debug,
@@ -65,11 +98,8 @@ where
   assert_de_tokens(value, &seq(bytes, true));
   assert_de_tokens(value, &seq(bytes, false));
 
-  let json = serde_json::to_string(value).unwrap();
-  assert_eq!(json, serde_json::to_string(bytes).unwrap());
-  assert_eq!(serde_json::from_str::<T>(&json).unwrap(), *value);
-  let string = serde_json::to_string(text).unwrap();
-  assert_eq!(serde_json::from_str::<T>(&string).unwrap(), *value);
+  #[cfg(not(miri))]
+  json_round_trip(value, text);
 }
 
 // Each form of the bytes of `text` is refused with the message of `error`, which a handle's
@@ -103,10 +133,8 @@ where
   .to_string();
   assert_de_tokens_error::<T>(&seq(past, false), &message);
 
-  let string = serde_json::to_string(text).unwrap();
-  assert!(serde_json::from_str::<T>(&string).is_err());
-  let array = serde_json::to_string(bytes).unwrap();
-  assert!(serde_json::from_str::<T>(&array).is_err());
+  #[cfg(not(miri))]
+  json_refuses::<T>(text);
 }
 
 // The vectors and buffers of a budget, at each length: those that the copying constructor builds
@@ -161,7 +189,14 @@ fn a_one_word_budget_holds_its_inline_bytes_alone() {
   );
 }
 
+// Through JSON alone, so it does not run under Miri. Under it the `budget!` modules cover the same
+// handles and budgets with serde_test: `LONG` is past every budget's inline capacity, so each of
+// them round-trips it or refuses it with the error of its copying constructor.
 #[test]
+#[cfg_attr(
+  miri,
+  ignore = "serde_json reaches memchr's SIMD loads, which Miri's alignment check rejects; serde_test covers these impls under Miri"
+)]
 fn long_input_takes_shared_ownership_or_growth() {
   let json = serde_json::to_string(LONG).unwrap();
   let shared = cfg!(packvec_atomic);
