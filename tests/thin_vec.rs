@@ -693,6 +693,26 @@ mod serde_thin {
     assert!(hinted_large_one[0].0.iter().all(|&v| v == 0xAB));
   }
 
+  // A sequence without a length starts from the smallest reservation, 4 `u32`s, so every element
+  // past the fourth runs the capped doubling of the collecting loop. serde_test alone, so that it
+  // runs under Miri as well.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  fn assert_grows_past_the_first_reservation<H: ThinSerdeHandle<u32>>() {
+    let values: std::vec::Vec<u32> = (0..20).collect();
+    let mut tokens = std::vec![Token::Seq { len: None }];
+    tokens.extend(values.iter().map(|&value| Token::U32(value)));
+    tokens.push(Token::SeqEnd);
+    assert_de_tokens(&H::from_slice_cloned(&values), &tokens);
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[test]
+  fn an_unhinted_sequence_grows_past_the_first_reservation() {
+    #[cfg(packvec_atomic)]
+    assert_grows_past_the_first_reservation::<ThinVec<u32>>();
+    assert_grows_past_the_first_reservation::<LocalThinVec<u32>>();
+  }
+
   #[cfg(packvec_atomic)]
   #[test]
   fn thin_vec_serde_round_trips_and_handles_edge_cases() {

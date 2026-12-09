@@ -703,6 +703,60 @@ fn concurrent_clones_reads_and_drops_are_race_free() {
   assert_eq!(drops.load(AtomicOrdering::SeqCst), 4);
 }
 
+// Main gives its own handle up before any worker starts, so whichever worker drops last frees the
+// block, and nothing but the count orders the other workers' reads of the elements before that
+// free: no join comes between them. Under Miri a `Relaxed` decrement, or a missing `Acquire` load
+// on the last one, makes the free race with those reads.
+#[cfg(all(feature = "std", packvec_atomic))]
+#[test]
+fn the_final_drop_on_a_worker_is_ordered_by_the_count() {
+  let drops = AtomicUsize::new(0);
+  let counter = &drops;
+  let shared = ThinVec::from([
+    DropCounter(counter),
+    DropCounter(counter),
+    DropCounter(counter),
+    DropCounter(counter),
+  ]);
+  let handles: StdVec<_> = (0..4).map(|_| shared.clone()).collect();
+  drop(shared);
+  std::thread::scope(|scope| {
+    for handle in handles {
+      scope.spawn(move || {
+        let extra = handle.clone();
+        assert_eq!(handle.len(), 4);
+        assert!(handle.iter().all(|element| ptr::eq(element.0, counter)));
+        drop(handle);
+        assert!(extra.iter().all(|element| ptr::eq(element.0, counter)));
+        drop(extra);
+      });
+    }
+  });
+  assert_eq!(drops.load(AtomicOrdering::SeqCst), 4);
+}
+
+// `Filter` reports a lower bound of zero, so `try_from_iter` first reserves std's smallest
+// capacity, 8 `u8`s or 4 boxes, and every element past it runs the capped doubling.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[test]
+fn try_from_iter_grows_past_its_first_reservation() {
+  let bytes = || (0..100u8).filter(|_| true);
+  let boxes = || (0..20u32).map(Box::new).filter(|_| true);
+
+  let local = LocalThinVec::try_from_iter(bytes()).unwrap();
+  assert!(local.iter().copied().eq(0..100u8));
+  let local = LocalThinVec::try_from_iter(boxes()).unwrap();
+  assert!(local.iter().map(|value| **value).eq(0..20u32));
+
+  #[cfg(packvec_atomic)]
+  {
+    let shared = ThinVec::try_from_iter(bytes()).unwrap();
+    assert!(shared.iter().copied().eq(0..100u8));
+    let shared = ThinVec::try_from_iter(boxes()).unwrap();
+    assert!(shared.iter().map(|value| **value).eq(0..20u32));
+  }
+}
+
 #[cfg(packvec_atomic)]
 #[test]
 fn converts_zero_copy_into_default_vec() {
