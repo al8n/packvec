@@ -34,11 +34,26 @@ const _: () = {
   assert!(align_of::<usize>() >= 2);
 };
 
+/// The strong count at the start of a block's header: `AtomicUsize` for `ThinVec` and
+/// `Cell<usize>` for `LocalThinVec`.
+///
+/// Every `&self` here must borrow the count field alone, as `&(*header).count` through a raw
+/// pointer, and never come from a `&Header<C>`. Once a decrement has released a reference, another
+/// holder may free the block at once, while that `&self` is still live, even inside `decrement`.
+/// That is sound only because both count types are interior-mutable: a shared reference to
+/// interior-mutable bytes is neither `dereferenceable` for the length of a call nor protected by
+/// the aliasing model, as for the count of `Arc` (rust-lang/rust#55005). A reference that covered
+/// the header's frozen `len` would be protected while passed to a call, and freeing the block under
+/// it is undefined behaviour.
 #[cfg(any(feature = "std", feature = "alloc"))]
 trait RefCount {
   fn new(value: usize) -> Self;
   fn get(&self) -> usize;
   fn increment(&self);
+  /// Releases one strong reference and returns `true` if it was the last.
+  ///
+  /// When it returns `false`, another holder may already have freed the block, so an
+  /// implementation must not touch `self` after the read-modify-write that released the reference.
   fn decrement(&self) -> bool;
 }
 
@@ -65,6 +80,7 @@ impl RefCount for AtomicUsize {
   #[inline]
   fn decrement(&self) -> bool {
     if self.fetch_sub(1, AtomicOrdering::Release) != 1 {
+      // Another holder may free the block from here on, so `self` is not touched again.
       false
     } else {
       // Expose the acquire synchronization to tools such as ThreadSanitizer.
@@ -217,11 +233,17 @@ impl Drop for DeallocGuard {
   }
 }
 
+/// A block being filled. It owns the allocation and the elements written so far, and its drop
+/// drops those elements and frees the block, so a panic while it is filled leaks nothing.
 #[cfg(any(feature = "std", feature = "alloc"))]
 struct InitGuard<T, C> {
   ptr: NonNull<u8>,
+  /// The layout `ptr` was allocated with: `block_layout::<T, C>(len)`.
   layout: AllocLayout,
   data: *mut T,
+  /// The element count the block was allocated for.
+  len: usize,
+  /// The elements initialized so far, at the front of `data`; never more than `len`.
   written: usize,
   _count: PhantomData<C>,
 }
@@ -237,6 +259,7 @@ impl<T, C: RefCount> InitGuard<T, C> {
       ptr,
       layout,
       data,
+      len,
       written: 0,
       _count: PhantomData,
     })
@@ -244,10 +267,11 @@ impl<T, C: RefCount> InitGuard<T, C> {
 
   /// # Safety
   ///
-  /// `self.written` must be strictly less than the element count `self.layout` was allocated for.
+  /// `self.written` must be less than `self.len`.
   #[inline]
   unsafe fn push(&mut self, value: T) {
-    // SAFETY: Caller guarantees `self.written < len`, so `self.data.add(self.written)`
+    debug_assert!(self.written < self.len);
+    // SAFETY: The caller guarantees `self.written < self.len`, so `self.data.add(self.written)`
     // points to an aligned, uninitialized slot within the allocated block.
     unsafe {
       self.data.add(self.written).write(value);
@@ -255,15 +279,30 @@ impl<T, C: RefCount> InitGuard<T, C> {
     self.written += 1;
   }
 
+  /// Publishes the filled block as a handle that owns its one strong reference.
+  ///
+  /// # Panics
+  ///
+  /// Panics if fewer than `len` elements were written. The final drop frees the block with the
+  /// layout it recomputes from the header's `len`, so a block is published only full, with the
+  /// length it was allocated for. The panic drops the guard, which drops the elements written and
+  /// frees the block with the layout it was allocated with.
   #[inline]
   fn finish(self) -> ThinRaw<T> {
+    assert!(
+      self.written == self.len,
+      "a thin vector block was published before it was full"
+    );
     let this = ManuallyDrop::new(self);
-    // SAFETY: `this.ptr` is aligned to `max(align_of::<Header<C>>(), align_of::<T>())`,
-    // so offset 0 is properly aligned for `Header<C>` and disjoint from `data[..this.written]`.
+    debug_assert_eq!(block_layout::<T, C>(this.len), Ok(this.layout));
+    // SAFETY: `this.ptr` is aligned to `max(align_of::<Header<C>>(), align_of::<T>())`, so offset
+    // 0 is properly aligned for `Header<C>` and disjoint from the elements. All `len` elements are
+    // initialized, and `len` is the count the block was allocated for, from which the final drop
+    // recomputes the layout it frees the block with.
     unsafe {
       this.ptr.as_ptr().cast::<Header<C>>().write(Header {
         count: C::new(1),
-        len: this.written,
+        len: this.len,
       });
     }
     ThinRaw {
@@ -359,7 +398,9 @@ impl<T> ThinRaw<T> {
     if self.is_empty() {
       0
     } else {
-      // SAFETY: Caller guarantees `self.ptr` points to a live `Header<C>`.
+      // SAFETY: Caller guarantees `self.ptr` points to a live `Header<C>`, which the strong
+      // reference that `self` owns keeps alive during the read. The borrow covers the count field
+      // alone, as `RefCount` requires.
       unsafe { (*self.ptr.as_ptr().cast::<Header<C>>()).count.get() }
     }
   }
@@ -372,7 +413,9 @@ impl<T> ThinRaw<T> {
     if self.is_empty() {
       return Self::empty();
     }
-    // SAFETY: Caller guarantees `self.ptr` points to a live `Header<C>`.
+    // SAFETY: Caller guarantees `self.ptr` points to a live `Header<C>`, which the strong
+    // reference that `self` owns keeps alive during the increment. The borrow covers the count
+    // field alone, as `RefCount` requires.
     unsafe { (*self.ptr.as_ptr().cast::<Header<C>>()).count.increment() };
     Self {
       ptr: self.ptr,
@@ -391,15 +434,20 @@ impl<T> ThinRaw<T> {
     }
     let ptr = self.ptr;
     let is_last = {
-      // SAFETY: Caller guarantees `self` owns one strong reference to `Header<C>` at `ptr`.
+      // SAFETY: Caller guarantees `self` owns one strong reference to the `Header<C>` at `ptr`,
+      // which keeps the block alive until `decrement` releases it. From then on another holder may
+      // free the block while `count` is still live. That is sound because `count` borrows the
+      // count field alone, never the header's frozen `len`, as `RefCount` requires.
       let count = unsafe { &(*ptr.as_ptr().cast::<Header<C>>()).count };
       count.decrement()
     };
     if !is_last {
       return;
     }
-    // SAFETY: This was the last strong reference. `len` is valid for the allocated layout, and
-    // `_dealloc` frees the block even if dropping an element unwinds.
+    // SAFETY: This was the last strong reference, so no other handle or borrow of the block
+    // remains. The header's `len` is the count the block was allocated for, the only value that
+    // `InitGuard::finish` and `try_from_vec` write there, so `block_layout` recomputes the layout
+    // the block was allocated with. `_dealloc` frees the block even if dropping an element unwinds.
     unsafe {
       let len = (*ptr.as_ptr().cast::<Header<C>>()).len;
       let layout = block_layout::<T, C>(len).expect("allocated block layout is valid");
@@ -510,8 +558,10 @@ impl<T> ThinRaw<T> {
       Err(error) => return Err((values, error)),
     };
     // SAFETY: `ptr` is aligned for `Header<C>` at offset 0 and for `[T; len]` at
-    // `data_offset::<T, C>()`. `values.as_ptr()` and `data` are disjoint, and `set_len(0)`
-    // transfers ownership of all `len` elements without double-dropping them.
+    // `data_offset::<T, C>()`. The header's `len` is the count the block was allocated for, from
+    // which the final drop recomputes the layout it frees the block with. `values.as_ptr()` and
+    // `data` are disjoint, and `set_len(0)` transfers ownership of all `len` elements without
+    // double-dropping them.
     unsafe {
       ptr.as_ptr().cast::<Header<C>>().write(Header {
         count: C::new(1),

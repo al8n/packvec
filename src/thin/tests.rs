@@ -1052,3 +1052,25 @@ fn local_thin_vec_unwind_safety_during_construction_and_drop() {
   assert!(catch_unwind(AssertUnwindSafe(move || drop(local))).is_err());
   assert_eq!(drops.get(), 3);
 }
+
+// The header's length decides the layout that the final drop frees a block with, so a guard
+// refuses to publish a block it has not filled. Its drop then frees the block with the layout it
+// was allocated with, which Miri checks against the allocation.
+#[cfg(feature = "std")]
+#[test]
+fn a_block_is_published_only_when_full() {
+  use std::panic::{AssertUnwindSafe, catch_unwind};
+
+  let drops = Cell::new(0);
+  let result = catch_unwind(AssertUnwindSafe(|| {
+    let mut guard = InitGuard::<LocalDropCounter<'_>, Cell<usize>>::new(5).unwrap();
+    // SAFETY: Two elements go into room for five.
+    unsafe {
+      guard.push(LocalDropCounter(&drops));
+      guard.push(LocalDropCounter(&drops));
+    }
+    guard.finish()
+  }));
+  assert!(result.is_err());
+  assert_eq!(drops.get(), 2);
+}
