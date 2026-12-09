@@ -357,10 +357,14 @@ fn rejects_oversized_layouts_with_capacity_overflow() {
     ThinVec::<u8>::try_from_iter(core::iter::repeat_n(7u8, usize::MAX)),
     Err(TryReserveError::CapacityOverflow)
   );
-  assert_eq!(
-    ThinVec::<()>::try_from_vec(std::vec![(); isize::MAX as usize + 1]),
-    Err(TryReserveError::CapacityOverflow)
-  );
+
+  // The two constructors that take their input hand it back on failure, as `Vec::try_from_vec`
+  // and `Vec::try_from_boxed_slice` do.
+  let refused = ThinVec::<()>::try_from_vec(std::vec![(); isize::MAX as usize + 1]).unwrap_err();
+  assert_eq!(refused.len(), isize::MAX as usize + 1);
+  let boxed = std::vec![(); isize::MAX as usize + 1].into_boxed_slice();
+  let refused = ThinVec::<()>::try_from_boxed_slice(boxed).unwrap_err();
+  assert_eq!(refused.len(), isize::MAX as usize + 1);
 }
 
 #[cfg(all(feature = "std", packvec_atomic))]
@@ -849,6 +853,12 @@ fn local_thin_vec_supports_cell_refcounts_zst_over_aligned_and_traits() {
     LocalThinVec::<u8>::try_from_iter(core::iter::repeat_n(7u8, usize::MAX)),
     Err(TryReserveError::CapacityOverflow)
   );
+  let refused =
+    LocalThinVec::<()>::try_from_vec(std::vec![(); isize::MAX as usize + 1]).unwrap_err();
+  assert_eq!(refused.len(), isize::MAX as usize + 1);
+  let boxed = std::vec![(); isize::MAX as usize + 1].into_boxed_slice();
+  let refused = LocalThinVec::<()>::try_from_boxed_slice(boxed).unwrap_err();
+  assert_eq!(refused.len(), isize::MAX as usize + 1);
 
   // NaN, cross-type comparisons (including LocalVec), covariance, and Unpin.
   let nan = LocalThinVec::from([f64::NAN]);

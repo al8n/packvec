@@ -493,15 +493,22 @@ impl<T> ThinRaw<T> {
       }
       vec.push(item);
     }
-    Self::try_from_vec::<C>(vec)
+    Self::try_from_vec::<C>(vec).map_err(|(_, error)| error)
   }
 
-  fn try_from_vec<C: RefCount>(mut values: StdVec<T>) -> Result<Self, TryReserveError> {
+  /// Moves the elements of `values` into a new block, or hands `values` back unchanged with the
+  /// reason the block could not be allocated.
+  fn try_from_vec<C: RefCount>(
+    mut values: StdVec<T>,
+  ) -> Result<Self, (StdVec<T>, TryReserveError)> {
     let len = values.len();
     if len == 0 {
       return Ok(Self::empty());
     }
-    let (ptr, _layout) = try_alloc_block::<T, C>(len)?;
+    let (ptr, _layout) = match try_alloc_block::<T, C>(len) {
+      Ok(block) => block,
+      Err(error) => return Err((values, error)),
+    };
     // SAFETY: `ptr` is aligned for `Header<C>` at offset 0 and for `[T; len]` at
     // `data_offset::<T, C>()`. `values.as_ptr()` and `data` are disjoint, and `set_len(0)`
     // transfers ownership of all `len` elements without double-dropping them.
@@ -776,11 +783,10 @@ impl<T> ThinVec<T> {
   ///
   /// # Errors
   ///
-  /// Returns [`TryReserveError::CapacityOverflow`] if the block layout exceeds `isize::MAX`
-  /// bytes or `values.len() > isize::MAX`, or [`TryReserveError::AllocError`] if allocation
-  /// fails.
-  pub fn try_from_vec(values: StdVec<T>) -> Result<Self, TryReserveError> {
-    ThinRaw::try_from_vec::<AtomicUsize>(values).map(|raw| Self { raw })
+  /// Returns `values` unchanged, with all its elements, if the block layout exceeds `isize::MAX`
+  /// bytes or `values.len() > isize::MAX`, or if allocation fails.
+  pub fn try_from_vec(values: StdVec<T>) -> Result<Self, StdVec<T>> {
+    Self::try_from_vec_inner(values).map_err(|(values, _)| values)
   }
 
   /// Moves the elements of a `Box<[T]>` into a tightly packed `ThinVec<T>`.
@@ -789,12 +795,16 @@ impl<T> ThinVec<T> {
   ///
   /// # Errors
   ///
-  /// Returns [`TryReserveError::CapacityOverflow`] if the block layout exceeds `isize::MAX`
-  /// bytes or `values.len() > isize::MAX`, or [`TryReserveError::AllocError`] if allocation
-  /// fails.
+  /// Returns `values` unchanged, with all its elements, if the block layout exceeds `isize::MAX`
+  /// bytes or `values.len() > isize::MAX`, or if allocation fails.
   #[inline]
-  pub fn try_from_boxed_slice(values: Box<[T]>) -> Result<Self, TryReserveError> {
-    Self::try_from_vec(values.into_vec())
+  pub fn try_from_boxed_slice(values: Box<[T]>) -> Result<Self, Box<[T]>> {
+    Self::try_from_vec(values.into_vec()).map_err(StdVec::into_boxed_slice)
+  }
+
+  // `try_from_vec`, with the reason it refused the vector, which `From<Vec<T>>` reports.
+  fn try_from_vec_inner(values: StdVec<T>) -> Result<Self, (StdVec<T>, TryReserveError)> {
+    ThinRaw::try_from_vec::<AtomicUsize>(values).map(|raw| Self { raw })
   }
 }
 
@@ -1049,14 +1059,10 @@ impl<T> LocalThinVec<T> {
   ///
   /// # Errors
   ///
-  /// Returns [`TryReserveError::CapacityOverflow`] if the block layout exceeds `isize::MAX`
-  /// bytes or `values.len() > isize::MAX`, or [`TryReserveError::AllocError`] if allocation
-  /// fails.
-  pub fn try_from_vec(values: StdVec<T>) -> Result<Self, TryReserveError> {
-    ThinRaw::try_from_vec::<Cell<usize>>(values).map(|raw| Self {
-      raw,
-      _local: PhantomData,
-    })
+  /// Returns `values` unchanged, with all its elements, if the block layout exceeds `isize::MAX`
+  /// bytes or `values.len() > isize::MAX`, or if allocation fails.
+  pub fn try_from_vec(values: StdVec<T>) -> Result<Self, StdVec<T>> {
+    Self::try_from_vec_inner(values).map_err(|(values, _)| values)
   }
 
   /// Moves the elements of a `Box<[T]>` into a tightly packed `LocalThinVec<T>`.
@@ -1065,12 +1071,19 @@ impl<T> LocalThinVec<T> {
   ///
   /// # Errors
   ///
-  /// Returns [`TryReserveError::CapacityOverflow`] if the block layout exceeds `isize::MAX`
-  /// bytes or `values.len() > isize::MAX`, or [`TryReserveError::AllocError`] if allocation
-  /// fails.
+  /// Returns `values` unchanged, with all its elements, if the block layout exceeds `isize::MAX`
+  /// bytes or `values.len() > isize::MAX`, or if allocation fails.
   #[inline]
-  pub fn try_from_boxed_slice(values: Box<[T]>) -> Result<Self, TryReserveError> {
-    Self::try_from_vec(values.into_vec())
+  pub fn try_from_boxed_slice(values: Box<[T]>) -> Result<Self, Box<[T]>> {
+    Self::try_from_vec(values.into_vec()).map_err(StdVec::into_boxed_slice)
+  }
+
+  // `try_from_vec`, with the reason it refused the vector, which `From<Vec<T>>` reports.
+  fn try_from_vec_inner(values: StdVec<T>) -> Result<Self, (StdVec<T>, TryReserveError)> {
+    ThinRaw::try_from_vec::<Cell<usize>>(values).map(|raw| Self {
+      raw,
+      _local: PhantomData,
+    })
   }
 }
 
@@ -1303,9 +1316,9 @@ macro_rules! thin_conversions {
       #[track_caller]
       fn from(values: StdVec<T>) -> Self {
         let len = values.len();
-        match Self::try_from_vec(values) {
+        match Self::try_from_vec_inner(values) {
           Ok(thin) => thin,
-          Err(error) => allocation_failed::<T, $count>(len, error),
+          Err((_, error)) => allocation_failed::<T, $count>(len, error),
         }
       }
     }
