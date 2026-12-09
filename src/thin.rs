@@ -441,11 +441,27 @@ impl<T> ThinRaw<T> {
       let count = unsafe { &(*ptr.as_ptr().cast::<Header<C>>()).count };
       count.decrement()
     };
-    if !is_last {
-      return;
+    if is_last {
+      // SAFETY: The decrement released the last strong reference to the block at `ptr`, which
+      // holds `Header<C>` and its elements, so no other handle or borrow of it remains.
+      unsafe { Self::drop_slow::<C>(ptr) };
     }
-    // SAFETY: This was the last strong reference, so no other handle or borrow of the block
-    // remains. The header's `len` is the count the block was allocated for, the only value that
+  }
+
+  /// Drops the elements of a block and frees it, once its last strong reference is released.
+  ///
+  /// Outlined, as `drop_slow` is in std's and triomphe's `Arc` and `drop_non_singleton` in
+  /// thin-vec, so that the drop glue of a handle inlines the decrement alone.
+  ///
+  /// # Safety
+  ///
+  /// `ptr` must point to a live block initialized with `Header<C>` and its `len` elements of `T`,
+  /// and no handle to the block or borrow into it may remain.
+  #[cold]
+  #[inline(never)]
+  unsafe fn drop_slow<C>(ptr: NonNull<()>) {
+    // SAFETY: The caller guarantees a live, initialized block that nothing else references. The
+    // header's `len` is the count the block was allocated for, the only value that
     // `InitGuard::finish` and `try_from_vec` write there, so `block_layout` recomputes the layout
     // the block was allocated with. `_dealloc` frees the block even if dropping an element unwinds.
     unsafe {
