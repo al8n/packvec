@@ -357,17 +357,22 @@ jobs:
             ${{ runner.os }}-cross-${{ matrix.target }}-
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable
-      # `quickcheck` and `proptest` seed from `getrandom`, which builds for wasm32-unknown-unknown
-      # only with a backend that the application chooses. That target builds every other feature.
+      # `quickcheck` and `proptest` seed from `getrandom`. It builds for wasm32-unknown-unknown
+      # only with a backend that the application chooses, and for the two `*-pc-windows-gnu`
+      # targets it links through the `<arch>-w64-mingw32-dlltool` binary, which this runner does not
+      # have ("error calling dlltool"). Those three targets build every other feature.
       - name: cargo build --all-features --target ${{ matrix.target }}
         run: |
           rustup target add ${{ matrix.target }}
-          if [ "${{ matrix.target }}" = wasm32-unknown-unknown ]; then
-            features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "quickcheck", "proptest"] | join(",")')
-            cargo build --no-default-features --features "$features" --target ${{ matrix.target }}
-          else
-            cargo build --all-features --target ${{ matrix.target }}
-          fi
+          case "${{ matrix.target }}" in
+            wasm32-unknown-unknown | i686-pc-windows-gnu | x86_64-pc-windows-gnu)
+              features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "quickcheck", "proptest"] | join(",")')
+              cargo build --no-default-features --features "$features" --target ${{ matrix.target }}
+              ;;
+            *)
+              cargo build --all-features --target ${{ matrix.target }}
+              ;;
+          esac
 
   # Nightly, and only here. `address` is the one sanitizer in the matrix; `ci/sanitizer.sh` says
   # why the other three are not, and how to add them.
