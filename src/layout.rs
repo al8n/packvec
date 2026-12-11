@@ -21,9 +21,9 @@ mod shared;
 /// must fill the physical handle. The cursor must have the width
 /// required to encode every index in the payload.
 #[doc(hidden)]
-unsafe trait Repr {
-  type Payload;
-  type Cursor: Copy + AsRef<[u8]> + AsMut<[u8]>;
+unsafe trait Repr: Send + Sync + 'static {
+  type Payload: Send + Sync;
+  type Cursor: Copy + Send + Sync + AsRef<[u8]> + AsMut<[u8]>;
   const ZERO_CURSOR: Self::Cursor;
 }
 
@@ -107,7 +107,8 @@ pub(crate) mod class {
       feature = "quickcheck",
       feature = "proptest",
       feature = "schemars",
-      feature = "wasm"
+      feature = "wasm",
+      feature = "sqlx"
     )
   ))]
   pub trait External {}
@@ -146,7 +147,8 @@ macro_rules! class {
         feature = "quickcheck",
         feature = "proptest",
         feature = "schemars",
-        feature = "wasm"
+        feature = "wasm",
+        feature = "sqlx"
       )
     ))]
     impl class::External for $size {}

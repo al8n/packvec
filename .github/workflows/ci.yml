@@ -110,7 +110,7 @@ jobs:
   # switch on. `--feature-powerset --depth 2` builds every feature alone and every pair, the empty
   # set included: `no features`, `alloc`, `std` and `std + alloc`, the four builds the house tier
   # rules ask for, and each integration alone, with each tier and beside each other integration.
-  # The whole powerset of the fourteen features would be 16384 builds.
+  # The whole powerset of the sixteen features would be 65536 builds.
   build:
     name: build
     strategy:
@@ -171,10 +171,10 @@ jobs:
         with:
           tool: cargo-hack
       # The integrations are one feature here: every combination of the tiers, with all of them on
-      # and with none, 16 runs where the whole powerset would be 16384. Each integration's tests are
+      # and with none, 16 runs where the whole powerset would be 65536. Each integration's tests are
       # gated on its own feature, and `build` and `clippy` take each integration alone.
       - name: cargo hack test --feature-powerset --group-features <the integrations>
-        run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy,bytes,pyo3,wasm --keep-going
+        run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy,bytes,pyo3,wasm,sqlx,async-graphql --keep-going
       # The profile users ship. `debug_assertions` and overflow checks are what separate the two
       # profiles, and a suite that only runs in debug cannot see a divergence between them.
       - name: cargo test --release --all-features
@@ -198,6 +198,10 @@ jobs:
         env:
           RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
         run: cargo test --no-default-features --features alloc,wasm --test wasm
+      - name: cargo test --features alloc,sqlx,async-graphql --test sqlx --test async_graphql (no shared ownership)
+        env:
+          RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
+        run: cargo test --no-default-features --features alloc,sqlx,async-graphql --test sqlx --test async_graphql
 
   # JavaScript-calling wasm-bindgen tests only execute on a Wasm runtime; on the host `test` job
   # only the pure-Rust UTF-16 validation and wrapper kernels run. `wasm-bindgen-cli` must match
@@ -356,7 +360,8 @@ jobs:
               ;;
           esac
       # `--lib` because the floor is a promise to consumers, who never build dev-dependencies. The
-      # last line covers every feature a crate adds later.
+      # last check covers every feature compatible with the crate's 1.85 floor (`async-graphql` 7.2
+      # requires Rust 1.89 and `sqlx` 0.9 requires Rust 1.94).
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
@@ -365,7 +370,8 @@ jobs:
           cargo "+$MSRV" check --lib --no-default-features
           cargo "+$MSRV" check --lib --no-default-features --features alloc
           cargo "+$MSRV" check --lib --no-default-features --features std
-          cargo "+$MSRV" check --lib --all-features
+          features=$(cargo "+$MSRV" metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "sqlx", "async-graphql"] | join(",")')
+          cargo "+$MSRV" check --lib --no-default-features --features "$features"
 
   doc:
     name: doc
@@ -448,11 +454,17 @@ jobs:
       # `getrandom`, which builds for wasm32-unknown-unknown only with a backend that the
       # application chooses. `wasm32-wasip1-threads` enables Wasm `target_feature = "atomics"` by
       # default, which activates nightly `#![feature(thread_local, stdarch_wasm_atomic_wait)]` in
-      # `wasm-bindgen` and `js-sys`, so `wasm` is excluded on that stable cross row. Each cross
+      # `wasm-bindgen` and `js-sys`, so `wasm` is excluded on that stable cross row.
+      # `async-graphql-parser` pulls `pest_stack_guard` -> `psm` on `aarch64-unknown-linux-gnu`,
+      # whose build script assembles `aarch_aapcs64.s` via `aarch64-linux-gnu-gcc`. Each cross
       # target builds every other feature.
       - name: cargo build --all-features --target ${{ matrix.target }}
         run: |
           case "${{ matrix.target }}" in
+            aarch64-unknown-linux-gnu)
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+              ;;
             x86_64-pc-windows-gnu)
               sudo apt-get update
               sudo apt-get install -y --no-install-recommends binutils-mingw-w64-x86-64

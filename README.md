@@ -554,14 +554,16 @@ both sides of the inline capacity, so that inline and heap windows both occur, a
 the `packvec::proptest` module, with a strategy for each handle at lengths in a range. A `LocalVec`
 holds nothing but an `Rc`, which only a handle of three machine words or more holds, so a
 `LocalVec` of one or two words has no value to deserialize or generate, and no schema. A refused
-allocation aborts, as the collections of std do. `arbitrary`, `quickcheck`, `proptest` and `pyo3`
-link the standard library whatever the tier (`pyo3` also links a host CPython shared library), and
-`quickcheck` and `proptest` seed from `getrandom`,
-which on wasm32-unknown-unknown needs a backend that the application selects. `borsh`, `schemars`,
-`bytes` and `wasm` link `alloc` in every build, so a binary that uses them needs a global allocator,
+allocation aborts, as the collections of std do. `arbitrary`, `quickcheck`, `proptest`, `pyo3`,
+`sqlx` and `async-graphql` link the standard library whatever the tier (`pyo3` also links a host
+CPython shared library), and `quickcheck` and `proptest` seed from `getrandom`, which on
+wasm32-unknown-unknown needs a backend that the application selects. `borsh`, `schemars`, `bytes`
+and `wasm` link `alloc` in every build, so a binary that uses them needs a global allocator,
 whatever the tier; `schemars` implements its trait for `alloc::sync::Arc`, so it needs a target
 with pointer-width atomics, which thumbv6m-none-eabi lacks, whereas `bytes` forwards `std` and
-`extra-platforms` when enabled and `wasm` forwards `std` to `wasm-bindgen` and `js-sys`. `bytemuck` and `zerocopy` use only
+`extra-platforms` when enabled, `wasm` forwards `std` to `wasm-bindgen` and `js-sys`, and
+`async-graphql` links `bytes` for `Value::Binary` without turning on this crate's `bytes` feature.
+`bytemuck` and `zerocopy` use only
 `core` (without `derive` or `alloc` enabled by default) and enable typed byte-owner constructors
 (`try_from_bytemuck_owner`, `try_from_zerocopy_owner`) returning `ByteOwnerError` /
 `ByteOwnerErrorKind` when heap ownership is enabled. Under the optional `bytes` feature:
@@ -614,8 +616,35 @@ targets):
   `WasmUtf8Bytes`, `WasmUtf8BytesMut`, `ByteIterator`, and `CharIterator`) with non-panicking
   fallible `Result<_, JsError>` operations.
 
-The `proptest` feature needs Rust 1.88 under a resolution that ignores `rust-version`, which can
-take proptest 1.12; proptest 1.11 builds at this crate's 1.85, and an MSRV-aware resolver takes it there.
+Under the optional `sqlx` feature (integrating with `sqlx` 0.9):
+
+- `Vec<u8, S>`, `VecMut<u8, S>`, and (with `alloc` or `std`) `LocalVec<u8, S>` implement
+  `sqlx::Type<DB>`, `sqlx::Encode<'_, DB>`, and (`LocalVec<u8, S>` on budgets of three machine
+  words or more) `sqlx::Decode<'r, DB>` generically over `DB: sqlx::Database` by delegating to
+  `[u8]` and `&[u8]`.
+- `Utf8Vec<S>` and `Utf8VecMut<S>` implement `sqlx::Type<DB>`, `sqlx::Encode<'_, DB>`, and
+  `sqlx::Decode<'r, DB>` generically over `DB: sqlx::Database` by delegating to `str` and `&str`.
+- Decoding borrows directly from the row so columns fitting `INLINE_CAPACITY` allocate nothing on
+  the heap, and columns exceeding a bounded budget's capacity return `TryPutError` boxed in
+  `BoxDynError` without panicking. On PostgreSQL, decoding byte handles requires binary-format
+  prepared statements (`query`, `query_as`, `query!`), because simple unprepared text-protocol
+  queries (`raw_sql`) do not lend `&[u8]` for `BYTEA`.
+
+Under the optional `async-graphql` feature (integrating with `async-graphql` 7.2):
+
+- `Vec<u8, S>` and `VecMut<u8, S>` implement `ScalarType`, `InputType`, and `OutputType` under the
+  `Bytes` scalar (`Value::Binary`), adopting and sharing static or reference-counted `bytes::Bytes`
+  storage without copying on shared handles of three machine words or more.
+- `Utf8Vec<S>` and `Utf8VecMut<S>` implement `ScalarType`, `InputType`, and `OutputType` under
+  GraphQL's built-in `String` scalar (`Value::String`, never redeclared in exported SDL), storing
+  strings up to `INLINE_CAPACITY` inline and moving longer `String` buffers directly into heap
+  storage where supported; inputs exceeding a bounded budget return an `InputValueError` carrying
+  `TryPutError`.
+
+This crate's MSRV remains Rust 1.85. Enabling `async-graphql` requires Rust 1.89 (`async-graphql`
+7.2's MSRV), and enabling `sqlx` requires Rust 1.94 (`sqlx` 0.9's MSRV). The `proptest` feature
+needs Rust 1.88 under a resolution that ignores `rust-version`, which can take proptest 1.12;
+proptest 1.11 builds at this crate's 1.85, and an MSRV-aware resolver takes it there.
 
 Host checks can exercise the feature combinations with `cargo test`,
 `cargo test --no-default-features`, `cargo test --no-default-features --features alloc`,
