@@ -35,7 +35,10 @@ set -eu
 TARGET="${1:-x86_64-unknown-linux-gnu}"
 SANITIZERS="${2:-address}"
 
-export ASAN_OPTIONS="detect_odr_violation=0 detect_leaks=0"
+export ASAN_OPTIONS="detect_odr_violation=0 detect_leaks=0 allocator_may_return_null=1"
+# CPython's default pymalloc probes arena pool headers outside malloc blocks; force libc malloc
+# so embedded Python tests in `tests/pyo3.rs` run cleanly under AddressSanitizer.
+export PYTHONMALLOC=malloc
 
 for san in $SANITIZERS; do
   echo "=== sanitizer: ${san} on ${TARGET} ==="

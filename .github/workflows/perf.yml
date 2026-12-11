@@ -105,6 +105,9 @@ jobs:
             ${{ runner.os }}-bench-
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
       # `--all-features` because cargo SKIPS a bench whose `required-features` are unmet instead of
       # failing it, and a skipped bench is a green job over a bench that never ran.
       - name: cargo bench --all-features -- --test

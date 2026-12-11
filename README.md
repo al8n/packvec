@@ -578,6 +578,24 @@ with pointer-width atomics, which thumbv6m-none-eabi lacks, whereas `bytes` forw
   implementations in either direction; when both crates' `Buf` or `BufMut` traits are in scope,
   use UFCS (such as `bytes::Buf::copy_to_bytes(&mut buf, n)`) on types that implement both.
 
+`pyo3` integrates with `pyo3` 0.30 (`abi3-py311`, compatible with this crate's Rust 1.85 MSRV) and
+links the standard library and a host CPython shared library when building binaries or tests:
+
+- `Vec<u8, S>`, `VecMut<u8, S>`, `Utf8Vec<S>`, and `Utf8VecMut<S>` implement `FromPyObject` and
+  `IntoPyObject` across all handle budgets (`bytes` / `bytearray` / 1D C-contiguous byte buffers for
+  raw byte handles, `str` for UTF-8 handles), adopting non-empty Python `bytes` and `str` objects
+  without copying through `from_owner` on three-or-more-word handles when shared ownership is
+  enabled, and preflighting caller-sized allocations to raise Python's `MemoryError` instead of
+  aborting.
+- `From` and `TryFrom` conversions connect `Bound<'_, PyBytes>`, `Bound<'_, PyByteArray>`, and
+  `Bound<'_, PyString>` with `Bytes`, `BytesMut`, `Utf8Bytes`, and `Utf8BytesMut`, and `packvec`'s
+  fallible error types implement `From<...> for PyErr`.
+- `packvec::python::{PyBytes, PyBytesMut, PyUtf8Bytes, PyUtf8BytesMut}` and
+  `packvec::register_classes` expose Python extension-module classes (`Bytes`, `BytesMut`,
+  `Utf8Bytes`, `Utf8BytesMut`) supporting Python indexing, extended-step slice assignment, rich
+  comparisons, `pickle`, `Buf` / `BufMut` reads and writes, and read-only PEP 3118 `memoryview`
+  exports.
+
 The `proptest` feature needs Rust 1.88 under a resolution that ignores `rust-version`, which can
 take proptest 1.12; proptest 1.11 builds at this crate's 1.85, and an MSRV-aware resolver takes it there.
 

@@ -24,6 +24,9 @@ pub mod error;
 mod layout;
 #[cfg(feature = "proptest")]
 pub mod proptest;
+#[cfg(feature = "pyo3")]
+#[cfg_attr(docsrs, doc(cfg(feature = "pyo3")))]
+pub mod python;
 #[cfg(feature = "quickcheck")]
 mod quickcheck;
 #[cfg(feature = "schemars")]
@@ -50,6 +53,9 @@ use layout::Layout;
 pub use layout::local::{LocalVec, LocalVecN};
 pub use layout::mutable::WritableSize;
 pub use layout::{AssocInlineSize, InlineSize, MAX_HANDLE_BYTES};
+#[cfg(feature = "pyo3")]
+#[cfg_attr(docsrs, doc(cfg(feature = "pyo3")))]
+pub use python::register_classes;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use thin::LocalThinVec;
 pub use thin::ThinVec;

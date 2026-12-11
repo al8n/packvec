@@ -465,11 +465,17 @@ impl<T, S: InlineSize> VecMut<T, S> {
   }
 
   // Whether the storage is this handle's own inline payload, rather than a heap window, which
-  // can share its allocation with the windows split from it. Only the hand-overs that shared
-  // ownership allows ask.
-  #[cfg(packvec_atomic)]
+  // can share its allocation with the windows split from it.
+  #[cfg(any(packvec_atomic, feature = "pyo3"))]
   pub(crate) fn is_inline(&self) -> bool {
-    self.window().is_none()
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    {
+      self.window().is_none()
+    }
+    #[cfg(not(any(feature = "std", feature = "alloc")))]
+    {
+      true
+    }
   }
 
   /// Skips the first `count` elements in constant time. Heap storage keeps
