@@ -1,6 +1,6 @@
 [package]
 name = "packvec"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 repository = "https://github.com/al8n/packvec"
 homepage = "https://github.com/al8n/packvec"
@@ -13,31 +13,12 @@ keywords = ["slice", "inline", "no-std"]
 categories = ["no-std", "no-std::no-alloc"]
 exclude = ["/.github/", "/ci/", "/.codecov.yml", "/deny.toml"]
 
-# The inline handles use only core with every feature combination.
 [features]
 default = ["std"]
 std = ["serde_core?/std", "borsh?/std", "schemars?/std", "bytemuck?/extern_crate_std", "zerocopy?/std", "bytes?/std", "wasm-bindgen?/std", "js-sys?/std", "simdutf8?/std"]
 alloc = ["serde_core?/alloc", "bytemuck?/extern_crate_alloc", "zerocopy?/alloc"]
-# Shared ownership on targets without native pointer-width compare-and-swap.
 extra-platforms = ["alloc", "dep:portable-atomic", "dep:portable-atomic-util", "bytes?/extra-platforms"]
-# The integrations. Each turns on its dependency and nothing else, and the tiers above forward to
-# the dependency's own. `arbitrary`, `quickcheck`, `sqlx` and `async-graphql` are std crates,
-# `proptest` is built with its `std` feature, and `pyo3` links `std` and a host CPython shared
-# library, so those six link the standard library in every build, and need a target that has it.
-# The Python classes and conversions build only with `std` as well. `pyo3` turns on no ABI
-# feature: the extension module that links this crate picks its own, and `abi3-py311` is the
-# floor of the limited API, below which `pyo3` has no buffer protocol.
-# `quickcheck` and `proptest` seed from `getrandom`, which on wasm32-unknown-unknown needs a
-# backend that the application selects. `borsh`, `schemars`, `bytes` and `wasm` link `alloc` in
-# every build, so a binary that uses them needs a global allocator, whatever the tier. `schemars`
-# implements its trait for `alloc::sync::Arc`, so it needs a target with pointer-width atomics,
-# which thumbv6m-none-eabi lacks, and `bytes` needs compare-and-swap too, or its `extra-platforms`
-# feature, which `extra-platforms` forwards to. `bytemuck`, `zerocopy` and `simdutf8` need only
-# `core`, and the tiers forward to theirs (`std` forwards `simdutf8?/std` for runtime CPU feature
-# detection on x86 and x86_64). `async-graphql` also links `dep:bytes` (which `async-graphql`
-# already requires for `Value::Binary`) without enabling this crate's `bytes` feature.
-# `async-graphql` 7.2 requires Rust 1.89 and `sqlx` 0.9 requires Rust 1.94; this crate's 1.85
-# floor applies when neither is enabled.
+
 serde = ["dep:serde_core"]
 borsh = ["dep:borsh"]
 schemars = ["dep:schemars"]
@@ -55,46 +36,45 @@ simdutf8 = ["dep:simdutf8"]
 
 [dependencies]
 typenum = { version = "1.20", default-features = false }
-portable-atomic = { version = "1.5.1", optional = true, default-features = false }
-portable-atomic-util = { version = "0.2.4", optional = true, default-features = false, features = ["alloc"] }
+portable-atomic = { version = "1.5", optional = true, default-features = false }
+portable-atomic-util = { version = "0.2", optional = true, default-features = false, features = ["alloc"] }
 serde_core = { version = "1", optional = true, default-features = false }
 borsh = { version = "1", optional = true, default-features = false }
 schemars = { version = "1", optional = true, default-features = false }
 arbitrary = { version = "1", optional = true, default-features = false }
-quickcheck = { version = "1.1", optional = true, default-features = false }
-# The `proptest` feature needs Rust 1.88 under a resolution that ignores `rust-version`, which can
-# take proptest 1.12. proptest 1.11 is the release that builds at this crate's 1.85, and an
-# MSRV-aware resolver takes it there.
-proptest = { version = "1.11", optional = true, default-features = false, features = ["std"] }
-bytemuck = { version = "1.21", optional = true, default-features = false }
+quickcheck = { version = "1", optional = true, default-features = false }
+
+proptest = { version = "1", optional = true, default-features = false, features = ["std"] }
+bytemuck = { version = "1", optional = true, default-features = false }
 zerocopy = { version = "0.8", optional = true, default-features = false }
-bytes = { version = "1.12.2", optional = true, default-features = false }
+bytes = { version = "1", optional = true, default-features = false }
 pyo3 = { version = "0.30", optional = true, default-features = false, features = ["macros"] }
-wasm-bindgen = { version = "0.2.130", optional = true, default-features = false, features = ["strict-macro"] }
-js-sys = { version = "0.3.107", optional = true, default-features = false }
-# `sqlx` 0.9 requires Rust 1.94 and `async-graphql` 7.2 requires Rust 1.89; `any` enables only
-# `sqlx_core::any` without pulling database drivers or C dependencies.
+wasm-bindgen = { version = "0.2", optional = true, default-features = false, features = ["strict-macro"] }
+js-sys = { version = "0.3", optional = true, default-features = false }
 sqlx = { version = "0.9", optional = true, default-features = false, features = ["any"] }
-async-graphql = { version = "7.2", optional = true, default-features = false }
-simdutf8 = { version = "0.1.5", optional = true, default-features = false }
+async-graphql = { version = "7", optional = true, default-features = false }
+simdutf8 = { version = "0.1", optional = true, default-features = false }
 
 [dev-dependencies]
-allocation-counter = "0.8.1"
-bytes = { version = "1.12.2", default-features = false }
+allocation-counter = "0.8"
+bytes = { version = "1", default-features = false }
 serde_json = "1"
 serde_test = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 criterion = "0.8"
-smol-bytes = "=0.2.1"
+smol-bytes = "0.2"
 
 [target.'cfg(any(unix, windows))'.dev-dependencies]
 memmap2 = "0.9"
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
-wasm-bindgen-test = "0.3.80"
+wasm-bindgen-test = "0.3"
 
-[lints.rust]
+[lints]
+workspace = true
+
+[workspace.lints.rust]
 rust_2018_idioms = "warn"
 single_use_lifetimes = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(docsrs)'] }
