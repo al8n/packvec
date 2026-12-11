@@ -34,7 +34,7 @@ fn shared_rc_and_local_elements_outlive_the_original_window() {
   assert!(empty.is_empty());
   assert_eq!(empty.as_slice().as_ptr(), base.wrapping_add(3));
   drop(peer);
-  let original = empty.into_original_rc();
+  let original = empty.try_into_original_rc().ok().unwrap();
   assert_eq!((original.as_ptr(), original.len()), (base, 5));
   drop(original);
   assert_eq!(dropped.get(), 5);
@@ -55,7 +55,47 @@ fn byte_budgets_preserve_sizes_niches_and_rejected_inputs() {
   let wide = LocalVecN::<u8, 8192>::try_from(rejected).unwrap();
   let sub = wide.slice(1..);
   assert_eq!(sub.as_slice(), &[2, 3]);
-  assert!(Rc::ptr_eq(&values, &sub.into_original_rc()));
+  assert!(Rc::ptr_eq(
+    &values,
+    &sub.try_into_original_rc().ok().unwrap()
+  ));
+}
+
+// An empty range keeps the owner, unlike `Vec::slice` (D1 Q7 against Q5): every `LocalVec` holds
+// its owner, so `try_into_original_rc` finds the `Rc` at every length, through a direct owner and
+// through a metadata owner alike.
+#[test]
+fn empty_ranges_keep_the_owner_so_the_original_rc_is_found_at_every_length() {
+  let values: Rc<[u8]> = Rc::from(&[1, 2, 3, 4, 5][..]);
+  let whole = LocalVec::from_rc(values.clone());
+  for range in [0..0, 2..2, 5..5] {
+    let empty = whole.slice(range);
+    assert!(empty.is_empty());
+    let found = empty
+      .try_into_original_rc()
+      .expect("an empty range keeps the Rc");
+    assert!(Rc::ptr_eq(&values, &found));
+  }
+  let empty = whole.try_slice(3..3).unwrap();
+  assert!(Rc::ptr_eq(
+    &values,
+    &empty.try_into_original_rc().ok().unwrap()
+  ));
+  drop(whole);
+  assert_eq!(Rc::strong_count(&values), 1);
+
+  let len = COUNT_MASK + 6;
+  let zsts: Rc<[()]> = Rc::from(vec![(); len]);
+  let far = LocalVec::from_rc(zsts.clone()).slice(COUNT_MASK + 1..);
+  assert!(matches!(far.backing(), Backing::Indirect(_)));
+  let empty = far.slice(2..2);
+  assert!(matches!(empty.backing(), Backing::Indirect(_)));
+  drop(far);
+  assert!(Rc::ptr_eq(
+    &zsts,
+    &empty.try_into_original_rc().ok().unwrap()
+  ));
+  assert_eq!(Rc::strong_count(&zsts), 1);
 }
 
 #[test]
@@ -72,9 +112,15 @@ fn large_zst_ranges_recover_the_full_owner_and_survive_shared_metadata() {
   nested.advance(1);
   assert_eq!(nested.len(), 2);
   assert_eq!(nested.as_slice().as_ptr(), values.as_ptr());
-  assert!(Rc::ptr_eq(&values, &nested.into_original_rc()));
+  assert!(Rc::ptr_eq(
+    &values,
+    &nested.try_into_original_rc().ok().unwrap()
+  ));
   drop((original, near));
-  assert!(Rc::ptr_eq(&values, &far.into_original_rc()));
+  assert!(Rc::ptr_eq(
+    &values,
+    &far.try_into_original_rc().ok().unwrap()
+  ));
   assert_eq!(Rc::strong_count(&values), 1);
 
   let oversized: Rc<[()]> = Rc::from(vec![(); isize::MAX as usize + 1]);
@@ -97,7 +143,7 @@ fn over_aligned_rc_ranges_keep_the_element_pointer_including_empty_ranges() {
   tail.advance(tail.len());
   assert_eq!(tail.as_slice().as_ptr(), base.wrapping_add(3));
   drop(whole);
-  let original = tail.into_original_rc();
+  let original = tail.try_into_original_rc().ok().unwrap();
   assert_eq!(original.as_ptr(), base);
 }
 
@@ -114,7 +160,10 @@ fn a_real_overflowing_rc_range_keeps_its_original_byte_allocation() {
   );
   assert_eq!(far.as_slice(), &[7; 4]);
   drop(whole);
-  assert!(Rc::ptr_eq(&values, &far.into_original_rc()));
+  assert!(Rc::ptr_eq(
+    &values,
+    &far.try_into_original_rc().ok().unwrap()
+  ));
 }
 
 struct LocalArrayOwner {
@@ -296,16 +345,6 @@ fn local_owner_rejects_small_handles_oversized_zsts_and_accepts_empty_and_covari
   assert_eq!(narrowed.as_slice()[0]("local"), "local");
 }
 
-#[test]
-#[should_panic(expected = "try_into_original_rc")]
-fn into_original_rc_panics_on_custom_owner() {
-  let drops = Rc::new(Cell::new(0));
-  let projected_addr = Rc::new(Cell::new(None));
-  let dropped_addr = Rc::new(Cell::new(None));
-  let owned = LocalVec::from_owner(LocalArrayOwner::new(&projected_addr, &dropped_addr, &drops));
-  let _ = owned.into_original_rc();
-}
-
 #[cfg(feature = "std")]
 #[test]
 fn local_owner_unwinds_cleanly_on_panicking_projection_and_drop() {
@@ -362,4 +401,29 @@ fn local_owner_unwinds_cleanly_on_panicking_projection_and_drop() {
   assert!(catch_unwind(AssertUnwindSafe(move || drop(sub))).is_err());
   assert_eq!(drops.get(), 1);
   assert_eq!(projected_addr.get(), dropped_addr.get());
+}
+
+// An array owner keeps its elements in the owner's block, beside the counts and the table pointer.
+// A write through one handle is read through the other, and either handle may drop first.
+#[test]
+fn local_owner_cells_in_the_owner_block_are_shared_across_clones() {
+  for clone_drops_first in [false, true] {
+    let first = LocalVec::<Cell<u8>>::from_owner([Cell::new(1), Cell::new(2)]);
+    let second = first.clone();
+    first.as_slice()[1].set(7);
+    assert_eq!(second.as_slice()[1].get(), 7);
+    second.as_slice()[0].set(9);
+    assert_eq!(first.as_slice()[0].get(), 9);
+    if clone_drops_first {
+      drop(second);
+      first.as_slice()[1].set(3);
+      assert_eq!(first.as_slice()[1].get(), 3);
+      drop(first);
+    } else {
+      drop(first);
+      second.as_slice()[0].set(4);
+      assert_eq!(second.as_slice()[0].get(), 4);
+      drop(second);
+    }
+  }
 }

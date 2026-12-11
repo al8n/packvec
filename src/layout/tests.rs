@@ -87,11 +87,16 @@ fn packed_static_tags_stay_external_across_short_windows() {
     assert_eq!(source.as_slice().as_ptr(), DATA.as_ptr());
     let start = len / 2;
     let window = source.slice(start..);
-    assert_eq!(window.layout.tag, COMPACT_STATIC);
-    assert_eq!(
-      window.as_slice().as_ptr(),
-      DATA.as_ptr().wrapping_add(start)
-    );
+    if window.is_empty() {
+      // An empty range holds no storage.
+      assert!(window.layout.is_inline());
+    } else {
+      assert_eq!(window.layout.tag, COMPACT_STATIC);
+      assert_eq!(
+        window.as_slice().as_ptr(),
+        DATA.as_ptr().wrapping_add(start)
+      );
+    }
     assert_eq!(window.len(), len - start);
     if let Some(field) = window.as_slice().first() {
       assert_eq!(field.0, 42);

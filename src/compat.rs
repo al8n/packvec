@@ -4,36 +4,60 @@
 //! [`BytesMut`](crate::BytesMut), [`Vec<u8, S>`](crate::Vec), [`VecMut<u8, S>`](crate::VecMut)) and
 //! [`bytes::Bytes`], [`bytes::BytesMut`] implement both traits directly.
 //!
-//! For arbitrary third-party types—or to adapt a `bytes` wrapper without writing a new impl—wrap
-//! a buffer in [`FromBytes`] (to use a `bytes::Buf` / `bytes::BufMut` as a
-//! [`packvec::Buf`](crate::Buf) / [`packvec::BufMut`](crate::BufMut)) or [`ToBytes`] (the
-//! reverse). Both wrappers forward every required and provided method so custom overrides stay
-//! intact.
+//! For arbitrary third-party types, or to adapt a `bytes` wrapper without writing a new impl, each
+//! adapter is named for the side whose buffer it wraps. [`BytesBuf`] wraps a buffer of the `bytes`
+//! crate, a `bytes::Buf` or `bytes::BufMut`, and implements [`packvec::Buf`](crate::Buf) or
+//! [`packvec::BufMut`](crate::BufMut) for it. [`PackvecBuf`] wraps a buffer of this crate and
+//! implements `bytes::Buf` or `bytes::BufMut` for it. Both forward every required and provided
+//! method so custom overrides stay intact, apart from the cases below.
 //!
 //! # Variable-width `try_get_*` and `try_advance_mut` behavior
 //!
 //! `bytes::Buf::try_get_uint` and `try_get_int` (and their `_le` / `_ne` variants) return
 //! `bytes::TryGetError` and panic if `nbytes > 8`, whereas [`Buf`] returns
-//! [`TryGetIntegerError::InvalidLength`]. [`FromBytes`] checks `nbytes > 8` before forwarding so
-//! its `try_*` reads never panic; [`ToBytes`] maps `InvalidLength` back into `bytes`' panic and
+//! [`TryGetIntegerError::InvalidLength`]. [`BytesBuf`] checks `nbytes > 8` before forwarding so
+//! its `try_*` reads never panic; [`PackvecBuf`] maps `InvalidLength` back into `bytes`' panic and
 //! `NotEnoughBytes` into `bytes::TryGetError`.
 //!
 //! Because `bytes::BufMut` exposes no non-mutating spare-capacity query (`chunk_mut` may grow a
-//! full buffer), [`BufMut::try_advance_mut`] on [`FromBytes`] checks `B::remaining_mut()` rather
+//! full buffer), [`BufMut::try_advance_mut`] on [`BytesBuf`] checks `B::remaining_mut()` rather
 //! than the current uninitialized spare slice length (unlike the direct [`BufMut`] implementation
-//! on [`bytes::BytesMut`]).
+//! on [`bytes::BytesMut`]). So on a buffer that grows, whose chunk can be shorter than
+//! `remaining_mut()`, a `cnt` past the current chunk and within `remaining_mut()` reaches
+//! `B::advance_mut`, which panics, as `bytes` asks of it. Only a caller that has already broken
+//! the safety contract of `try_advance_mut`, by exposing bytes of no chunk it wrote, gets there.
+//!
+//! # `copy_to_bytes` without shared ownership and checked `BytesBuf::put`
+//!
+//! Without shared ownership, `bytes::Buf::copy_to_bytes` on [`PackvecBuf`] calls the wrapped
+//! buffer's `try_copy_to_bytes` and not its `copy_to_bytes`, and copies the frame itself where that
+//! refuses past the inline capacity. So there an override of `copy_to_bytes` alone is not called.
+//!
+//! [`BufMut::put`] on [`BytesBuf`] uses the trait's default checked [`BufMut::try_put`] loop rather
+//! than `B::put`, so a `usize::MAX` count or a stalled source or destination stops and panics as
+//! [`BufMut::put`] specifies; an override of `bytes::BufMut::put` on `B` is not called.
+//!
+//! # Growth through `BytesBuf`
+//!
+//! [`BytesBuf`] writes through `B`'s own `bytes::BufMut` methods, so `B` grows as it does under
+//! `bytes`, panics included. A `bytes::BytesMut` keeps its consumed prefix (`advance`,
+//! `split_to`) in the vector it grows, while its `remaining_mut()` counts only its length. So on a
+//! wrapped `bytes::BytesMut` with such a prefix, a write within `remaining_mut()` that grows it
+//! past `isize::MAX` bytes with the prefix counted panics with a capacity overflow inside `bytes`,
+//! and so do the `try_*` forms, which check `remaining_mut()` alone. The direct [`BufMut`]
+//! implementation on `bytes::BytesMut` leaves the prefix behind where keeping it would overflow.
 //!
 //! ```
 //! use packvec::Buf;
-//! use packvec::compat::{FromBytes, ToBytes};
+//! use packvec::compat::{BytesBuf, PackvecBuf};
 //!
 //! let src = b"\x00\x2ahello";
-//! let mut reader = FromBytes::new(&src[..]);
+//! let mut reader = BytesBuf::new(&src[..]);
 //! assert_eq!(reader.try_get_uint(2), Ok(42));
 //!
 //! let mut out = [0u8; 5];
 //! {
-//!   let mut writer = ToBytes::new(&mut out[..]);
+//!   let mut writer = PackvecBuf::new(&mut out[..]);
 //!   bytes::BufMut::put_slice(&mut writer, reader.chunk());
 //! }
 //! assert_eq!(&out, b"hello");
@@ -50,15 +74,15 @@ use crate::{
   },
 };
 
-/// Adapts a [`bytes::Buf`] or [`bytes::BufMut`] to implement [`packvec::Buf`](crate::Buf) or
-/// [`packvec::BufMut`](crate::BufMut).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct FromBytes<B>(B);
+/// Wraps a buffer of the `bytes` crate, a [`bytes::Buf`] or [`bytes::BufMut`], to implement
+/// [`packvec::Buf`](crate::Buf) or [`packvec::BufMut`](crate::BufMut).
+#[derive(Debug, Clone)]
+pub struct BytesBuf<B>(B);
 
-/// Adapts a [`packvec::Buf`](crate::Buf) or [`packvec::BufMut`](crate::BufMut) to implement
-/// [`bytes::Buf`] or [`bytes::BufMut`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub struct ToBytes<B>(B);
+/// Wraps a buffer of this crate, a [`packvec::Buf`](crate::Buf) or
+/// [`packvec::BufMut`](crate::BufMut), to implement [`bytes::Buf`] or [`bytes::BufMut`].
+#[derive(Debug, Clone)]
+pub struct PackvecBuf<B>(B);
 
 macro_rules! compat_accessors {
   ($($wrapper:ident),* $(,)?) => {
@@ -99,7 +123,7 @@ macro_rules! compat_accessors {
   };
 }
 
-compat_accessors!(FromBytes, ToBytes);
+compat_accessors!(BytesBuf, PackvecBuf);
 
 macro_rules! forward_buf_core {
   ($get_err:ty) => {
@@ -323,7 +347,7 @@ macro_rules! forward_to_bytes_try_var {
   };
 }
 
-impl<B: bytes::Buf> Buf for FromBytes<B> {
+impl<B: bytes::Buf> Buf for BytesBuf<B> {
   forward_buf_core!(TryGetError);
 
   forward_from_bytes_try_var!(
@@ -357,6 +381,9 @@ impl<B: bytes::Buf> Buf for FromBytes<B> {
   }
 }
 
+/// Forwards to the wrapped `bytes::BufMut`. `try_advance_mut` keeps the trait's default check of
+/// `remaining_mut()`, so on a buffer that grows a `cnt` past the current chunk reaches
+/// `B::advance_mut`, which panics: the [module documentation](crate::compat) says when.
 // SAFETY: `bytes::BufMut` and `packvec::BufMut` state the exact same safety contract:
 // - `remaining_mut` forwards to `B::remaining_mut`.
 // - `chunk_mut` converts `&mut bytes::buf::UninitSlice` to `&mut crate::buf::UninitSlice` via
@@ -365,7 +392,7 @@ impl<B: bytes::Buf> Buf for FromBytes<B> {
 //   exclusively borrowed slice, empty iff `remaining_mut() == 0`.
 // - `advance_mut(cnt)` forwards to `B::advance_mut(cnt)`, exposing the first `cnt`
 //   caller-initialized bytes of `chunk_mut()`.
-unsafe impl<B: bytes::BufMut> BufMut for FromBytes<B> {
+unsafe impl<B: bytes::BufMut> BufMut for BytesBuf<B> {
   forward_bufmut_puts!();
 
   #[inline]
@@ -384,14 +411,6 @@ unsafe impl<B: bytes::BufMut> BufMut for FromBytes<B> {
   }
 
   #[inline]
-  fn put<T: Buf>(&mut self, src: T)
-  where
-    Self: Sized,
-  {
-    self.0.put(ToBytes::new(src))
-  }
-
-  #[inline]
   fn try_put<T: Buf>(&mut self, src: T) -> Result<(), TryPutError>
   where
     Self: Sized,
@@ -400,7 +419,7 @@ unsafe impl<B: bytes::BufMut> BufMut for FromBytes<B> {
   }
 }
 
-impl<B: Buf> bytes::Buf for ToBytes<B> {
+impl<B: Buf> bytes::Buf for PackvecBuf<B> {
   forward_buf_core!(bytes::TryGetError);
 
   forward_to_bytes_try_var!(
@@ -444,7 +463,7 @@ impl<B: Buf> bytes::Buf for ToBytes<B> {
 //   invariants over the same exclusively borrowed slice, empty iff `remaining_mut() == 0`.
 // - `advance_mut(cnt)` forwards to `B::advance_mut(cnt)`, exposing the first `cnt`
 //   caller-initialized bytes of `chunk_mut()`.
-unsafe impl<B: BufMut> bytes::BufMut for ToBytes<B> {
+unsafe impl<B: BufMut> bytes::BufMut for PackvecBuf<B> {
   forward_bufmut_puts!();
 
   #[inline]
@@ -467,6 +486,6 @@ unsafe impl<B: BufMut> bytes::BufMut for ToBytes<B> {
   where
     Self: Sized,
   {
-    self.0.put(FromBytes::new(src))
+    self.0.put(BytesBuf::new(src))
   }
 }

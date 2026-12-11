@@ -474,13 +474,18 @@ mod tests {
               }
             }
             // A clone and a range share the window, and the source is the
-            // vector's only owner again once both are gone.
+            // vector's only owner again once both are gone. An empty range
+            // holds no storage.
             {
               let peer = source.clone();
               let range = source.slice(..);
               assert!(!source.is_unique() && !peer.is_unique());
               assert_eq!((peer.as_slice().as_ptr(), peer.len()), (base, len));
-              assert_eq!((range.as_slice().as_ptr(), range.len()), (base, len));
+              if len == 0 {
+                assert!(range.layout.is_inline());
+              } else {
+                assert_eq!((range.as_slice().as_ptr(), range.len()), (base, len));
+              }
               drop(peer);
               drop(range);
               assert!(source.is_unique());
@@ -594,7 +599,7 @@ mod tests {
     let source = TwoWord::try_from_vec(original).unwrap();
     let borrow = source.as_slice();
     let barrier = std::sync::Barrier::new(3);
-    let (whole, middle, empty) = std::thread::scope(|threads| {
+    let (whole, middle, tail) = std::thread::scope(|threads| {
       let clone = threads.spawn(|| {
         barrier.wait();
         source.clone()
@@ -604,14 +609,14 @@ mod tests {
         source.slice(5..9)
       });
       barrier.wait();
-      let empty = source.slice(64..);
-      (clone.join().unwrap(), slice.join().unwrap(), empty)
+      let tail = source.slice(63..);
+      (clone.join().unwrap(), slice.join().unwrap(), tail)
     });
     assert_eq!((borrow[63], whole.as_slice().as_ptr()), (63, base));
-    assert_eq!(empty.as_slice().as_ptr(), base.wrapping_add(64));
+    assert_eq!(tail.as_slice().as_ptr(), base.wrapping_add(63));
     assert!(!middle.is_unique());
     let mut middle = middle.try_into_vec().err().unwrap();
-    drop((whole, empty, source));
+    drop((whole, tail, source));
     assert!(middle.is_unique());
     middle.advance(1);
     let recovered = middle.try_into_vec().ok().unwrap();
@@ -814,7 +819,9 @@ mod tests {
       let (base, capacity) = (values.as_ptr(), values.capacity());
       let mut source = TwoWord::try_from_vec(values).unwrap();
       source.advance(MAX_LEN - 1);
-      let empty = source.slice(1..);
+      // An empty slice holds no storage, so an advanced clone is the empty window here.
+      let mut empty = source.clone();
+      empty.advance(1);
       assert_eq!(empty.as_slice().as_ptr(), base.wrapping_add(MAX_LEN));
       drop(source);
       let recovered = empty.try_into_vec().ok().unwrap();

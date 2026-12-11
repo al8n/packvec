@@ -4,10 +4,10 @@ use core::{fmt, ops::RangeBounds};
 use super::bytes::Utf8Vec;
 use super::{
   bytes::{Utf8Bytes, Utf8BytesN},
-  bytes_mut::Utf8BytesMut,
+  bytes_mut::{self, Utf8BytesMut},
 };
 use crate::{
-  AssocInlineSize, TryPutError, WritableSize,
+  AssocInlineSize, InlineSize, TryPutError, WritableSize,
   error::{Utf8FormatError, Utf8IndexError},
 };
 
@@ -18,7 +18,7 @@ pub(super) mod sealed {
 /// Common operations for immutable and mutable UTF-8 validated buffer types.
 ///
 /// Implemented by [`Utf8Vec`](crate::Utf8Vec) (including [`Utf8Bytes`]) and
-/// [`Utf8VecMut`](crate::Utf8VecMut) (including [`Utf8BytesMut`]). The trait is sealed and cannot
+/// [`Utf8VecMut`](crate::Utf8VecMut) (including [`Utf8BytesMut`](crate::Utf8BytesMut)). The trait is sealed and cannot
 /// be implemented outside this crate.
 pub trait Utf8Buf: sealed::Sealed + AsRef<str> + Sized {
   /// Returns the contents as a string slice.
@@ -109,7 +109,7 @@ pub trait Utf8Buf: sealed::Sealed + AsRef<str> + Sized {
 
 /// Common operations for mutable UTF-8 validated buffer types.
 ///
-/// Implemented by [`Utf8VecMut`](crate::Utf8VecMut) (including [`Utf8BytesMut`]). The trait is
+/// Implemented by [`Utf8VecMut`](crate::Utf8VecMut) (including [`Utf8BytesMut`](crate::Utf8BytesMut)). The trait is
 /// sealed and cannot be implemented outside this crate.
 pub trait Utf8BufMut: Utf8Buf + AsMut<str> {
   /// The error returned when an append fails due to capacity or allocation limits.
@@ -158,8 +158,8 @@ pub trait Utf8BufMut: Utf8Buf + AsMut<str> {
   ///
   /// # Panics
   ///
-  /// Panics if the buffer cannot reserve space for `ch`. [`Self::try_push`] returns an error
-  /// instead.
+  /// Panics if the buffer cannot hold `ch` within its stated limits. [`Self::try_push`] returns an
+  /// error instead. A refused allocation aborts, as the collections of std do.
   #[track_caller]
   fn push(&mut self, ch: char) {
     if let Err(error) = self.try_push(ch) {
@@ -171,8 +171,8 @@ pub trait Utf8BufMut: Utf8Buf + AsMut<str> {
   ///
   /// # Panics
   ///
-  /// Panics if the buffer cannot reserve space for `s`. [`Self::try_push_str`] returns an error
-  /// instead.
+  /// Panics if the buffer cannot hold `s` within its stated limits. [`Self::try_push_str`] returns
+  /// an error instead. A refused allocation aborts, as the collections of std do.
   #[track_caller]
   fn push_str(&mut self, s: &str) {
     if let Err(error) = self.try_push_str(s) {
@@ -202,7 +202,7 @@ pub trait ToUtf8Bytes {
   ///
   /// Panics if the [`fmt::Display`] implementation returns an error or the formatted output cannot
   /// fit in [`Utf8Bytes`] on the active feature set. [`Self::try_to_utf8bytes`] returns an error
-  /// instead.
+  /// instead. A refused allocation aborts, as the collections of std do.
   #[must_use = "this returns a new Utf8Bytes without modifying the original"]
   fn to_utf8bytes(&self) -> Utf8Bytes;
 
@@ -219,7 +219,8 @@ pub trait ToUtf8Bytes {
   /// # Panics
   ///
   /// Panics if the [`fmt::Display`] implementation returns an error or the output cannot fit in
-  /// [`Utf8BytesN<N>`]. [`Self::try_to_utf8bytes_n`] returns an error instead.
+  /// [`Utf8BytesN<N>`]. [`Self::try_to_utf8bytes_n`] returns an error instead. A refused
+  /// allocation aborts, as the collections of std do.
   #[must_use = "this returns a new Utf8BytesN without modifying the original"]
   fn to_utf8bytes_n<const N: usize>(&self) -> Utf8BytesN<N>
   where
@@ -237,12 +238,72 @@ pub trait ToUtf8Bytes {
     <[u8; N] as AssocInlineSize>::Size: WritableSize<u8>;
 }
 
+// Formats through a buffer's panicking `push_str`, as `String`'s `fmt::Write` appends: a full
+// bounded buffer panics with the buffer's own message and a refused allocation aborts, so the only
+// `fmt::Error` that reaches the caller is one that a formatting trait implementation returned.
+struct PushStr<'a, S: InlineSize>(&'a mut bytes_mut::Utf8VecMut<S>);
+
+impl<S: InlineSize> fmt::Write for PushStr<'_, S> {
+  #[inline]
+  fn write_str(&mut self, s: &str) -> fmt::Result {
+    self.0.push_str(s);
+    Ok(())
+  }
+}
+
+// The panicking forms' formatting: a formatter's error panics, naming the form.
+#[track_caller]
+fn write_or_panic<S: InlineSize>(
+  buf: &mut bytes_mut::Utf8VecMut<S>,
+  args: fmt::Arguments<'_>,
+  op: &str,
+) {
+  if fmt::Write::write_fmt(&mut PushStr(buf), args).is_err() {
+    format_failed(op);
+  }
+}
+
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn format_failed(op: &str) -> ! {
+  panic!("{op} failed: a formatting trait implementation returned an error")
+}
+
+// A freeze that cannot hold the formatted string, which only a build without shared ownership
+// meets, past the inline capacity.
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn freeze_refused(op: &str, requested: usize, available: usize) -> ! {
+  let error = Utf8FormatError::from(TryPutError {
+    requested,
+    available,
+  });
+  panic!("{op} failed: {error}")
+}
+
+/// Formats arguments for [`format_utf8bytes!`](crate::format_utf8bytes), which cannot name the
+/// private adapter it writes through.
+#[doc(hidden)]
+#[track_caller]
+pub fn __format_utf8bytes(args: fmt::Arguments<'_>) -> Utf8Bytes {
+  let mut buf = Utf8BytesMut::new();
+  write_or_panic(&mut buf, args, "format_utf8bytes!");
+  match buf.try_freeze() {
+    Ok(bytes) => bytes,
+    Err(left) => freeze_refused("format_utf8bytes!", left.len(), Utf8Bytes::copy_limit()),
+  }
+}
+
 impl<T: fmt::Display + ?Sized> ToUtf8Bytes for T {
   #[track_caller]
   fn to_utf8bytes(&self) -> Utf8Bytes {
-    match self.try_to_utf8bytes() {
+    let mut buf = Utf8BytesMut::new();
+    write_or_panic(&mut buf, format_args!("{self}"), "to_utf8bytes");
+    match buf.try_freeze() {
       Ok(bytes) => bytes,
-      Err(error) => panic!("to_utf8bytes failed: {error}"),
+      Err(left) => freeze_refused("to_utf8bytes", left.len(), Utf8Bytes::copy_limit()),
     }
   }
 
@@ -264,9 +325,11 @@ impl<T: fmt::Display + ?Sized> ToUtf8Bytes for T {
     [u8; N]: AssocInlineSize,
     <[u8; N] as AssocInlineSize>::Size: WritableSize<u8>,
   {
-    match self.try_to_utf8bytes_n::<N>() {
+    let mut buf = bytes_mut::Utf8VecMut::<<[u8; N] as AssocInlineSize>::Size>::new();
+    write_or_panic(&mut buf, format_args!("{self}"), "to_utf8bytes_n");
+    match buf.try_freeze() {
       Ok(bytes) => bytes,
-      Err(error) => panic!("to_utf8bytes_n failed: {error}"),
+      Err(left) => freeze_refused("to_utf8bytes_n", left.len(), Utf8BytesN::<N>::copy_limit()),
     }
   }
 
@@ -414,66 +477,313 @@ fn string_to_utf8_bytes(s: std::string::String) -> Result<Utf8Bytes, TryPutError
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
+fn ascii_case_utf8_bytes(
+  s: &str,
+  uppercase: bool,
+  fallible: bool,
+) -> Result<Utf8Bytes, TryPutError> {
+  let out_len = s.len();
+  let available = Utf8Bytes::copy_limit();
+  if out_len > available {
+    return Err(TryPutError {
+      requested: out_len,
+      available,
+    });
+  }
+  if out_len <= Utf8Bytes::INLINE_CAPACITY {
+    let mut inline = Utf8BytesMut::new();
+    inline.push_str(s);
+    if uppercase {
+      inline.as_mut_str().make_ascii_uppercase();
+    } else {
+      inline.as_mut_str().make_ascii_lowercase();
+    }
+    return Ok(inline.freeze());
+  }
+  #[cfg(packvec_atomic)]
+  {
+    let mut out = std::string::String::new();
+    if fallible {
+      out.try_reserve_exact(out_len).map_err(|_| TryPutError {
+        requested: out_len,
+        available,
+      })?;
+    } else {
+      out.reserve_exact(out_len);
+    }
+    out.push_str(s);
+    if uppercase {
+      out.make_ascii_uppercase();
+    } else {
+      out.make_ascii_lowercase();
+    }
+    Ok(Utf8Vec::from(out))
+  }
+  #[cfg(not(packvec_atomic))]
+  {
+    let _ = fallible;
+    unreachable!("without shared storage, copy_limit equals INLINE_CAPACITY")
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+fn uppercase_utf8_bytes(s: &str, fallible: bool) -> Result<Utf8Bytes, TryPutError> {
+  let available = Utf8Bytes::copy_limit();
+  let mut out_len = 0_usize;
+  for ch in s.chars().flat_map(char::to_uppercase) {
+    let Some(next) = out_len.checked_add(ch.len_utf8()) else {
+      return Err(TryPutError {
+        requested: usize::MAX,
+        available,
+      });
+    };
+    out_len = next;
+  }
+  if out_len > available {
+    return Err(TryPutError {
+      requested: out_len,
+      available,
+    });
+  }
+  if out_len <= Utf8Bytes::INLINE_CAPACITY {
+    let mut inline = Utf8BytesMut::new();
+    for ch in s.chars().flat_map(char::to_uppercase) {
+      inline.push(ch);
+    }
+    debug_assert_eq!(inline.len(), out_len);
+    return Ok(inline.freeze());
+  }
+  #[cfg(packvec_atomic)]
+  {
+    let mut out = std::string::String::new();
+    if fallible {
+      out.try_reserve_exact(out_len).map_err(|_| TryPutError {
+        requested: out_len,
+        available,
+      })?;
+    } else {
+      out.reserve_exact(out_len);
+    }
+    for ch in s.chars().flat_map(char::to_uppercase) {
+      out.push(ch);
+    }
+    debug_assert_eq!(out.len(), out_len);
+    Ok(Utf8Vec::from(out))
+  }
+  #[cfg(not(packvec_atomic))]
+  {
+    let _ = fallible;
+    unreachable!("without shared storage, copy_limit equals INLINE_CAPACITY")
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+fn lowercase_utf8_bytes(s: &str, fallible: bool) -> Result<Utf8Bytes, TryPutError> {
+  let available = Utf8Bytes::copy_limit();
+  let mut out_len = 0_usize;
+  let mut has_sigma = false;
+  for ch in s.chars() {
+    if ch == 'Σ' {
+      has_sigma = true;
+    }
+    for lower in ch.to_lowercase() {
+      // Both contextual lowercase forms of `Σ` (`σ` and `ς`) encode in 2 UTF-8 bytes.
+      let Some(next) = out_len.checked_add(lower.len_utf8()) else {
+        return Err(TryPutError {
+          requested: usize::MAX,
+          available,
+        });
+      };
+      out_len = next;
+    }
+  }
+  if out_len > available {
+    return Err(TryPutError {
+      requested: out_len,
+      available,
+    });
+  }
+  if has_sigma {
+    return string_to_utf8_bytes(s.to_lowercase());
+  }
+  if out_len <= Utf8Bytes::INLINE_CAPACITY {
+    let mut inline = Utf8BytesMut::new();
+    for ch in s.chars().flat_map(char::to_lowercase) {
+      inline.push(ch);
+    }
+    debug_assert_eq!(inline.len(), out_len);
+    return Ok(inline.freeze());
+  }
+  #[cfg(packvec_atomic)]
+  {
+    let mut out = std::string::String::new();
+    if fallible {
+      out.try_reserve_exact(out_len).map_err(|_| TryPutError {
+        requested: out_len,
+        available,
+      })?;
+    } else {
+      out.reserve_exact(out_len);
+    }
+    for ch in s.chars().flat_map(char::to_lowercase) {
+      out.push(ch);
+    }
+    debug_assert_eq!(out.len(), out_len);
+    Ok(Utf8Vec::from(out))
+  }
+  #[cfg(not(packvec_atomic))]
+  {
+    let _ = fallible;
+    unreachable!("without shared storage, copy_limit equals INLINE_CAPACITY")
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+fn write_replaced(
+  s: &str,
+  from: &str,
+  to: &str,
+  max_matches: Option<usize>,
+  mut push: impl FnMut(&str),
+) {
+  let mut last_end = 0;
+  match max_matches {
+    Some(limit) => {
+      for (start, part) in s.match_indices(from).take(limit) {
+        push(&s[last_end..start]);
+        push(to);
+        last_end = start + part.len();
+      }
+    }
+    None => {
+      for (start, part) in s.match_indices(from) {
+        push(&s[last_end..start]);
+        push(to);
+        last_end = start + part.len();
+      }
+    }
+  }
+  push(&s[last_end..s.len()]);
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+fn replace_utf8_bytes_impl(
+  s: &str,
+  from: &str,
+  to: &str,
+  max_matches: Option<usize>,
+  fallible: bool,
+) -> Result<Utf8Bytes, TryPutError> {
+  let available = Utf8Bytes::copy_limit();
+  let matches = match max_matches {
+    Some(limit) => s.matches(from).take(limit).count(),
+    None => s.matches(from).count(),
+  };
+  let kept = s.len() - matches * from.len();
+  let Some(out_len) = matches
+    .checked_mul(to.len())
+    .and_then(|added| kept.checked_add(added))
+  else {
+    return Err(TryPutError {
+      requested: usize::MAX,
+      available,
+    });
+  };
+  if out_len > available {
+    return Err(TryPutError {
+      requested: out_len,
+      available,
+    });
+  }
+  if out_len <= Utf8Bytes::INLINE_CAPACITY {
+    let mut inline = Utf8BytesMut::new();
+    write_replaced(s, from, to, max_matches, |piece| inline.push_str(piece));
+    debug_assert_eq!(inline.len(), out_len);
+    return Ok(inline.freeze());
+  }
+  #[cfg(packvec_atomic)]
+  {
+    let mut out = std::string::String::new();
+    if fallible {
+      out.try_reserve_exact(out_len).map_err(|_| TryPutError {
+        requested: out_len,
+        available,
+      })?;
+    } else {
+      out.reserve_exact(out_len);
+    }
+    write_replaced(s, from, to, max_matches, |piece| out.push_str(piece));
+    debug_assert_eq!(out.len(), out_len);
+    Ok(Utf8Vec::from(out))
+  }
+  #[cfg(not(packvec_atomic))]
+  {
+    let _ = fallible;
+    unreachable!("without shared storage, copy_limit equals INLINE_CAPACITY")
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
 impl StrExt for str {
   #[inline]
   #[track_caller]
   fn to_lowercase_utf8bytes(&self) -> Utf8Bytes {
-    self.try_to_lowercase_utf8bytes().unwrap()
+    lowercase_utf8_bytes(self, false).unwrap()
   }
 
   #[inline]
   fn try_to_lowercase_utf8bytes(&self) -> Result<Utf8Bytes, TryPutError> {
-    string_to_utf8_bytes(self.to_lowercase())
+    lowercase_utf8_bytes(self, true)
   }
 
   #[inline]
   #[track_caller]
   fn to_uppercase_utf8bytes(&self) -> Utf8Bytes {
-    self.try_to_uppercase_utf8bytes().unwrap()
+    uppercase_utf8_bytes(self, false).unwrap()
   }
 
   #[inline]
   fn try_to_uppercase_utf8bytes(&self) -> Result<Utf8Bytes, TryPutError> {
-    string_to_utf8_bytes(self.to_uppercase())
+    uppercase_utf8_bytes(self, true)
   }
 
   #[inline]
   #[track_caller]
   fn to_ascii_lowercase_utf8bytes(&self) -> Utf8Bytes {
-    self.try_to_ascii_lowercase_utf8bytes().unwrap()
+    ascii_case_utf8_bytes(self, false, false).unwrap()
   }
 
   #[inline]
   fn try_to_ascii_lowercase_utf8bytes(&self) -> Result<Utf8Bytes, TryPutError> {
-    string_to_utf8_bytes(self.to_ascii_lowercase())
+    ascii_case_utf8_bytes(self, false, true)
   }
 
   #[inline]
   #[track_caller]
   fn to_ascii_uppercase_utf8bytes(&self) -> Utf8Bytes {
-    self.try_to_ascii_uppercase_utf8bytes().unwrap()
+    ascii_case_utf8_bytes(self, true, false).unwrap()
   }
 
   #[inline]
   fn try_to_ascii_uppercase_utf8bytes(&self) -> Result<Utf8Bytes, TryPutError> {
-    string_to_utf8_bytes(self.to_ascii_uppercase())
+    ascii_case_utf8_bytes(self, true, true)
   }
 
   #[inline]
   #[track_caller]
   fn replace_utf8bytes(&self, from: &str, to: &str) -> Utf8Bytes {
-    self.try_replace_utf8bytes(from, to).unwrap()
+    replace_utf8_bytes_impl(self, from, to, None, false).unwrap()
   }
 
   #[inline]
   fn try_replace_utf8bytes(&self, from: &str, to: &str) -> Result<Utf8Bytes, TryPutError> {
-    string_to_utf8_bytes(self.replace(from, to))
+    replace_utf8_bytes_impl(self, from, to, None, true)
   }
 
   #[inline]
   #[track_caller]
   fn replacen_utf8bytes(&self, from: &str, to: &str, count: usize) -> Utf8Bytes {
-    self.try_replacen_utf8bytes(from, to, count).unwrap()
+    replace_utf8_bytes_impl(self, from, to, Some(count), false).unwrap()
   }
 
   #[inline]
@@ -483,7 +793,7 @@ impl StrExt for str {
     to: &str,
     count: usize,
   ) -> Result<Utf8Bytes, TryPutError> {
-    string_to_utf8_bytes(self.replacen(from, to, count))
+    replace_utf8_bytes_impl(self, from, to, Some(count), true)
   }
 }
 
@@ -497,8 +807,9 @@ mod str_sealed {
 ///
 /// # Panics
 ///
-/// Panics if formatting fails, or if the formatted string cannot fit into [`Utf8Bytes`] on the
-/// active feature set.
+/// Panics if a formatting trait implementation returns an error, or if the formatted string cannot
+/// fit into [`Utf8Bytes`] on the active feature set. A refused allocation aborts, as the
+/// collections of std do.
 ///
 /// # Examples
 ///
@@ -511,10 +822,7 @@ mod str_sealed {
 /// ```
 #[macro_export]
 macro_rules! format_utf8bytes {
-  ($($tt:tt)*) => {{
-    let mut value = $crate::Utf8BytesMut::new();
-    ::core::fmt::Write::write_fmt(&mut value, ::core::format_args!($($tt)*))
-      .expect("a formatting trait implementation returned an error");
-    value.freeze()
-  }};
+  ($($tt:tt)*) => {
+    $crate::__format_utf8bytes(::core::format_args!($($tt)*))
+  };
 }

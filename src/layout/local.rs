@@ -235,17 +235,7 @@ impl<T, S: InlineSize> LocalVec<T, S> {
     });
     // Project only after the owner reaches its final stable address. Once
     // projected, its value is never accessed again until final drop.
-    let result = match cast(managed.value.as_ref()) {
-      Ok(values) => {
-        let len = values.len();
-        if len <= isize::MAX as usize {
-          Ok((values.as_ptr(), len))
-        } else {
-          Err(crate::error::ByteOwnerErrorKind::LengthOverflow)
-        }
-      }
-      Err(kind) => Err(kind),
-    };
+    let result = cast(managed.value.as_ref()).map(|values| (values.as_ptr(), values.len()));
     match result {
       Ok((data, len)) => Ok(Self::window(data, LocalManaged::into_owner(managed), len)),
       Err(kind) => Err(crate::error::ByteOwnerError::new(
@@ -263,12 +253,25 @@ impl<T, S: InlineSize> LocalVec<T, S> {
   /// handle or subrange drops.
   ///
   /// The byte slice is borrowed once after the owner reaches its final address.
-  /// Returns [`ByteOwnerError`](crate::ByteOwnerError) carrying the untouched
-  /// owner if the handle budget is smaller than three machine words, `T` is
-  /// zero-sized, the byte pointer is misaligned for `T`, the byte length is not
-  /// a multiple of `size_of::<T>()`, or the resulting element count exceeds
-  /// `isize::MAX`. Unlike `Vec::try_from_bytemuck_owner`, `O` does not need to
-  /// implement `Send`.
+  /// Unlike `Vec::try_from_bytemuck_owner`, `O` does not need to implement
+  /// `Send`. The elements are read in the target's byte order; bytes meant to be
+  /// read on targets of either byte order want `try_from_zerocopy_owner` with
+  /// the types of `zerocopy::byteorder`.
+  ///
+  /// The owner's bytes must already be aligned for `T`. A mapping of a whole
+  /// file starts on a page boundary, while a `std::vec::Vec<u8>` is aligned only
+  /// as far as its allocator happens to align it, and an empty one is refused as
+  /// misaligned for any `T` whose alignment is above 1, as bytemuck and zerocopy
+  /// refuse its dangling pointer.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ByteOwnerError`](crate::ByteOwnerError), which hands the owner
+  /// back, if the handle budget is smaller than three machine words, `T` is
+  /// zero-sized, the byte pointer is misaligned for `T`, or the byte length is
+  /// not a multiple of `size_of::<T>()`. For the last two the owner has been
+  /// moved to the heap, borrowed once through `as_ref` there, and moved back
+  /// out; for the first two it was never borrowed.
   #[cfg(feature = "bytemuck")]
   #[cfg_attr(
     docsrs,
@@ -283,16 +286,29 @@ impl<T, S: InlineSize> LocalVec<T, S> {
   }
 
   /// Reinterprets a byte owner's slice as `[T]` on the current thread using
-  /// [`zerocopy::FromBytes`] and [`zerocopy::Immutable`], keeping the owner
-  /// alive until the last handle or subrange drops.
+  /// [`zerocopy::FromBytes`], [`zerocopy::Immutable`] and
+  /// [`zerocopy::KnownLayout`], keeping the owner alive until the last handle or
+  /// subrange drops.
   ///
   /// The byte slice is borrowed once after the owner reaches its final address.
-  /// Returns [`ByteOwnerError`](crate::ByteOwnerError) carrying the untouched
-  /// owner if the handle budget is smaller than three machine words, `T` is
-  /// zero-sized, the byte pointer is misaligned for `T`, the byte length is not
-  /// a multiple of `size_of::<T>()`, or the resulting element count exceeds
-  /// `isize::MAX`. Endianness-aware unaligned types from `zerocopy::byteorder`
-  /// are accepted with single-byte alignment.
+  /// Unlike `Vec::try_from_zerocopy_owner`, `O` does not need to implement
+  /// `Send`. Endianness-aware unaligned types from `zerocopy::byteorder` are
+  /// accepted with single-byte alignment.
+  ///
+  /// The owner's bytes must already be aligned for `T`. A mapping of a whole
+  /// file starts on a page boundary, while a `std::vec::Vec<u8>` is aligned only
+  /// as far as its allocator happens to align it, and an empty one is refused as
+  /// misaligned for any `T` whose alignment is above 1, as bytemuck and zerocopy
+  /// refuse its dangling pointer.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ByteOwnerError`](crate::ByteOwnerError), which hands the owner
+  /// back, if the handle budget is smaller than three machine words, `T` is
+  /// zero-sized, the byte pointer is misaligned for `T`, or the byte length is
+  /// not a multiple of `size_of::<T>()`. For the last two the owner has been
+  /// moved to the heap, borrowed once through `as_ref` there, and moved back
+  /// out; for the first two it was never borrowed.
   #[cfg(feature = "zerocopy")]
   #[cfg_attr(
     docsrs,
@@ -300,7 +316,7 @@ impl<T, S: InlineSize> LocalVec<T, S> {
   )]
   pub fn try_from_zerocopy_owner<O>(owner: O) -> Result<Self, crate::error::ByteOwnerError<O>>
   where
-    T: zerocopy::FromBytes + zerocopy::Immutable,
+    T: zerocopy::FromBytes + zerocopy::Immutable + zerocopy::KnownLayout,
     O: AsRef<[u8]> + 'static,
   {
     Self::try_from_byte_owner_with(owner, crate::error::cast_zerocopy_bytes::<T>)
@@ -399,6 +415,12 @@ impl<T, S: InlineSize> LocalVec<T, S> {
   /// Shares a subrange with an independent cursor. A range whose hidden
   /// ends exceed the compact counts allocates a shared metadata owner once.
   ///
+  /// An empty range shares the owner too. This departs from
+  /// [`Vec::slice`](crate::Vec::slice) and `bytes::Bytes::slice`, which return
+  /// an empty handle that holds no storage: every `LocalVec` holds its owner,
+  /// so that [`Self::try_into_original_rc`] gives the same answer for a window
+  /// of any length. `bytes` has no thread-local type and no original-`Rc` API.
+  ///
   /// # Panics
   ///
   /// Panics if the range is outside the current window. [`Self::try_slice`]
@@ -410,7 +432,8 @@ impl<T, S: InlineSize> LocalVec<T, S> {
   }
 
   /// Shares a subrange with an independent cursor, or returns an error where
-  /// [`Self::slice`] panics.
+  /// [`Self::slice`] panics. An empty range shares the owner, as in
+  /// [`Self::slice`].
   pub fn try_slice(&self, range: impl RangeBounds<usize>) -> Result<Self, RangeOutOfBounds> {
     let range = try_checked_range(range, self.len())?;
     Ok(self.slice_within(range))
@@ -530,20 +553,6 @@ impl<T, S: InlineSize> LocalVec<T, S> {
       }
       Backing::Managed(_) => Err(self),
     }
-  }
-
-  /// Returns a strong reference to the entire original `Rc<[T]>` allocation,
-  /// including any elements outside this window.
-  ///
-  /// # Panics
-  ///
-  /// Panics if this handle is backed by a custom owner rather than an `Rc<[T]>`.
-  /// [`Self::try_into_original_rc`] returns `Err(self)` instead.
-  #[track_caller]
-  pub fn into_original_rc(self) -> Rc<[T]> {
-    self.try_into_original_rc().unwrap_or_else(|_| {
-      panic!("LocalVec is backed by a custom owner, not an Rc<[T]>; use try_into_original_rc")
-    })
   }
 }
 

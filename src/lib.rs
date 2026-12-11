@@ -30,8 +30,8 @@ mod graphql;
 mod layout;
 #[cfg(feature = "proptest")]
 pub mod proptest;
-#[cfg(feature = "pyo3")]
-#[cfg_attr(docsrs, doc(cfg(feature = "pyo3")))]
+#[cfg(all(feature = "pyo3", feature = "std"))]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "pyo3", feature = "std"))))]
 pub mod python;
 #[cfg(feature = "quickcheck")]
 mod quickcheck;
@@ -64,13 +64,15 @@ use layout::Layout;
 pub use layout::local::{LocalVec, LocalVecN};
 pub use layout::mutable::WritableSize;
 pub use layout::{AssocInlineSize, InlineSize, MAX_HANDLE_BYTES};
-#[cfg(feature = "pyo3")]
-#[cfg_attr(docsrs, doc(cfg(feature = "pyo3")))]
+#[cfg(all(feature = "pyo3", feature = "std"))]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "pyo3", feature = "std"))))]
 pub use python::register_classes;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use thin::LocalThinVec;
 pub use thin::ThinVec;
 pub use typenum;
+#[doc(hidden)]
+pub use utf8::__format_utf8bytes;
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 pub use utf8::StrExt;
@@ -182,8 +184,10 @@ impl<T, S: InlineSize> Vec<T, S> {
 
   /// Returns an independent view of a range of the remaining elements.
   ///
-  /// Static and heap-backed ranges share their original storage, including
-  /// empty ranges. Slicing an inline value copies the handle.
+  /// Static and heap-backed nonempty ranges share their original storage. An
+  /// empty range returns a new empty vector that holds no storage, as
+  /// `bytes::Bytes::slice` does, so an empty view never keeps an owner alive.
+  /// Slicing an inline value copies the handle.
   ///
   /// # Panics
   ///
@@ -199,6 +203,9 @@ impl<T, S: InlineSize> Vec<T, S> {
     let len = self.len();
     let range = checked_range(range, len);
     if !self.layout.is_inline() {
+      if range.start == range.end {
+        return Self::new();
+      }
       // SAFETY: The tag selects external storage and checked_range validated
       // both endpoints against this immutable window's length.
       return unsafe { self.slice_shared(range, len) };

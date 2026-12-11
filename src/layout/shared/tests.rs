@@ -78,7 +78,10 @@ fn opaque_owner_lives_until_the_final_window_and_clones_only_on_materialization(
     drop(original);
     let last = peer.clone();
     let range = peer.slice(..2);
-    let empty = range.slice(2..);
+    // An empty slice holds no storage, so an advanced window is the empty window that keeps it.
+    let mut empty = range.clone();
+    empty.advance(2);
+    assert!(range.slice(2..).layout.is_inline());
     drop(peer);
     assert_eq!(last.as_slice(), b"owner");
     assert_eq!(range.as_slice(), b"ow");
@@ -905,7 +908,7 @@ fn concurrent_first_vec_shares_keep_one_owner_and_the_borrowed_window() {
                 dest.clone_from(source);
                 dest
               }
-              _ => source.slice(8..),
+              _ => source.slice(7..),
             }
           })
         })
@@ -921,8 +924,8 @@ fn concurrent_first_vec_shares_keep_one_owner_and_the_borrowed_window() {
     assert_eq!(borrowed[7].value, (start + 7) as u8);
     assert_eq!(peers[1].as_slice().as_ptr(), base.wrapping_add(start + 2));
     assert_eq!(peers[1].as_slice()[0].value, (start + 2) as u8);
-    assert_eq!(peers[3].as_slice().as_ptr(), base.wrapping_add(start + 8));
-    assert_eq!(peers[3].len(), len - 8);
+    assert_eq!(peers[3].as_slice().as_ptr(), base.wrapping_add(start + 7));
+    assert_eq!(peers[3].len(), len - 7);
     assert_eq!(drops.each_ref().map(|d| d.load(Relaxed)), [0; 10]);
     let source = source.try_into_vec().err().unwrap();
     assert_eq!(source.as_slice().as_ptr(), base.wrapping_add(start));
@@ -997,7 +1000,10 @@ fn shared_clones_retain_one_owner_each_and_release_the_last_reference() {
     assert_eq!(last.as_slice()[0].0, 13);
     let short = last.slice(1..3);
     let nested = short.slice(1..);
-    let empty_range = nested.slice(1..);
+    // An empty slice holds no storage, so an advanced window is the empty window that keeps it.
+    let mut empty_range = nested.clone();
+    empty_range.advance(1);
+    assert!(nested.slice(1..).layout.is_inline());
     assert_eq!(short.as_slice().as_ptr(), base.wrapping_add(14));
     assert_eq!(refs(&short), 4);
     drop(short);
@@ -2183,7 +2189,9 @@ fn empty_external_windows_move_whole() {
     values.extend_from_slice(&BYTES);
     let base = values.as_ptr();
     let source = Vec::<u8, S>::try_from_shared_vec(values).unwrap();
-    let mut empty = source.slice(10..10);
+    // An empty slice holds no storage, so an advanced window is the empty external window here.
+    let mut empty = source.slice(..10);
+    empty.advance(10);
     assert_eq!(header_refs(&source), 2);
     let moved = empty.split_to_default(0).unwrap();
     assert!(empty.layout.is_inline());
@@ -2351,7 +2359,9 @@ fn from_owner_preserves_stable_address_empty_owner_and_shared_copy_parity() {
   });
   assert!(empty.is_empty());
   assert!(!empty.is_unique());
-  let empty_peer = empty.slice(0..0);
+  let empty_peer = empty.clone();
+  // An empty slice holds no storage, as `bytes::Bytes::slice` returns.
+  assert!(empty.slice(0..0).layout.is_inline());
   drop(empty);
   assert_eq!(empty_drops.load(SeqCst), 0);
   assert_eq!(empty_peer.clone().into_vec(), b"");
@@ -2359,6 +2369,30 @@ fn from_owner_preserves_stable_address_empty_owner_and_shared_copy_parity() {
   assert_eq!(empty_drops.load(SeqCst), 1);
   assert_ne!(empty_projected.load(SeqCst), 0);
   assert_eq!(empty_projected.load(SeqCst), empty_dropped.load(SeqCst));
+}
+
+// An empty range holds no storage, as `bytes::Bytes::slice` returns, so it does not keep an owner,
+// such as a file mapping, alive. An advanced window keeps it, as `bytes::Bytes::advance` does.
+#[test]
+fn an_empty_slice_releases_the_owner_and_an_advanced_window_keeps_it() {
+  use core::sync::atomic::Ordering::Relaxed;
+
+  let drops = Arc::new(core::sync::atomic::AtomicUsize::new(0));
+  let owner = Vec::from_owner(ArrayOwner::new(&drops));
+  for range in [0..0, 5..5, 12..12] {
+    let empty = owner.slice(range.clone());
+    assert!(empty.is_empty() && empty.layout.is_inline());
+    let empty = owner.try_slice(range).unwrap();
+    assert!(empty.is_empty() && empty.layout.is_inline());
+  }
+  let empty = owner.slice(4..4);
+  let mut advanced = owner.slice(..4);
+  advanced.advance(4);
+  drop(owner);
+  assert_eq!(drops.load(Relaxed), 0);
+  drop(advanced);
+  assert_eq!(drops.load(Relaxed), 1);
+  drop(empty);
 }
 
 #[cfg(feature = "std")]
@@ -2405,4 +2439,48 @@ fn opaque_owner_drop_panic_unwinds_once_at_final_address() {
   assert_eq!(drops.load(SeqCst), 1);
   assert_ne!(projected_addr.load(SeqCst), 0);
   assert_eq!(projected_addr.load(SeqCst), dropped_addr.load(SeqCst));
+}
+
+// The marker that lets a conversion into `bytes` take an adopted `bytes::Bytes` out again is set
+// by one table alone. Every other owner, an opaque owner holding a `bytes::Bytes` included, reads
+// as no foreign handle, and every window and clone of an adopted one reads as its range of it.
+#[cfg(feature = "bytes")]
+#[test]
+fn only_an_adopted_bytes_value_is_found_again() {
+  let payload: StdVec<u8> = (0..=255).collect();
+  let opaque = Vec::<u8>::from_owner(::bytes::Bytes::from(payload.clone()));
+  assert!(opaque.foreign_bytes().is_none());
+  assert!(Vec::<u8>::from(payload.clone()).foreign_bytes().is_none());
+  assert!(Vec::<u8>::from_static(&[7; 64]).foreign_bytes().is_none());
+  let mut mutable = VecMut::<u8>::with_capacity(256);
+  mutable.extend_from_slice(&payload);
+  assert!(mutable.freeze().foreign_bytes().is_none());
+  assert!(
+    Vec::<u8>::copy_from_slice(b"inline")
+      .foreign_bytes()
+      .is_none()
+  );
+
+  let source = ::bytes::Bytes::from(payload);
+  let adopted = Vec::<u8>::from_bytes_owner(source.clone());
+  let (stored, range) = adopted.foreign_bytes().unwrap();
+  assert_eq!((stored.as_ptr(), range), (source.as_ptr(), 0..256));
+  let mut window = adopted.slice(16..200);
+  window.advance(4);
+  window.truncate(100);
+  let clone = window.clone();
+  drop(adopted);
+  for handle in [&window, &clone] {
+    let (stored, range) = handle.foreign_bytes().unwrap();
+    assert_eq!((stored.as_ptr(), range.clone()), (source.as_ptr(), 20..120));
+    assert_eq!(&stored[range], handle.as_slice());
+  }
+  let wide = VecN::<u8, 64>::try_from_bytes_owner(source.slice(1..))
+    .ok()
+    .unwrap();
+  let (stored, range) = wide.foreign_bytes().unwrap();
+  assert_eq!(
+    (stored.as_ptr(), range),
+    (source.as_ptr().wrapping_add(1), 0..255)
+  );
 }

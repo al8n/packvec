@@ -451,13 +451,27 @@ fn assert_core_utf8_parity(bytes: &[u8]) {
   }
 
   if let Err(exp) = expected {
-    match Utf8Bytes::try_from(bytes) {
-      Err(FromBytesError::InvalidUtf8(got)) => assert_utf8_error_parity(got, exp),
-      other => panic!("expected InvalidUtf8 from Utf8Bytes::try_from, got {other:?}"),
+    if bytes.len() <= Utf8Bytes::copy_limit() {
+      match Utf8Bytes::try_from(bytes) {
+        Err(FromBytesError::InvalidUtf8(got)) => assert_utf8_error_parity(got, exp),
+        other => panic!("expected InvalidUtf8 from Utf8Bytes::try_from, got {other:?}"),
+      }
+    } else {
+      assert!(matches!(
+        Utf8Bytes::try_from(bytes),
+        Err(FromBytesError::Capacity(_))
+      ));
     }
-    match Utf8BytesMut::try_from(bytes) {
-      Err(FromBytesError::InvalidUtf8(got)) => assert_utf8_error_parity(got, exp),
-      other => panic!("expected InvalidUtf8 from Utf8BytesMut::try_from, got {other:?}"),
+    if BytesMut::GROWS || bytes.len() <= Utf8BytesMut::INLINE_CAPACITY {
+      match Utf8BytesMut::try_from(bytes) {
+        Err(FromBytesError::InvalidUtf8(got)) => assert_utf8_error_parity(got, exp),
+        other => panic!("expected InvalidUtf8 from Utf8BytesMut::try_from, got {other:?}"),
+      }
+    } else {
+      assert!(matches!(
+        Utf8BytesMut::try_from(bytes),
+        Err(FromBytesError::Capacity(_))
+      ));
     }
   }
 }
@@ -878,6 +892,113 @@ mod alloc_tests {
       let mut payload = VALID_ASCII_64K[..len].to_vec();
       payload[offset..offset + bad.len()].copy_from_slice(bad);
       check_alloc_utf8_case(&payload);
+    }
+  }
+
+  #[test]
+  fn lossy_utf8_decoding_preserves_inline_and_bounded_errors() {
+    const WORD: usize = size_of::<usize>();
+    fn lives_inline<H>(handle: &H, bytes: &[u8]) -> bool {
+      let base = core::ptr::from_ref(handle).addr();
+      let addr = bytes.as_ptr().addr();
+      (base..base + size_of::<H>()).contains(&addr)
+    }
+
+    let short_mut = Utf8BytesMut::try_from_utf8_lossy(BytesMut::from(&b"\xff"[..])).unwrap();
+    assert_eq!(short_mut.as_str(), "\u{FFFD}");
+    assert!(lives_inline(&short_mut, short_mut.as_bytes()));
+
+    let short_ro = Utf8Bytes::try_from_utf8_lossy(Bytes::copy_from_slice(b"\xff")).unwrap();
+    assert_eq!(short_ro.as_str(), "\u{FFFD}");
+    assert!(lives_inline(&short_ro, short_ro.as_bytes()));
+
+    let short_ro_infallible =
+      Utf8Bytes::from_utf8_lossy(Bytes::try_from_slice(b"a\xff\xe2\x82z").unwrap());
+    assert_eq!(short_ro_infallible.as_str(), "a\u{FFFD}\u{FFFD}z");
+    assert!(lives_inline(
+      &short_ro_infallible,
+      short_ro_infallible.as_bytes()
+    ));
+
+    let short_word =
+      Utf8BytesN::<WORD>::from_utf8_lossy(BytesN::<WORD>::try_from_slice(b"\xff").unwrap());
+    assert_eq!(short_word.as_str(), "\u{FFFD}");
+    assert!(lives_inline(&short_word, short_word.as_bytes()));
+
+    let cap_word = BytesMutN::<WORD>::INLINE_CAPACITY;
+    let mut bounded_mut = BytesMutN::<WORD>::new();
+    bounded_mut.resize(cap_word, 0xFF);
+    let returned_mut = Utf8BytesMutN::<WORD>::try_from_utf8_lossy(bounded_mut).unwrap_err();
+    assert_eq!(returned_mut.len(), cap_word);
+    assert!(returned_mut.as_slice().iter().all(|&b| b == 0xFF));
+
+    let bounded_ro = BytesN::<WORD>::try_from_slice(&[0xFF; 3]).unwrap();
+    let returned_ro = Utf8BytesN::<WORD>::try_from_utf8_lossy(bounded_ro).unwrap_err();
+    assert_eq!(returned_ro.as_slice(), &[0xFF; 3]);
+  }
+
+  #[test]
+  fn str_ext_checked_replacements_and_case_conversions() {
+    fn lives_inline<H>(handle: &H, bytes: &[u8]) -> bool {
+      let base = core::ptr::from_ref(handle).addr();
+      let addr = bytes.as_ptr().addr();
+      (base..base + size_of::<H>()).contains(&addr)
+    }
+
+    let rep_empty = "ab".replace_utf8bytes("", "-");
+    assert_eq!(rep_empty.as_str(), "-a-b-");
+    assert!(lives_inline(&rep_empty, rep_empty.as_bytes()));
+
+    assert_eq!(
+      "ab".try_replace_utf8bytes("", "-").unwrap().as_str(),
+      "-a-b-"
+    );
+    assert_eq!("ab".replacen_utf8bytes("", "-", 2).as_str(), "-a-b");
+    assert_eq!("ab".replacen_utf8bytes("", "-", 0).as_str(), "ab");
+    assert_eq!(
+      "ab".try_replacen_utf8bytes("", "-", 2).unwrap().as_str(),
+      "-a-b"
+    );
+    assert_eq!(
+      "ab".try_replacen_utf8bytes("", "-", 0).unwrap().as_str(),
+      "ab"
+    );
+    assert_eq!("".try_replace_utf8bytes("", "xyz").unwrap().as_str(), "xyz");
+
+    // Greek final-sigma and sharp-s multi-byte case expansions.
+    let lower = "ὈΔΥΣΣΕΎΣ".to_lowercase_utf8bytes();
+    assert_eq!(lower.as_str(), "ὀδυσσεύς");
+    assert_eq!(
+      "ὈΔΥΣΣΕΎΣ".try_to_lowercase_utf8bytes().unwrap().as_str(),
+      "ὀδυσσεύς"
+    );
+    assert_eq!("Σ".to_lowercase_utf8bytes().as_str(), "σ");
+    assert_eq!("ΑΣ ".to_lowercase_utf8bytes().as_str(), "ας ");
+    assert_eq!("ΑΣ-Β".to_lowercase_utf8bytes().as_str(), "ας-β");
+    assert_eq!("ß!".to_uppercase_utf8bytes().as_str(), "SS!");
+    assert_eq!("ß!".try_to_uppercase_utf8bytes().unwrap().as_str(), "SS!");
+    assert_eq!("HeLLo".to_ascii_lowercase_utf8bytes().as_str(), "hello");
+    assert_eq!("HeLLo".to_ascii_uppercase_utf8bytes().as_str(), "HELLO");
+
+    #[cfg(not(packvec_atomic))]
+    {
+      let big_rep = "x".repeat(Utf8Bytes::INLINE_CAPACITY);
+      let err = "aa".try_replace_utf8bytes("a", &big_rep).unwrap_err();
+      assert_eq!(
+        err,
+        TryPutError {
+          requested: 2 * Utf8Bytes::INLINE_CAPACITY,
+          available: Utf8Bytes::INLINE_CAPACITY,
+        }
+      );
+      let err_n = "aaa".try_replacen_utf8bytes("a", &big_rep, 2).unwrap_err();
+      assert_eq!(
+        err_n,
+        TryPutError {
+          requested: 2 * Utf8Bytes::INLINE_CAPACITY + 1,
+          available: Utf8Bytes::INLINE_CAPACITY,
+        }
+      );
     }
   }
 }

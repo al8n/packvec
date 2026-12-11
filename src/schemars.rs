@@ -74,11 +74,11 @@ impl<S: InlineSize> JsonSchema for VecMut<u8, S> {
 /// value serializes to, and on input a string as well, whose UTF-8 bytes it takes.
 ///
 /// The default budget's schema is named `LocalBytes`, and each other budget's after its bytes,
-/// such as `LocalBytesN64` for [`LocalVecN<u8, 64>`](crate::LocalVecN). It states the most bytes
-/// that an `Rc` holds, its allocation's limit less its two counts, as `maxItems`, and on input as
-/// `maxLength` as well. A `LocalVec` holds nothing but an `Rc`, which a handle of three machine
-/// words or more holds, so the budgets of one and two words, which have no `LocalVec` to
-/// deserialize, have no schema either.
+/// such as `LocalBytesN64` for [`LocalVecN<u8, 64>`](crate::LocalVecN). On input it states the
+/// most bytes that a deserialization takes, the most that an `Rc` holds, its allocation's limit
+/// less its two counts, as `maxItems` and `maxLength`. On output it states no limit: a value over a
+/// custom owner holds more. A `LocalVec` needs a handle of three machine words or more, so the
+/// budgets of one and two words, which have no `LocalVec`, have no schema either.
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl<S: InlineSize + class::External> JsonSchema for LocalVec<u8, S> {
   fn schema_name() -> Cow<'static, str> {
@@ -90,7 +90,7 @@ impl<S: InlineSize + class::External> JsonSchema for LocalVec<u8, S> {
   }
 
   fn json_schema(generator: &mut SchemaGenerator) -> Schema {
-    byte_schema(generator, MAX_RC_BYTES, MAX_RC_BYTES)
+    byte_schema(generator, UNBOUNDED, MAX_RC_BYTES)
   }
 }
 

@@ -242,7 +242,10 @@ mod tests {
     assert!(Arc::ptr_eq(&huge, &returned));
     let empty = Arc::<[u32]>::from(vec![].into_boxed_slice());
     let source = Vec::<u32>::try_from_arc(empty.clone()).unwrap();
-    assert_eq!(source.slice(..).as_slice().as_ptr(), empty.as_ptr());
+    assert_eq!(source.as_slice().as_ptr(), empty.as_ptr());
+    // An empty range holds no storage, so it takes no reference.
+    let range = source.slice(..);
+    assert!(range.is_empty() && range.layout.is_inline());
     assert_eq!(Arc::strong_count(&empty), 2);
     let empty: Box<[u32]> = Box::new([]);
     let base = empty.as_ptr();
@@ -291,7 +294,9 @@ mod tests {
       assert_eq!(frame.as_slice().as_ptr(), input.as_ptr());
       assert_eq!(frame.as_slice(), &[3, 5]);
       assert_eq!(source.as_slice().as_ptr(), input.as_ptr().wrapping_add(2));
-      let mut empty = source.slice(1..1);
+      // An empty slice holds no storage, so an advanced window is the empty Arc window here.
+      let mut empty = source.slice(..1);
+      empty.advance(1);
       assert_eq!(Arc::strong_count(&input), 4);
       let moved = empty.split_to_default(0).unwrap();
       assert!(empty.layout.is_inline());

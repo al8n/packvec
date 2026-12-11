@@ -185,38 +185,61 @@ impl<S: InlineSize> Utf8Vec<S> {
   ///
   /// # Errors
   ///
-  /// Returns [`TryPutError`] if malformed bytes produce a replacement string
-  /// that exceeds this handle's storage capacity.
+  /// Returns `bytes` unchanged if malformed bytes produce a replacement string
+  /// that exceeds this handle's storage capacity or fails allocation.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
-  pub fn try_from_utf8_lossy(bytes: Vec<u8, S>) -> Result<Self, TryPutError> {
-    match Self::from_utf8(bytes) {
-      Ok(valid) => Ok(valid),
-      Err(err) => match String::from_utf8_lossy(err.as_bytes()) {
-        Cow::Borrowed(text) => Self::try_copy_from_str(text),
-        Cow::Owned(text) => Self::try_owned_lossy(text),
-      },
+  pub fn try_from_utf8_lossy(bytes: Vec<u8, S>) -> Result<Self, Vec<u8, S>> {
+    let err = match Self::from_utf8(bytes) {
+      Ok(valid) => return Ok(valid),
+      Err(err) => err,
+    };
+    let Some(out_len) = super::lossy_utf8_len(err.as_bytes()) else {
+      return Err(err.into_bytes());
+    };
+    if out_len <= Self::INLINE_CAPACITY {
+      return Ok(Self::inline_lossy(err.as_bytes(), out_len));
+    }
+    if out_len > Self::copy_limit() {
+      return Err(err.into_bytes());
+    }
+    let mut text = String::new();
+    if text.try_reserve_exact(out_len).is_err() {
+      return Err(err.into_bytes());
+    }
+    super::write_lossy_utf8(err.as_bytes(), |piece| text.push_str(piece));
+    debug_assert_eq!(text.len(), out_len);
+    Self::try_owned_lossy(text).ok_or_else(|| err.into_bytes())
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  fn inline_lossy(raw: &[u8], out_len: usize) -> Self {
+    let mut inline = crate::VecMut::<u8, S>::try_zeroed(out_len).expect("checked inline capacity");
+    let dst = inline.as_mut_slice();
+    let mut pos = 0;
+    super::write_lossy_utf8(raw, |piece| {
+      let next = pos + piece.len();
+      dst[pos..next].copy_from_slice(piece.as_bytes());
+      pos = next;
+    });
+    debug_assert_eq!(pos, out_len);
+    Self {
+      inner: inline.freeze_inline_u8(),
     }
   }
 
   #[cfg(any(feature = "std", feature = "alloc"))]
-  fn try_owned_lossy(text: String) -> Result<Self, TryPutError> {
+  fn try_owned_lossy(text: String) -> Option<Self> {
     if text.len() <= Self::INLINE_CAPACITY {
-      return Self::try_copy_from_str(&text);
+      return Self::try_copy_from_str(&text).ok();
     }
     #[cfg(packvec_atomic)]
     {
-      Self::try_from_string(text).map_err(|left| TryPutError {
-        requested: left.len(),
-        available: Self::copy_limit(),
-      })
+      Self::try_from_string(text).ok()
     }
     #[cfg(not(packvec_atomic))]
     {
-      Err(TryPutError {
-        requested: text.len(),
-        available: Self::copy_limit(),
-      })
+      None
     }
   }
 
@@ -233,10 +256,23 @@ impl<S: InlineSize> Utf8Vec<S> {
   #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
   #[track_caller]
   pub fn from_utf8_lossy(bytes: Vec<u8, S>) -> Self {
-    match Self::try_from_utf8_lossy(bytes) {
-      Ok(valid) => valid,
-      Err(_) => super::panic_lossy_does_not_fit(),
+    let err = match Self::from_utf8(bytes) {
+      Ok(valid) => return valid,
+      Err(err) => err,
+    };
+    let Some(out_len) = super::lossy_utf8_len(err.as_bytes()) else {
+      super::panic_lossy_does_not_fit();
+    };
+    if out_len <= Self::INLINE_CAPACITY {
+      return Self::inline_lossy(err.as_bytes(), out_len);
     }
+    if out_len > Self::copy_limit() {
+      super::panic_lossy_does_not_fit();
+    }
+    let mut text = String::with_capacity(out_len);
+    super::write_lossy_utf8(err.as_bytes(), |piece| text.push_str(piece));
+    debug_assert_eq!(text.len(), out_len);
+    Self::try_owned_lossy(text).unwrap_or_else(|| super::panic_lossy_does_not_fit())
   }
 
   /// Wraps a byte handle as UTF-8 without validating its contents.
@@ -247,6 +283,16 @@ impl<S: InlineSize> Utf8Vec<S> {
   #[inline]
   pub const unsafe fn from_utf8_unchecked(bytes: Vec<u8, S>) -> Self {
     Self { inner: bytes }
+  }
+
+  /// A clone of `value` as a handle of this budget, sharing its storage, when this budget is
+  /// `DefaultSize`, and `None` for every other budget. The clone holds exactly `value`'s bytes, so
+  /// the module invariant carries over.
+  #[cfg(all(feature = "pyo3", feature = "std"))]
+  pub(crate) fn share_default(value: &Utf8Vec) -> Option<Self> {
+    let mut inner = Vec::<u8, S>::new();
+    *S::as_default_vec(&mut inner)? = value.inner.clone();
+    Some(Self { inner })
   }
 
   /// Wraps a custom string owner in shared storage without copying.
@@ -266,7 +312,7 @@ impl<S: InlineSize> Utf8Vec<S> {
       .map_err(|wrapped| wrapped.0)
   }
 
-  /// Adopts a `String` into shared storage (or copies inline when required)
+  /// Copies a short `String` inline or adopts a longer one into shared storage
   /// without revalidating UTF-8.
   ///
   /// Returns `Err(s)` untouched if this budget cannot represent the string.
@@ -274,6 +320,9 @@ impl<S: InlineSize> Utf8Vec<S> {
   #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
   #[inline]
   pub fn try_from_string(s: String) -> Result<Self, String> {
+    if let Some(inline) = Self::try_from_str(&s) {
+      return Ok(inline);
+    }
     Vec::try_from_vec(s.into_bytes())
       .map(|inner| Self { inner })
       .map_err(|bytes| {
@@ -286,7 +335,7 @@ impl<S: InlineSize> Utf8Vec<S> {
   #[inline]
   pub fn as_str(&self) -> &str {
     let bytes = self.inner.as_slice();
-    debug_assert!(core::str::from_utf8(bytes).is_ok());
+    debug_assert!(super::ends_on_char_boundaries(bytes));
     // SAFETY: The module invariant guarantees valid UTF-8 across all safe constructors.
     unsafe { core::str::from_utf8_unchecked(bytes) }
   }
@@ -769,31 +818,38 @@ impl From<&'static str> for Utf8Vec<DefaultSize> {
   }
 }
 
-/// Adopts the string's allocation without copying.
+/// Copies a string that fits inline, or adopts its allocation without copying.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
 impl From<String> for Utf8Vec<DefaultSize> {
   #[inline]
   fn from(s: String) -> Self {
+    if let Some(inline) = Self::try_from_str(&s) {
+      return inline;
+    }
     Self {
       inner: Vec::from(s),
     }
   }
 }
 
-/// Adopts the string's allocation without copying in a zero-inline handle.
+/// Drops an unused empty allocation or adopts the string's allocation without copying in a
+/// zero-inline handle.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
 impl From<String> for Utf8Vec<typenum::U0> {
   #[inline]
   fn from(s: String) -> Self {
+    if let Some(inline) = Self::try_from_str(&s) {
+      return inline;
+    }
     Self {
       inner: Vec::from(s.into_bytes()),
     }
   }
 }
 
-/// Adopts the boxed string's allocation without copying.
+/// Copies a boxed string that fits inline, or adopts its allocation without copying.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
 impl From<Box<str>> for Utf8Vec<DefaultSize> {
@@ -803,7 +859,7 @@ impl From<Box<str>> for Utf8Vec<DefaultSize> {
   }
 }
 
-/// Adopts the boxed string's allocation without copying in a zero-inline handle.
+/// Drops an empty boxed string or adopts its allocation without copying in a zero-inline handle.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
 impl From<Box<str>> for Utf8Vec<typenum::U0> {
@@ -813,7 +869,8 @@ impl From<Box<str>> for Utf8Vec<typenum::U0> {
   }
 }
 
-/// Copies borrowed strings or adopts owned strings into [`Utf8Bytes`].
+/// Copies borrowed or short owned strings inline, or adopts longer owned strings into
+/// [`Utf8Bytes`].
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
 impl From<Cow<'_, str>> for Utf8Vec<DefaultSize> {
@@ -826,7 +883,7 @@ impl From<Cow<'_, str>> for Utf8Vec<DefaultSize> {
   }
 }
 
-/// Copies borrowed strings or adopts owned strings into a zero-inline handle.
+/// Copies borrowed strings or adopts non-empty owned strings into a zero-inline handle.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
 impl From<Cow<'_, str>> for Utf8Vec<typenum::U0> {
@@ -839,7 +896,8 @@ impl From<Cow<'_, str>> for Utf8Vec<typenum::U0> {
   }
 }
 
-/// Validates and adopts an owned `Vec<u8>` without copying.
+/// Validates an owned `Vec<u8>` as UTF-8, copying it inline when it fits or adopting its
+/// allocation without copying.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
 impl TryFrom<StdVec<u8>> for Utf8Vec<DefaultSize> {
@@ -847,15 +905,21 @@ impl TryFrom<StdVec<u8>> for Utf8Vec<DefaultSize> {
 
   fn try_from(bytes: StdVec<u8>) -> Result<Self, Self::Error> {
     match super::validate_utf8(&bytes) {
-      Ok(_) => Ok(Self {
-        inner: Vec::from(bytes),
-      }),
+      Ok(text) => {
+        if let Some(inline) = Self::try_from_str(text) {
+          return Ok(inline);
+        }
+        Ok(Self {
+          inner: Vec::from(bytes),
+        })
+      }
       Err(error) => Err(FromUtf8Error::new(bytes, error)),
     }
   }
 }
 
-/// Validates and adopts an owned `Vec<u8>` without copying in a zero-inline handle.
+/// Validates an owned `Vec<u8>` as UTF-8 in a zero-inline handle, dropping any unused empty
+/// allocation or adopting non-empty bytes without copying.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
 impl TryFrom<StdVec<u8>> for Utf8Vec<typenum::U0> {
@@ -863,9 +927,14 @@ impl TryFrom<StdVec<u8>> for Utf8Vec<typenum::U0> {
 
   fn try_from(bytes: StdVec<u8>) -> Result<Self, Self::Error> {
     match super::validate_utf8(&bytes) {
-      Ok(_) => Ok(Self {
-        inner: Vec::from(bytes),
-      }),
+      Ok(text) => {
+        if let Some(inline) = Self::try_from_str(text) {
+          return Ok(inline);
+        }
+        Ok(Self {
+          inner: Vec::from(bytes),
+        })
+      }
       Err(error) => Err(FromUtf8Error::new(bytes, error)),
     }
   }
@@ -949,6 +1018,16 @@ impl<S: InlineSize> TryFrom<&[u8]> for Utf8Vec<S> {
 
   #[inline]
   fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+    let available = Self::copy_limit();
+    if bytes.len() > available {
+      return Err(
+        TryPutError {
+          requested: bytes.len(),
+          available,
+        }
+        .into(),
+      );
+    }
     let s = super::validate_utf8(bytes)?;
     Ok(Self::try_copy_from_str(s)?)
   }
@@ -963,6 +1042,14 @@ impl<S: InlineSize> FromStr for Utf8Vec<S> {
   }
 }
 
+/// Collects the characters or strings into a [`Utf8VecMut`] and freezes it.
+///
+/// # Panics
+///
+/// Panics when the buffer cannot hold the text, as its `extend` does, or cannot freeze it: heap
+/// storage needs shared ownership, which targets without pointer-width atomics get only with the
+/// `extra-platforms` feature. `try_extend` and `try_freeze` on a new buffer report either failure
+/// instead.
 impl<T, S: WritableSize<u8>> FromIterator<T> for Utf8Vec<S>
 where
   Utf8VecMut<S>: Extend<T>,

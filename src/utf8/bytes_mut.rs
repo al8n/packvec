@@ -16,13 +16,11 @@ use super::{
   drain::Utf8Drain,
   traits::{Utf8Buf, Utf8BufMut, sealed},
 };
-#[cfg(not(any(feature = "std", feature = "alloc")))]
-use crate::TryPutError;
 #[cfg(any(feature = "std", feature = "alloc"))]
 use crate::layout::class;
 use crate::{
-  AssocInlineSize, ByteEditError, DefaultSize, InlineSize, OutOfBounds, TryReserveError, VecMut,
-  WritableSize,
+  AssocInlineSize, ByteEditError, DefaultSize, InlineSize, OutOfBounds, TryPutError,
+  TryReserveError, VecMut, WritableSize,
   error::{
     FromBytesError, FromUtf8Error, InvalidCharBoundary, Utf8EditError, Utf8FormatError,
     Utf8IndexError,
@@ -164,29 +162,27 @@ impl<S: InlineSize> Utf8VecMut<S> {
   ///
   /// # Errors
   ///
-  /// Returns [`TryReserveError`] if malformed bytes produce a replacement string
+  /// Returns `bytes` unchanged if malformed bytes produce a replacement string
   /// that exceeds this buffer's storage or fails allocation.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
-  pub fn try_from_utf8_lossy(bytes: VecMut<u8, S>) -> Result<Self, TryReserveError>
+  pub fn try_from_utf8_lossy(bytes: VecMut<u8, S>) -> Result<Self, VecMut<u8, S>>
   where
     S: WritableSize<u8>,
   {
-    match Self::from_utf8(bytes) {
-      Ok(valid) => Ok(valid),
-      Err(err) => match String::from_utf8_lossy(err.as_bytes()) {
-        Cow::Borrowed(text) => Self::try_copy_from_str(text),
-        Cow::Owned(text) => {
-          if VecMut::<u8, S>::GROWS && text.len() > Self::INLINE_CAPACITY {
-            let inner = VecMut::try_from_vec(text.into_bytes())
-              .unwrap_or_else(|_| unreachable!("growable budget accepts heap Vec"));
-            Ok(Self { inner })
-          } else {
-            Self::try_copy_from_str(&text)
-          }
-        }
-      },
-    }
+    let err = match Self::from_utf8(bytes) {
+      Ok(valid) => return Ok(valid),
+      Err(err) => err,
+    };
+    let Some(out_len) = super::lossy_utf8_len(err.as_bytes()) else {
+      return Err(err.into_bytes());
+    };
+    let Ok(mut out) = Self::try_with_capacity(out_len) else {
+      return Err(err.into_bytes());
+    };
+    super::write_lossy_utf8(err.as_bytes(), |piece| out.push_str(piece));
+    debug_assert_eq!(out.len(), out_len);
+    Ok(out)
   }
 
   /// Decodes `bytes` as UTF-8, replacing invalid sequences with `U+FFFD`.
@@ -205,10 +201,20 @@ impl<S: InlineSize> Utf8VecMut<S> {
   where
     S: WritableSize<u8>,
   {
-    match Self::try_from_utf8_lossy(bytes) {
-      Ok(valid) => valid,
-      Err(_) => super::panic_lossy_does_not_fit(),
+    let err = match Self::from_utf8(bytes) {
+      Ok(valid) => return valid,
+      Err(err) => err,
+    };
+    let Some(out_len) = super::lossy_utf8_len(err.as_bytes()) else {
+      super::panic_lossy_does_not_fit();
+    };
+    if !VecMut::<u8, S>::GROWS && out_len > Self::INLINE_CAPACITY {
+      super::panic_lossy_does_not_fit();
     }
+    let mut out = Self::with_capacity(out_len);
+    super::write_lossy_utf8(err.as_bytes(), |piece| out.push_str(piece));
+    debug_assert_eq!(out.len(), out_len);
+    out
   }
 
   /// Wraps a mutable byte buffer as UTF-8 without validating its contents.
@@ -221,9 +227,8 @@ impl<S: InlineSize> Utf8VecMut<S> {
     Self { inner: bytes }
   }
 
-  /// Adopts a `String` into this mutable buffer (reusing its heap allocation
-  /// on growable budgets, or copying inline when bounded) without
-  /// revalidating UTF-8.
+  /// Copies a short `String` inline or adopts a longer one's heap allocation on
+  /// growable budgets without revalidating UTF-8.
   ///
   /// Returns `Err(s)` untouched if `s` does not fit in a bounded handle.
   #[cfg(any(feature = "std", feature = "alloc"))]
@@ -232,25 +237,22 @@ impl<S: InlineSize> Utf8VecMut<S> {
   where
     S: WritableSize<u8>,
   {
+    if let Some(inline) = Self::try_from_str(&s) {
+      return Ok(inline);
+    }
     if VecMut::<u8, S>::GROWS {
-      if s.capacity() == 0 {
-        return Ok(Self::new());
-      }
       let inner = VecMut::try_from_vec(s.into_bytes())
         .unwrap_or_else(|_| unreachable!("growable budget accepts heap Vec"));
       return Ok(Self { inner });
     }
-    match Self::try_from_str(&s) {
-      Some(inline) => Ok(inline),
-      None => Err(s),
-    }
+    Err(s)
   }
 
   /// Returns the visible contents as a string slice.
   #[inline]
   pub fn as_str(&self) -> &str {
     let bytes = self.inner.as_slice();
-    debug_assert!(core::str::from_utf8(bytes).is_ok());
+    debug_assert!(super::ends_on_char_boundaries(bytes));
     // SAFETY: Every safe constructor and mutator preserves valid UTF-8.
     unsafe { core::str::from_utf8_unchecked(bytes) }
   }
@@ -260,7 +262,7 @@ impl<S: InlineSize> Utf8VecMut<S> {
   /// Standard library mutations on `&mut str` enforce UTF-8 validity.
   #[inline]
   pub fn as_mut_str(&mut self) -> &mut str {
-    debug_assert!(core::str::from_utf8(self.inner.as_slice()).is_ok());
+    debug_assert!(super::ends_on_char_boundaries(self.inner.as_slice()));
     // SAFETY: Every safe constructor and mutator preserves valid UTF-8.
     unsafe { core::str::from_utf8_unchecked_mut(self.inner.as_mut_slice()) }
   }
@@ -457,7 +459,7 @@ impl<S: InlineSize> Utf8VecMut<S> {
   /// # Panics
   ///
   /// Panics if capacity limits are exceeded. [`Self::try_push`] returns an
-  /// error instead.
+  /// error instead. A refused allocation aborts, as the collections of std do.
   #[track_caller]
   pub fn push(&mut self, ch: char) {
     let mut encoded = [0_u8; 4];
@@ -475,7 +477,7 @@ impl<S: InlineSize> Utf8VecMut<S> {
   /// # Panics
   ///
   /// Panics if capacity limits are exceeded. [`Self::try_push_str`] returns an
-  /// error instead.
+  /// error instead. A refused allocation aborts, as the collections of std do.
   #[track_caller]
   pub fn push_str(&mut self, s: &str) {
     self.inner.extend_from_slice(s.as_bytes());
@@ -492,12 +494,11 @@ impl<S: InlineSize> Utf8VecMut<S> {
   ///
   /// Panics if `idx` is out of bounds, not a UTF-8 character boundary, or
   /// capacity limits are exceeded. [`Self::try_insert`] returns an error
-  /// instead.
+  /// instead. A refused allocation aborts, as the collections of std do.
   #[track_caller]
   pub fn insert(&mut self, idx: usize, ch: char) {
-    if let Err(error) = self.try_insert(idx, ch) {
-      super::panic_utf8_edit("insert", error);
-    }
+    let mut encoded = [0_u8; 4];
+    self.insert_checked("insert", idx, ch.encode_utf8(&mut encoded));
   }
 
   /// Attempts to insert `ch` at byte offset `idx`, leaving `self` unchanged on
@@ -513,12 +514,19 @@ impl<S: InlineSize> Utf8VecMut<S> {
   ///
   /// Panics if `idx` is out of bounds, not a UTF-8 character boundary, or
   /// capacity limits are exceeded. [`Self::try_insert_str`] returns an error
-  /// instead.
+  /// instead. A refused allocation aborts, as the collections of std do.
   #[track_caller]
   pub fn insert_str(&mut self, idx: usize, s: &str) {
-    if let Err(error) = self.try_insert_str(idx, s) {
-      super::panic_utf8_edit("insert_str", error);
+    self.insert_checked("insert_str", idx, s);
+  }
+
+  // The panicking inserts: the index check, then the panicking edit.
+  #[track_caller]
+  fn insert_checked(&mut self, op: &'static str, idx: usize, s: &str) {
+    if let Err(error) = super::checked_char_boundary(self.as_str(), idx) {
+      super::panic_utf8_edit(op, error.into());
     }
+    self.replace_checked(idx, idx, s);
   }
 
   /// Attempts to insert `s` at byte offset `idx`, leaving `self` unchanged on
@@ -534,12 +542,15 @@ impl<S: InlineSize> Utf8VecMut<S> {
   ///
   /// Panics if `range` is out of bounds, endpoints are not UTF-8 character
   /// boundaries, or capacity limits are exceeded. [`Self::try_replace_range`]
-  /// returns an error instead.
+  /// returns an error instead. A refused allocation aborts, as the collections
+  /// of std do.
   #[track_caller]
   pub fn replace_range(&mut self, range: impl RangeBounds<usize>, replacement: &str) {
-    if let Err(error) = self.try_replace_range(range, replacement) {
-      super::panic_utf8_edit("replace_range", error);
-    }
+    let range = match super::checked_char_range(self.as_str(), range) {
+      Ok(range) => range,
+      Err(error) => super::panic_utf8_edit("replace_range", error.into()),
+    };
+    self.replace_checked(range.start, range.end, replacement);
   }
 
   /// Attempts to replace `range` with `replacement`, leaving `self` unchanged
@@ -553,6 +564,8 @@ impl<S: InlineSize> Utf8VecMut<S> {
     self.try_replace_validated(range.start, range.end, replacement)
   }
 
+  // The edit of the `try_*` forms, for a checked range: a growth that fails leaves `self`
+  // unchanged.
   fn try_replace_validated(
     &mut self,
     start: usize,
@@ -560,22 +573,104 @@ impl<S: InlineSize> Utf8VecMut<S> {
     replacement: &str,
   ) -> Result<(), Utf8EditError> {
     let old_len = self.len();
-    let removed = end - start;
-    let rep_len = replacement.len();
-    let new_len = old_len
-      .checked_sub(removed)
-      .and_then(|base| base.checked_add(rep_len))
+    let new_len = (old_len - (end - start))
+      .checked_add(replacement.len())
       .ok_or(TryReserveError::CapacityOverflow)?;
     if new_len > old_len {
       self.inner.try_resize(new_len, 0)?;
     }
-    let slice = self.inner.as_mut_slice();
-    slice.copy_within(end..old_len, start + rep_len);
-    slice[start..start + rep_len].copy_from_slice(replacement.as_bytes());
+    self.replace_tail(start, end, old_len, new_len, replacement);
+    Ok(())
+  }
+
+  #[cfg(feature = "wasm")]
+  pub(crate) fn try_insert_with_chars(
+    &mut self,
+    idx: usize,
+    utf8_len: usize,
+    emit: impl FnOnce(&mut dyn FnMut(char)),
+  ) -> Result<(), Utf8EditError> {
+    super::checked_char_boundary(self.as_str(), idx)?;
+    self.try_replace_validated_chars(idx, idx, utf8_len, emit)
+  }
+
+  #[cfg(feature = "wasm")]
+  pub(crate) fn try_replace_range_with_chars(
+    &mut self,
+    range: impl RangeBounds<usize>,
+    utf8_len: usize,
+    emit: impl FnOnce(&mut dyn FnMut(char)),
+  ) -> Result<(), Utf8EditError> {
+    let range = super::checked_char_range(self.as_str(), range)?;
+    self.try_replace_validated_chars(range.start, range.end, utf8_len, emit)
+  }
+
+  #[cfg(feature = "wasm")]
+  fn try_replace_validated_chars(
+    &mut self,
+    start: usize,
+    end: usize,
+    utf8_len: usize,
+    emit: impl FnOnce(&mut dyn FnMut(char)),
+  ) -> Result<(), Utf8EditError> {
+    let old_len = self.len();
+    let new_len = (old_len - (end - start))
+      .checked_add(utf8_len)
+      .ok_or(TryReserveError::CapacityOverflow)?;
+    if new_len > old_len {
+      self.inner.try_resize(new_len, 0)?;
+    }
+    self
+      .inner
+      .as_mut_slice()
+      .copy_within(end..old_len, start + utf8_len);
     if new_len < old_len {
       self.inner.truncate(new_len);
     }
+    let dst = &mut self.inner.as_mut_slice()[start..start + utf8_len];
+    dst.fill(0);
+    let mut written = 0;
+    let mut push_char = |ch: char| {
+      let mut encoded = [0_u8; 4];
+      let bytes = ch.encode_utf8(&mut encoded).as_bytes();
+      dst[written..written + bytes.len()].copy_from_slice(bytes);
+      written += bytes.len();
+    };
+    emit(&mut push_char);
+    debug_assert_eq!(written, utf8_len);
     Ok(())
+  }
+
+  // The edit of the panicking forms, for a checked range. It grows with the byte layer's `resize`,
+  // which panics at the buffer's stated limits and aborts on a refused allocation.
+  #[track_caller]
+  fn replace_checked(&mut self, start: usize, end: usize, replacement: &str) {
+    let old_len = self.len();
+    let new_len = old_len - (end - start) + replacement.len();
+    if new_len > old_len {
+      self.inner.resize(new_len, 0);
+    }
+    self.replace_tail(start, end, old_len, new_len, replacement);
+  }
+
+  // Both edits' last step, once the buffer holds `max(old_len, new_len)` bytes: it moves the tail
+  // and writes the replacement over `start..end`. The growth added zero bytes, which are valid
+  // UTF-8, and nothing can unwind between the growth and the last write. The lengths cannot
+  // overflow: each term is at most `isize::MAX`.
+  fn replace_tail(
+    &mut self,
+    start: usize,
+    end: usize,
+    old_len: usize,
+    new_len: usize,
+    replacement: &str,
+  ) {
+    let slice = self.inner.as_mut_slice();
+    slice.copy_within(end..old_len, start + replacement.len());
+    slice[start..start + replacement.len()].copy_from_slice(replacement.as_bytes());
+    if new_len < old_len {
+      self.inner.truncate(new_len);
+    }
   }
 
   /// Appends a copy of `range` within this buffer to the end.
@@ -737,7 +832,9 @@ impl<S: InlineSize> Utf8VecMut<S> {
     range: impl RangeBounds<usize>,
   ) -> Result<Utf8Drain<'_, S>, Utf8IndexError> {
     let range = super::checked_char_range(self.as_str(), range)?;
-    Ok(Utf8Drain::new(self, range.start, range.end))
+    // SAFETY: `checked_char_range` returned an ordered range within `self.len()` whose ends are
+    // UTF-8 character boundaries of `self`.
+    Ok(unsafe { Utf8Drain::new(self, range.start, range.end) })
   }
 
   /// # Safety
@@ -851,6 +948,10 @@ impl<S: InlineSize> Utf8VecMut<S> {
 
   /// Appends all characters yielded by `iter`, rolling back any partial appends
   /// on error so `self` remains unchanged on `Err`.
+  ///
+  /// It reserves the iterator's lower size hint before it takes a character, as
+  /// the byte buffer's `try_extend` does, so a hint past the room is an error
+  /// with no character read.
   pub fn try_extend<I: IntoIterator<Item = char>>(
     &mut self,
     iter: I,
@@ -933,6 +1034,22 @@ impl<S: InlineSize> Utf8BufMut for Utf8VecMut<S> {
   #[inline]
   fn try_push_str(&mut self, s: &str) -> Result<(), Self::CapacityError> {
     self.inner.try_extend_from_slice(s.as_bytes())
+  }
+
+  /// Appends a character, as [`Utf8VecMut::push`] does: a refused allocation
+  /// aborts, as the collections of std do.
+  #[inline]
+  #[track_caller]
+  fn push(&mut self, ch: char) {
+    Utf8VecMut::push(self, ch);
+  }
+
+  /// Appends a string slice, as [`Utf8VecMut::push_str`] does: a refused
+  /// allocation aborts, as the collections of std do.
+  #[inline]
+  #[track_caller]
+  fn push_str(&mut self, s: &str) {
+    Utf8VecMut::push_str(self, s);
   }
 
   #[inline]
@@ -1235,6 +1352,12 @@ impl<S: InlineSize> Extend<Box<str>> for Utf8VecMut<S> {
   }
 }
 
+/// Collects the characters or strings into a new buffer, as its `extend` does.
+///
+/// # Panics
+///
+/// Panics when the buffer cannot hold the text, as its `extend` does. A refused allocation aborts,
+/// as the collections of std do. `try_extend` on a new buffer reports the failure instead.
 impl<T, S: WritableSize<u8>> FromIterator<T> for Utf8VecMut<S>
 where
   Self: Extend<T>,
@@ -1270,13 +1393,14 @@ impl<S: WritableSize<u8>> TryFrom<&str> for Utf8VecMut<S> {
   }
 }
 
-/// Adopts the `String`'s allocation without copying on growable budgets.
+/// Copies a string that fits inline, or adopts its allocation without copying on growable
+/// budgets.
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl<S: WritableSize<u8> + class::Growable> From<String> for Utf8VecMut<S> {
   #[inline]
   fn from(s: String) -> Self {
-    if s.capacity() == 0 {
-      return Self::new();
+    if let Some(inline) = Self::try_from_str(&s) {
+      return inline;
     }
     Self {
       inner: VecMut::try_from_vec(s.into_bytes())
@@ -1285,7 +1409,8 @@ impl<S: WritableSize<u8> + class::Growable> From<String> for Utf8VecMut<S> {
   }
 }
 
-/// Adopts the boxed string's allocation without copying on growable budgets.
+/// Copies a boxed string that fits inline, or adopts its allocation without copying on growable
+/// budgets.
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl<S: WritableSize<u8> + class::Growable> From<Box<str>> for Utf8VecMut<S> {
   #[inline]
@@ -1294,7 +1419,8 @@ impl<S: WritableSize<u8> + class::Growable> From<Box<str>> for Utf8VecMut<S> {
   }
 }
 
-/// Copies borrowed strings or adopts owned strings on growable budgets.
+/// Copies borrowed or short owned strings inline, or adopts longer owned strings on growable
+/// budgets.
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl<S: WritableSize<u8> + class::Growable> From<Cow<'_, str>> for Utf8VecMut<S> {
   #[inline]
@@ -1306,7 +1432,8 @@ impl<S: WritableSize<u8> + class::Growable> From<Cow<'_, str>> for Utf8VecMut<S>
   }
 }
 
-/// Validates and adopts an owned `Vec<u8>` without copying on growable budgets.
+/// Validates an owned `Vec<u8>` as UTF-8, copying it inline when it fits or adopting its
+/// allocation without copying on growable budgets.
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl<S: WritableSize<u8> + class::Growable> TryFrom<StdVec<u8>> for Utf8VecMut<S> {
   type Error = FromUtf8Error<StdVec<u8>>;
@@ -1336,6 +1463,18 @@ impl<S: WritableSize<u8>> TryFrom<&[u8]> for Utf8VecMut<S> {
 
   #[inline]
   fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+    if !VecMut::<u8, S>::GROWS && bytes.len() > Self::INLINE_CAPACITY {
+      return Err(
+        TryPutError {
+          requested: bytes.len(),
+          available: Self::INLINE_CAPACITY,
+        }
+        .into(),
+      );
+    }
+    if bytes.len() > isize::MAX as usize {
+      return Err(TryReserveError::CapacityOverflow.into());
+    }
     let s = super::validate_utf8(bytes)?;
     Ok(Self::try_copy_from_str(s)?)
   }
