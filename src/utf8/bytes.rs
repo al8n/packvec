@@ -161,13 +161,17 @@ impl<S: InlineSize> Utf8Vec<S> {
   /// Validates an owned byte handle as UTF-8 without copying or losing its
   /// storage backing.
   ///
+  /// When the `simdutf8` feature is enabled, valid byte slices are checked with
+  /// SIMD acceleration while malformed inputs still produce the exact
+  /// [`core::str::Utf8Error`].
+  ///
   /// # Errors
   ///
   /// Returns [`FromUtf8Error`] containing the untouched `bytes` and the
   /// underlying [`core::str::Utf8Error`] if validation fails.
   #[inline]
   pub fn from_utf8(bytes: Vec<u8, S>) -> Result<Self, FromUtf8Error<Vec<u8, S>>> {
-    match core::str::from_utf8(bytes.as_slice()) {
+    match super::validate_utf8(bytes.as_slice()) {
       Ok(_) => Ok(Self { inner: bytes }),
       Err(error) => Err(FromUtf8Error::new(bytes, error)),
     }
@@ -842,7 +846,7 @@ impl TryFrom<StdVec<u8>> for Utf8Vec<DefaultSize> {
   type Error = FromUtf8Error<StdVec<u8>>;
 
   fn try_from(bytes: StdVec<u8>) -> Result<Self, Self::Error> {
-    match core::str::from_utf8(&bytes) {
+    match super::validate_utf8(&bytes) {
       Ok(_) => Ok(Self {
         inner: Vec::from(bytes),
       }),
@@ -858,7 +862,7 @@ impl TryFrom<StdVec<u8>> for Utf8Vec<typenum::U0> {
   type Error = FromUtf8Error<StdVec<u8>>;
 
   fn try_from(bytes: StdVec<u8>) -> Result<Self, Self::Error> {
-    match core::str::from_utf8(&bytes) {
+    match super::validate_utf8(&bytes) {
       Ok(_) => Ok(Self {
         inner: Vec::from(bytes),
       }),
@@ -945,7 +949,7 @@ impl<S: InlineSize> TryFrom<&[u8]> for Utf8Vec<S> {
 
   #[inline]
   fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
-    let s = core::str::from_utf8(bytes)?;
+    let s = super::validate_utf8(bytes)?;
     Ok(Self::try_copy_from_str(s)?)
   }
 }

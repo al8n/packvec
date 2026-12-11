@@ -501,17 +501,33 @@ impl<S: InlineSize> Visitor<'_> for Utf8BytesVisitor<S> {
   }
 
   fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
-    let text =
-      core::str::from_utf8(bytes).map_err(|_| E::invalid_value(Unexpected::Bytes(bytes), &self))?;
+    let text = crate::utf8::validate_utf8(bytes)
+      .map_err(|_| E::invalid_value(Unexpected::Bytes(bytes), &self))?;
     self.visit_str(text)
   }
 
   #[cfg(any(feature = "std", feature = "alloc"))]
   fn visit_byte_buf<E: Error>(self, bytes: StdVec<u8>) -> Result<Self::Value, E> {
-    match String::from_utf8(bytes) {
-      Ok(text) => self.visit_string(text),
-      Err(error) => Err(E::invalid_value(Unexpected::Bytes(error.as_bytes()), &self)),
+    if bytes.len() <= Utf8Vec::<S>::INLINE_CAPACITY {
+      let text = crate::utf8::validate_utf8(&bytes)
+        .map_err(|_| E::invalid_value(Unexpected::Bytes(&bytes), &self))?;
+      return Utf8Vec::<S>::try_copy_from_str(text).map_err(E::custom);
     }
+    let requested = bytes.len();
+    #[cfg(packvec_atomic)]
+    let bytes = match Vec::<u8, S>::try_from_vec(bytes) {
+      Ok(vec) => {
+        return Utf8Vec::<S>::from_utf8(vec)
+          .map_err(|err| E::invalid_value(Unexpected::Bytes(err.as_bytes()), &self));
+      }
+      Err(bytes) => bytes,
+    };
+    crate::utf8::validate_utf8(&bytes)
+      .map_err(|_| E::invalid_value(Unexpected::Bytes(&bytes), &self))?;
+    Err(E::custom(TryPutError {
+      requested,
+      available: Utf8Vec::<S>::copy_limit(),
+    }))
   }
 }
 
@@ -545,16 +561,30 @@ impl<S: WritableSize<u8>> Visitor<'_> for Utf8BytesMutVisitor<S> {
   }
 
   fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
-    let text =
-      core::str::from_utf8(bytes).map_err(|_| E::invalid_value(Unexpected::Bytes(bytes), &self))?;
+    let text = crate::utf8::validate_utf8(bytes)
+      .map_err(|_| E::invalid_value(Unexpected::Bytes(bytes), &self))?;
     self.visit_str(text)
   }
 
   #[cfg(any(feature = "std", feature = "alloc"))]
   fn visit_byte_buf<E: Error>(self, bytes: StdVec<u8>) -> Result<Self::Value, E> {
-    match String::from_utf8(bytes) {
-      Ok(text) => self.visit_string(text),
-      Err(error) => Err(E::invalid_value(Unexpected::Bytes(error.as_bytes()), &self)),
+    if bytes.len() <= Utf8VecMut::<S>::INLINE_CAPACITY {
+      let text = crate::utf8::validate_utf8(&bytes)
+        .map_err(|_| E::invalid_value(Unexpected::Bytes(&bytes), &self))?;
+      return Utf8VecMut::<S>::try_copy_from_str(text).map_err(E::custom);
+    }
+    let requested = bytes.len();
+    match VecMut::<u8, S>::try_from_vec(bytes) {
+      Ok(vec) => Utf8VecMut::<S>::from_utf8(vec)
+        .map_err(|err| E::invalid_value(Unexpected::Bytes(err.as_bytes()), &self)),
+      Err(bytes) => {
+        crate::utf8::validate_utf8(&bytes)
+          .map_err(|_| E::invalid_value(Unexpected::Bytes(&bytes), &self))?;
+        Err(E::custom(TryPutError {
+          requested,
+          available: Utf8VecMut::<S>::INLINE_CAPACITY,
+        }))
+      }
     }
   }
 }

@@ -111,7 +111,7 @@ fn draw_str<'a>(u: &mut Unstructured<'a>, inline: usize, limit: usize) -> Result
   }
   let len = u.int_in_range(0..=limit)?;
   let peek = u.peek_bytes(len.min(u.len())).unwrap_or(&[]);
-  let valid_len = match core::str::from_utf8(peek) {
+  let valid_len = match crate::utf8::validate_utf8(peek) {
     Ok(_) => peek.len(),
     Err(error) => error.valid_up_to(),
   };

@@ -727,7 +727,7 @@ pub(crate) trait PyBufExt: Buf + AsRef<[u8]> + PyBufCommon + Sized {
   }
 
   fn py_to_string<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyString>> {
-    core::str::from_utf8(self.as_ref())
+    crate::utf8::validate_utf8(self.as_ref())
       .map(|s| PyString::new(py, s))
       .map_err(|err| PyUnicodeDecodeError::new_err_from_utf8(py, self.as_ref(), err))
   }

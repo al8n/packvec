@@ -9,6 +9,20 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+- Optional `simdutf8` feature (integrating with `simdutf8` 0.1.5, compatible
+  with `core`-only `no_std` builds and the crate's Rust 1.85 MSRV, and forwarding
+  `simdutf8/std` under `std` for runtime CPU feature detection on `x86` and
+  `x86_64`):
+  - Accelerates runtime byte-to-UTF-8 validation across `Utf8Vec::from_utf8`,
+    `Utf8VecMut::from_utf8`, `TryFrom<&[u8]>`, `TryFrom<std::vec::Vec<u8>>`,
+    `try_from_utf8_lossy` / `from_utf8_lossy`, and the `serde`, `borsh`,
+    `arbitrary`, `bytes`, `pyo3`, and `wasm` byte-decoding paths (`AVX2` /
+    `SSE4.2` on `x86` and `x86_64`, `NEON` on `aarch64`, and `simd128` on
+    `wasm32` when enabled, with scalar fallback elsewhere and under Miri).
+  - Preserves exact `core::str::Utf8Error` parity (`valid_up_to()`,
+    `error_len()`, `Display`, and `Eq`) on malformed inputs through a cold
+    `core::str::from_utf8` fallback without public API changes or additional
+    `unsafe`.
 - Optional `sqlx` (0.9, requiring Rust 1.94) and `async-graphql` (7.2, requiring
   Rust 1.89) features (while keeping the crate's 1.85 MSRV when neither is
   enabled):

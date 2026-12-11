@@ -120,7 +120,7 @@ impl WasmUtf8Bytes {
   /// into a new `Utf8Bytes` handle.
   #[wasm_bindgen(js_name = "fromBytes")]
   pub fn from_bytes(data: &[u8]) -> Result<WasmUtf8Bytes, JsError> {
-    let text = core::str::from_utf8(data).map_err(JsError::from)?;
+    let text = crate::utf8::validate_utf8(data).map_err(JsError::from)?;
     Utf8Bytes::try_copy_from_str(text)
       .map(Self::from_inner)
       .map_err(JsError::from)
@@ -130,6 +130,11 @@ impl WasmUtf8Bytes {
   /// malformed byte sequences with `U+FFFD`.
   #[wasm_bindgen(js_name = "fromBytesLossy")]
   pub fn from_bytes_lossy(data: &[u8]) -> Result<WasmUtf8Bytes, JsError> {
+    if let Ok(text) = crate::utf8::validate_utf8(data) {
+      return Utf8Bytes::try_copy_from_str(text)
+        .map(Self::from_inner)
+        .map_err(JsError::from);
+    }
     match String::from_utf8_lossy(data) {
       Cow::Borrowed(text) => Utf8Bytes::try_copy_from_str(text)
         .map(Self::from_inner)
@@ -426,7 +431,7 @@ impl WasmUtf8BytesMut {
   /// into a new `Utf8BytesMut` buffer.
   #[wasm_bindgen(js_name = "fromBytes")]
   pub fn from_bytes(data: &[u8]) -> Result<WasmUtf8BytesMut, JsError> {
-    let text = core::str::from_utf8(data).map_err(JsError::from)?;
+    let text = crate::utf8::validate_utf8(data).map_err(JsError::from)?;
     Utf8BytesMut::try_copy_from_str(text)
       .map(Self::from_inner)
       .map_err(JsError::from)
@@ -436,6 +441,11 @@ impl WasmUtf8BytesMut {
   /// malformed byte sequences with `U+FFFD`.
   #[wasm_bindgen(js_name = "fromBytesLossy")]
   pub fn from_bytes_lossy(data: &[u8]) -> Result<WasmUtf8BytesMut, JsError> {
+    if let Ok(text) = crate::utf8::validate_utf8(data) {
+      return Utf8BytesMut::try_copy_from_str(text)
+        .map(Self::from_inner)
+        .map_err(JsError::from);
+    }
     match String::from_utf8_lossy(data) {
       Cow::Borrowed(text) => Utf8BytesMut::try_copy_from_str(text)
         .map(Self::from_inner)

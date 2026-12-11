@@ -5,6 +5,13 @@
 //! module privacy around the inner byte handles. The sole unchecked constructors are
 //! `from_utf8_unchecked` on each type.
 //!
+//! When the optional `simdutf8` feature is enabled, runtime byte-to-UTF-8 validation uses
+//! SIMD-accelerated checking (`AVX2` / `SSE4.2` on `x86` and `x86_64`, `NEON` on `aarch64`, and
+//! `simd128` on `wasm32` when enabled) on the valid fast path while delegating malformed inputs to
+//! [`core::str::from_utf8`] so [`FromUtf8Error`](crate::FromUtf8Error) and
+//! [`FromBytesError`](crate::FromBytesError) report exact [`core::str::Utf8Error`] offsets under
+//! every feature combination.
+//!
 //! # Structural UTF-8 Invariant
 //!
 //! Inner storage fields are private and raw byte-mutation APIs are intentionally omitted:
@@ -99,6 +106,28 @@ pub use traits::{ToUtf8Bytes, Utf8Buf, Utf8BufMut};
 
 use crate::error::{InvalidCharBoundary, OutOfBounds, Utf8EditError, Utf8IndexError};
 use core::ops::{Range, RangeBounds};
+
+#[cfg(all(feature = "simdutf8", not(miri)))]
+#[cold]
+#[inline(never)]
+fn validate_utf8_slow(bytes: &[u8]) -> Result<&str, core::str::Utf8Error> {
+  core::str::from_utf8(bytes)
+}
+
+#[inline]
+pub(crate) fn validate_utf8(bytes: &[u8]) -> Result<&str, core::str::Utf8Error> {
+  #[cfg(all(feature = "simdutf8", not(miri)))]
+  {
+    if let Ok(text) = simdutf8::basic::from_utf8(bytes) {
+      return Ok(text);
+    }
+    validate_utf8_slow(bytes)
+  }
+  #[cfg(not(all(feature = "simdutf8", not(miri))))]
+  {
+    core::str::from_utf8(bytes)
+  }
+}
 
 #[inline]
 pub(super) fn checked_char_boundary(s: &str, at: usize) -> Result<(), Utf8IndexError> {
