@@ -2,17 +2,20 @@ use core::fmt;
 
 use super::{
   alloc::{
-    borrow::Cow,
     string::{String, ToString},
     vec::Vec,
   },
+  append_js_string, ensure_js_string, insert_js_string,
   iter::CharIterator,
-  js_string_to_char, js_string_to_string,
+  js_string_to_char, js_usize, replace_range_js_string, try_vec_from_uint8_array,
+  try_vec_mut_from_uint8_array,
 };
-use js_sys::JsString;
+use js_sys::{JsString, Uint8Array};
 use wasm_bindgen::prelude::*;
 
-use crate::{TryPutError, Utf8Bytes, Utf8BytesMut};
+use crate::{
+  Bytes, BytesMut, FromBytesError, TryPutError, TryReserveError, Utf8Bytes, Utf8BytesMut,
+};
 
 /// Concrete `#[wasm_bindgen]` wrapper around [`Utf8Bytes`], exported to
 /// JavaScript under the class name `Utf8Bytes`.
@@ -58,6 +61,119 @@ impl WasmUtf8Bytes {
   #[inline]
   pub fn as_bytes(&self) -> &[u8] {
     self.inner.as_bytes()
+  }
+
+  fn decode_lossy_slice(data: &[u8]) -> Result<WasmUtf8Bytes, JsError> {
+    let out_len = crate::utf8::lossy_utf8_len(data)
+      .ok_or(TryReserveError::CapacityOverflow)
+      .map_err(JsError::from)?;
+    let available = Utf8Bytes::copy_limit();
+    if out_len > available {
+      return Err(JsError::from(TryPutError {
+        requested: out_len,
+        available,
+      }));
+    }
+    if out_len <= Utf8Bytes::INLINE_CAPACITY {
+      let mut inline = Utf8BytesMut::new();
+      crate::utf8::write_lossy_utf8(data, |piece| inline.push_str(piece));
+      debug_assert_eq!(inline.len(), out_len);
+      return Ok(Self::from_inner(inline.freeze()));
+    }
+    #[cfg(packvec_atomic)]
+    {
+      let mut text = String::new();
+      text
+        .try_reserve_exact(out_len)
+        .map_err(|_| JsError::from(TryReserveError::AllocError))?;
+      crate::utf8::write_lossy_utf8(data, |piece| text.push_str(piece));
+      debug_assert_eq!(text.len(), out_len);
+      Utf8Bytes::try_from_string(text)
+        .map(Self::from_inner)
+        .map_err(|left| {
+          JsError::from(TryPutError {
+            requested: left.len(),
+            available,
+          })
+        })
+    }
+    #[cfg(not(packvec_atomic))]
+    {
+      unreachable!("without shared storage, copy_limit equals INLINE_CAPACITY")
+    }
+  }
+
+  /// Validates a byte slice as UTF-8 and copies it into a new `Utf8Bytes`
+  /// handle.
+  pub fn from_bytes(data: &[u8]) -> Result<WasmUtf8Bytes, JsError> {
+    Utf8Bytes::try_from(data)
+      .map(Self::from_inner)
+      .map_err(JsError::from)
+  }
+
+  /// Decodes a byte slice as UTF-8, replacing malformed byte sequences with
+  /// `U+FFFD`.
+  pub fn from_bytes_lossy(data: &[u8]) -> Result<WasmUtf8Bytes, JsError> {
+    let available = Utf8Bytes::copy_limit();
+    if data.len() > available {
+      return Err(JsError::from(TryPutError {
+        requested: data.len(),
+        available,
+      }));
+    }
+    if let Ok(text) = crate::utf8::validate_utf8(data) {
+      return Utf8Bytes::try_copy_from_str(text)
+        .map(Self::from_inner)
+        .map_err(JsError::from);
+    }
+    Self::decode_lossy_slice(data)
+  }
+
+  /// Copies the UTF-8 encoded bytes into a new byte vector.
+  pub fn to_bytes(&self) -> Vec<u8> {
+    self.inner.as_bytes().to_vec()
+  }
+
+  /// Advances the read cursor by `cnt` UTF-8 bytes at a character boundary,
+  /// leaving `self` unchanged on error.
+  pub fn advance_bytes(&mut self, cnt: usize) -> Result<(), JsError> {
+    self.inner.try_advance(cnt).map_err(JsError::from)
+  }
+
+  /// Truncates the visible string to `new_len` UTF-8 bytes at a character
+  /// boundary, leaving `self` unchanged on error.
+  pub fn truncate_bytes(&mut self, new_len: usize) -> Result<(), JsError> {
+    self.inner.try_truncate(new_len).map_err(JsError::from)
+  }
+
+  /// Splits at UTF-8 byte boundary `at`, returning `[0, at)` and retaining
+  /// `[at, len)` in `self`.
+  pub fn split_to_bytes(&mut self, at: usize) -> Result<WasmUtf8Bytes, JsError> {
+    self
+      .inner
+      .try_split_to(at)
+      .map(Self::from_inner)
+      .map_err(JsError::from)
+  }
+
+  /// Splits at UTF-8 byte boundary `at`, returning `[at, len)` and retaining
+  /// `[0, at)` in `self`.
+  pub fn split_off_bytes(&mut self, at: usize) -> Result<WasmUtf8Bytes, JsError> {
+    self
+      .inner
+      .try_split_off(at)
+      .map(Self::from_inner)
+      .map_err(JsError::from)
+  }
+
+  /// Returns an independent view of UTF-8 byte range `[start, end)`, sharing
+  /// heap storage when applicable.
+  pub fn slice_bytes(&self, start: usize, end: usize) -> Result<WasmUtf8Bytes, JsError> {
+    self
+      .inner
+      .try_slice(start..end)
+      .map(Self::from_inner)
+      .map_err(JsError::from)
   }
 }
 
@@ -111,59 +227,31 @@ impl WasmUtf8Bytes {
   /// handle.
   #[wasm_bindgen(js_name = "fromString")]
   pub fn from_string(s: &JsString) -> Result<WasmUtf8Bytes, JsError> {
-    Utf8Bytes::try_from_js_string(s)
+    Utf8Bytes::try_from_js_string(ensure_js_string(s)?)
       .map(Self::from_inner)
       .map_err(JsError::from)
   }
 
-  /// Validates a byte slice (`Uint8Array` in JavaScript) as UTF-8 and copies it
-  /// into a new `Utf8Bytes` handle.
+  /// Validates a JavaScript `Uint8Array` as UTF-8 and copies it into a new
+  /// `Utf8Bytes` handle.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "fromBytes")]
-  pub fn from_bytes(data: &[u8]) -> Result<WasmUtf8Bytes, JsError> {
-    let text = crate::utf8::validate_utf8(data).map_err(JsError::from)?;
-    Utf8Bytes::try_copy_from_str(text)
+  pub fn from_bytes_wasm(data: &Uint8Array) -> Result<WasmUtf8Bytes, JsError> {
+    let raw: Bytes = try_vec_from_uint8_array(data)?;
+    Utf8Bytes::from_utf8(raw)
       .map(Self::from_inner)
-      .map_err(JsError::from)
+      .map_err(|err| JsError::from(FromBytesError::InvalidUtf8(err.utf8_error())))
   }
 
-  /// Decodes a byte slice (`Uint8Array` in JavaScript) as UTF-8, replacing
-  /// malformed byte sequences with `U+FFFD`.
+  /// Decodes a JavaScript `Uint8Array` as UTF-8, replacing malformed byte
+  /// sequences with `U+FFFD`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "fromBytesLossy")]
-  pub fn from_bytes_lossy(data: &[u8]) -> Result<WasmUtf8Bytes, JsError> {
-    if let Ok(text) = crate::utf8::validate_utf8(data) {
-      return Utf8Bytes::try_copy_from_str(text)
-        .map(Self::from_inner)
-        .map_err(JsError::from);
-    }
-    match String::from_utf8_lossy(data) {
-      Cow::Borrowed(text) => Utf8Bytes::try_copy_from_str(text)
-        .map(Self::from_inner)
-        .map_err(JsError::from),
-      Cow::Owned(text) => {
-        if text.len() <= Utf8Bytes::INLINE_CAPACITY {
-          return Utf8Bytes::try_copy_from_str(&text)
-            .map(Self::from_inner)
-            .map_err(JsError::from);
-        }
-        #[cfg(packvec_atomic)]
-        {
-          Utf8Bytes::try_from_string(text)
-            .map(Self::from_inner)
-            .map_err(|left| {
-              JsError::from(TryPutError {
-                requested: left.len(),
-                available: Utf8Bytes::copy_limit(),
-              })
-            })
-        }
-        #[cfg(not(packvec_atomic))]
-        {
-          Err(JsError::from(TryPutError {
-            requested: text.len(),
-            available: Utf8Bytes::copy_limit(),
-          }))
-        }
-      }
+  pub fn from_bytes_lossy_wasm(data: &Uint8Array) -> Result<WasmUtf8Bytes, JsError> {
+    let raw: Bytes = try_vec_from_uint8_array(data)?;
+    match Utf8Bytes::from_utf8(raw) {
+      Ok(valid) => Ok(Self::from_inner(valid)),
+      Err(err) => Self::decode_lossy_slice(err.as_bytes()),
     }
   }
 
@@ -173,11 +261,11 @@ impl WasmUtf8Bytes {
     self.inner.as_str().to_string()
   }
 
-  /// Copies the UTF-8 encoded bytes into a new byte vector (`Uint8Array` in
-  /// JavaScript).
+  /// Copies the UTF-8 encoded bytes into a new JavaScript `Uint8Array`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "toBytes")]
-  pub fn to_bytes(&self) -> Vec<u8> {
-    self.inner.as_bytes().to_vec()
+  pub fn to_bytes_wasm(&self) -> Uint8Array {
+    self.inner.to_uint8_array()
   }
 
   /// Returns the UTF-8 byte length of the visible string.
@@ -234,9 +322,11 @@ impl WasmUtf8Bytes {
 
   /// Advances the read cursor by `cnt` UTF-8 bytes at a character boundary,
   /// leaving `self` unchanged on error.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "advanceBytes")]
-  pub fn advance_bytes(&mut self, cnt: usize) -> Result<(), JsError> {
-    self.inner.try_advance(cnt).map_err(JsError::from)
+  pub fn advance_bytes_wasm(&mut self, cnt: f64) -> Result<(), JsError> {
+    let cnt = js_usize(cnt, "cnt")?;
+    self.advance_bytes(cnt)
   }
 
   /// Clears all visible text and releases shared storage.
@@ -247,42 +337,39 @@ impl WasmUtf8Bytes {
 
   /// Truncates the visible string to `new_len` UTF-8 bytes at a character
   /// boundary, leaving `self` unchanged on error.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "truncateBytes")]
-  pub fn truncate_bytes(&mut self, new_len: usize) -> Result<(), JsError> {
-    self.inner.try_truncate(new_len).map_err(JsError::from)
+  pub fn truncate_bytes_wasm(&mut self, new_len: f64) -> Result<(), JsError> {
+    let new_len = js_usize(new_len, "new_len")?;
+    self.truncate_bytes(new_len)
   }
 
   /// Splits at UTF-8 byte boundary `at`, returning `[0, at)` and retaining
   /// `[at, len)` in `self`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "splitToBytes")]
-  pub fn split_to_bytes(&mut self, at: usize) -> Result<WasmUtf8Bytes, JsError> {
-    self
-      .inner
-      .try_split_to(at)
-      .map(Self::from_inner)
-      .map_err(JsError::from)
+  pub fn split_to_bytes_wasm(&mut self, at: f64) -> Result<WasmUtf8Bytes, JsError> {
+    let at = js_usize(at, "at")?;
+    self.split_to_bytes(at)
   }
 
   /// Splits at UTF-8 byte boundary `at`, returning `[at, len)` and retaining
   /// `[0, at)` in `self`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "splitOffBytes")]
-  pub fn split_off_bytes(&mut self, at: usize) -> Result<WasmUtf8Bytes, JsError> {
-    self
-      .inner
-      .try_split_off(at)
-      .map(Self::from_inner)
-      .map_err(JsError::from)
+  pub fn split_off_bytes_wasm(&mut self, at: f64) -> Result<WasmUtf8Bytes, JsError> {
+    let at = js_usize(at, "at")?;
+    self.split_off_bytes(at)
   }
 
   /// Returns an independent view of UTF-8 byte range `[start, end)`, sharing
   /// heap storage when applicable.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "sliceBytes")]
-  pub fn slice_bytes(&self, start: usize, end: usize) -> Result<WasmUtf8Bytes, JsError> {
-    self
-      .inner
-      .try_slice(start..end)
-      .map(Self::from_inner)
-      .map_err(JsError::from)
+  pub fn slice_bytes_wasm(&self, start: f64, end: f64) -> Result<WasmUtf8Bytes, JsError> {
+    let start = js_usize(start, "start")?;
+    let end = js_usize(end, "end")?;
+    self.slice_bytes(start, end)
   }
 
   /// Clones this immutable string handle, sharing external or heap storage in
@@ -361,6 +448,141 @@ impl WasmUtf8BytesMut {
   pub fn as_bytes(&self) -> &[u8] {
     self.inner.as_bytes()
   }
+
+  fn decode_lossy_slice(data: &[u8]) -> Result<WasmUtf8BytesMut, JsError> {
+    let out_len = crate::utf8::lossy_utf8_len(data)
+      .ok_or(TryReserveError::CapacityOverflow)
+      .map_err(JsError::from)?;
+    let mut out = Utf8BytesMut::try_with_capacity(out_len).map_err(JsError::from)?;
+    crate::utf8::write_lossy_utf8(data, |piece| out.push_str(piece));
+    debug_assert_eq!(out.len(), out_len);
+    Ok(Self::from_inner(out))
+  }
+
+  /// Creates an empty `Utf8BytesMut` buffer with capacity for at least
+  /// `capacity` UTF-8 bytes.
+  pub fn with_capacity(capacity: usize) -> Result<WasmUtf8BytesMut, JsError> {
+    Utf8BytesMut::try_with_capacity(capacity)
+      .map(Self::from_inner)
+      .map_err(JsError::from)
+  }
+
+  /// Validates a byte slice as UTF-8 and copies it into a new `Utf8BytesMut`
+  /// buffer.
+  pub fn from_bytes(data: &[u8]) -> Result<WasmUtf8BytesMut, JsError> {
+    Utf8BytesMut::try_from(data)
+      .map(Self::from_inner)
+      .map_err(JsError::from)
+  }
+
+  /// Decodes a byte slice as UTF-8, replacing malformed byte sequences with
+  /// `U+FFFD`.
+  pub fn from_bytes_lossy(data: &[u8]) -> Result<WasmUtf8BytesMut, JsError> {
+    if !BytesMut::GROWS && data.len() > Utf8BytesMut::INLINE_CAPACITY {
+      return Err(JsError::from(TryReserveError::Bounded(TryPutError {
+        requested: data.len(),
+        available: Utf8BytesMut::INLINE_CAPACITY,
+      })));
+    }
+    if let Ok(text) = crate::utf8::validate_utf8(data) {
+      return Utf8BytesMut::try_copy_from_str(text)
+        .map(Self::from_inner)
+        .map_err(JsError::from);
+    }
+    Self::decode_lossy_slice(data)
+  }
+
+  /// Copies the UTF-8 encoded bytes into a new byte vector.
+  pub fn to_bytes(&self) -> Vec<u8> {
+    self.inner.as_bytes().to_vec()
+  }
+
+  /// Attempts to reclaim consumed prefix space in existing storage to fit
+  /// `additional` more UTF-8 bytes without allocating.
+  pub fn try_reclaim(&mut self, additional: usize) -> bool {
+    self.inner.try_reclaim(additional)
+  }
+
+  /// Advances the read cursor by `count` UTF-8 bytes at a character boundary,
+  /// leaving `self` unchanged on error.
+  pub fn advance_bytes(&mut self, count: usize) -> Result<(), JsError> {
+    self.inner.try_advance(count).map_err(JsError::from)
+  }
+
+  /// Inserts a single Unicode scalar value at UTF-8 byte boundary `index`,
+  /// leaving `self` unchanged on error.
+  pub fn insert_bytes(&mut self, index: usize, ch: &JsString) -> Result<(), JsError> {
+    let ch = js_string_to_char(ensure_js_string(ch)?).map_err(JsError::from)?;
+    self.inner.try_insert(index, ch).map_err(JsError::from)
+  }
+
+  /// Inserts a JavaScript UTF-16 string at UTF-8 byte boundary `index`,
+  /// rejecting isolated surrogates and leaving `self` unchanged on error.
+  pub fn insert_str_bytes(&mut self, index: usize, s: &JsString) -> Result<(), JsError> {
+    insert_js_string(&mut self.inner, index, s)
+  }
+
+  /// Replaces UTF-8 byte range `[start, end)` with `replacement`, rejecting
+  /// isolated surrogates and non-boundary ranges without modifying `self`.
+  pub fn replace_range_bytes(
+    &mut self,
+    start: usize,
+    end: usize,
+    replacement: &JsString,
+  ) -> Result<(), JsError> {
+    replace_range_js_string(&mut self.inner, start, end, replacement)
+  }
+
+  /// Removes and returns the Unicode scalar value at UTF-8 byte boundary
+  /// `index`, leaving `self` unchanged on error.
+  pub fn remove_bytes(&mut self, index: usize) -> Result<String, JsError> {
+    self
+      .inner
+      .try_remove(index)
+      .map(|ch| ch.to_string())
+      .map_err(JsError::from)
+  }
+
+  /// Truncates the visible string to `new_len` UTF-8 bytes at a character
+  /// boundary, leaving `self` unchanged on error.
+  pub fn truncate_bytes(&mut self, new_len: usize) -> Result<(), JsError> {
+    self.inner.try_truncate(new_len).map_err(JsError::from)
+  }
+
+  /// Reserves capacity for at least `additional` more UTF-8 bytes.
+  pub fn reserve(&mut self, additional: usize) -> Result<(), JsError> {
+    self.inner.try_reserve(additional).map_err(JsError::from)
+  }
+
+  /// Splits at UTF-8 byte boundary `at`, returning `[0, at)` and retaining
+  /// `[at, len)` in `self`.
+  pub fn split_to_bytes(&mut self, at: usize) -> Result<WasmUtf8BytesMut, JsError> {
+    self
+      .inner
+      .try_split_to(at)
+      .map(Self::from_inner)
+      .map_err(JsError::from)
+  }
+
+  /// Splits at UTF-8 byte boundary `at` (`0 <= at <= byteLength()`), returning
+  /// `[at, len)` and retaining `[0, at)` in `self`.
+  pub fn split_off_bytes(&mut self, at: usize) -> Result<WasmUtf8BytesMut, JsError> {
+    self
+      .inner
+      .try_split_off(at)
+      .map(Self::from_inner)
+      .map_err(JsError::from)
+  }
+
+  /// Copies UTF-8 byte range `[start, end)` into an independent mutable
+  /// `Utf8BytesMut`.
+  pub fn slice_bytes(&self, start: usize, end: usize) -> Result<WasmUtf8BytesMut, JsError> {
+    let range =
+      crate::utf8::checked_char_range(self.inner.as_str(), start..end).map_err(JsError::from)?;
+    Utf8BytesMut::try_copy_from_str(&self.inner.as_str()[range])
+      .map(Self::from_inner)
+      .map_err(JsError::from)
+  }
 }
 
 impl From<Utf8BytesMut> for WasmUtf8BytesMut {
@@ -410,11 +632,11 @@ impl WasmUtf8BytesMut {
 
   /// Creates an empty `Utf8BytesMut` buffer with capacity for at least
   /// `capacity` UTF-8 bytes.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "withCapacity")]
-  pub fn with_capacity(capacity: usize) -> Result<WasmUtf8BytesMut, JsError> {
-    Utf8BytesMut::try_with_capacity(capacity)
-      .map(Self::from_inner)
-      .map_err(JsError::from)
+  pub fn with_capacity_wasm(capacity: f64) -> Result<WasmUtf8BytesMut, JsError> {
+    let capacity = js_usize(capacity, "capacity")?;
+    Self::with_capacity(capacity)
   }
 
   /// Validates a JavaScript UTF-16 string (rejecting isolated surrogates
@@ -422,59 +644,31 @@ impl WasmUtf8BytesMut {
   /// buffer.
   #[wasm_bindgen(js_name = "fromString")]
   pub fn from_string(s: &JsString) -> Result<WasmUtf8BytesMut, JsError> {
-    Utf8BytesMut::try_from_js_string(s)
+    Utf8BytesMut::try_from_js_string(ensure_js_string(s)?)
       .map(Self::from_inner)
       .map_err(JsError::from)
   }
 
-  /// Validates a byte slice (`Uint8Array` in JavaScript) as UTF-8 and copies it
-  /// into a new `Utf8BytesMut` buffer.
+  /// Validates a JavaScript `Uint8Array` as UTF-8 and copies it into a new
+  /// `Utf8BytesMut` buffer.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "fromBytes")]
-  pub fn from_bytes(data: &[u8]) -> Result<WasmUtf8BytesMut, JsError> {
-    let text = crate::utf8::validate_utf8(data).map_err(JsError::from)?;
-    Utf8BytesMut::try_copy_from_str(text)
+  pub fn from_bytes_wasm(data: &Uint8Array) -> Result<WasmUtf8BytesMut, JsError> {
+    let raw: BytesMut = try_vec_mut_from_uint8_array(data)?;
+    Utf8BytesMut::from_utf8(raw)
       .map(Self::from_inner)
-      .map_err(JsError::from)
+      .map_err(|err| JsError::from(FromBytesError::InvalidUtf8(err.utf8_error())))
   }
 
-  /// Decodes a byte slice (`Uint8Array` in JavaScript) as UTF-8, replacing
-  /// malformed byte sequences with `U+FFFD`.
+  /// Decodes a JavaScript `Uint8Array` as UTF-8, replacing malformed byte
+  /// sequences with `U+FFFD`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "fromBytesLossy")]
-  pub fn from_bytes_lossy(data: &[u8]) -> Result<WasmUtf8BytesMut, JsError> {
-    if let Ok(text) = crate::utf8::validate_utf8(data) {
-      return Utf8BytesMut::try_copy_from_str(text)
-        .map(Self::from_inner)
-        .map_err(JsError::from);
-    }
-    match String::from_utf8_lossy(data) {
-      Cow::Borrowed(text) => Utf8BytesMut::try_copy_from_str(text)
-        .map(Self::from_inner)
-        .map_err(JsError::from),
-      Cow::Owned(text) => {
-        if text.len() <= Utf8BytesMut::INLINE_CAPACITY {
-          return Utf8BytesMut::try_copy_from_str(&text)
-            .map(Self::from_inner)
-            .map_err(JsError::from);
-        }
-        #[cfg(any(feature = "std", feature = "alloc"))]
-        {
-          Utf8BytesMut::try_from_string(text)
-            .map(Self::from_inner)
-            .map_err(|left| {
-              JsError::from(TryPutError {
-                requested: left.len(),
-                available: Utf8BytesMut::INLINE_CAPACITY,
-              })
-            })
-        }
-        #[cfg(not(any(feature = "std", feature = "alloc")))]
-        {
-          Err(JsError::from(TryPutError {
-            requested: text.len(),
-            available: Utf8BytesMut::INLINE_CAPACITY,
-          }))
-        }
-      }
+  pub fn from_bytes_lossy_wasm(data: &Uint8Array) -> Result<WasmUtf8BytesMut, JsError> {
+    let raw: BytesMut = try_vec_mut_from_uint8_array(data)?;
+    match Utf8BytesMut::from_utf8(raw) {
+      Ok(valid) => Ok(Self::from_inner(valid)),
+      Err(err) => Self::decode_lossy_slice(err.as_bytes()),
     }
   }
 
@@ -484,11 +678,11 @@ impl WasmUtf8BytesMut {
     self.inner.as_str().to_string()
   }
 
-  /// Copies the UTF-8 encoded bytes into a new byte vector (`Uint8Array` in
-  /// JavaScript).
+  /// Copies the UTF-8 encoded bytes into a new JavaScript `Uint8Array`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "toBytes")]
-  pub fn to_bytes(&self) -> Vec<u8> {
-    self.inner.as_bytes().to_vec()
+  pub fn to_bytes_wasm(&self) -> Uint8Array {
+    self.inner.to_uint8_array()
   }
 
   /// Returns the UTF-8 byte length of the visible string.
@@ -532,9 +726,11 @@ impl WasmUtf8BytesMut {
 
   /// Attempts to reclaim consumed prefix space in existing storage to fit
   /// `additional` more UTF-8 bytes without allocating.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "tryReclaim")]
-  pub fn try_reclaim(&mut self, additional: usize) -> bool {
-    self.inner.try_reclaim(additional)
+  pub fn try_reclaim_wasm(&mut self, additional: f64) -> Result<bool, JsError> {
+    let additional = js_usize(additional, "additional")?;
+    Ok(self.try_reclaim(additional))
   }
 
   /// Returns the number of readable UTF-8 bytes remaining.
@@ -545,9 +741,11 @@ impl WasmUtf8BytesMut {
 
   /// Advances the read cursor by `count` UTF-8 bytes at a character boundary,
   /// leaving `self` unchanged on error.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "advanceBytes")]
-  pub fn advance_bytes(&mut self, count: usize) -> Result<(), JsError> {
-    self.inner.try_advance(count).map_err(JsError::from)
+  pub fn advance_bytes_wasm(&mut self, count: f64) -> Result<(), JsError> {
+    let count = js_usize(count, "count")?;
+    self.advance_bytes(count)
   }
 
   /// Appends a single Unicode scalar value decoded from `ch`, rejecting empty
@@ -555,7 +753,7 @@ impl WasmUtf8BytesMut {
   /// modifying `self`.
   #[wasm_bindgen(js_name = "push")]
   pub fn push(&mut self, ch: &JsString) -> Result<(), JsError> {
-    let ch = js_string_to_char(ch).map_err(JsError::from)?;
+    let ch = js_string_to_char(ensure_js_string(ch)?).map_err(JsError::from)?;
     self.inner.try_push(ch).map_err(JsError::from)
   }
 
@@ -563,51 +761,49 @@ impl WasmUtf8BytesMut {
   /// `U+FFFD` replacement and leaving `self` unchanged on error.
   #[wasm_bindgen(js_name = "pushStr")]
   pub fn push_str(&mut self, s: &JsString) -> Result<(), JsError> {
-    let s = js_string_to_string(s).map_err(JsError::from)?;
-    self.inner.try_push_str(&s).map_err(JsError::from)
+    append_js_string(&mut self.inner, s)
   }
 
   /// Inserts a single Unicode scalar value at UTF-8 byte boundary `index`,
   /// leaving `self` unchanged on error.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "insertBytes")]
-  pub fn insert_bytes(&mut self, index: usize, ch: &JsString) -> Result<(), JsError> {
-    let ch = js_string_to_char(ch).map_err(JsError::from)?;
-    self.inner.try_insert(index, ch).map_err(JsError::from)
+  pub fn insert_bytes_wasm(&mut self, index: f64, ch: &JsString) -> Result<(), JsError> {
+    let index = js_usize(index, "index")?;
+    self.insert_bytes(index, ch)
   }
 
   /// Inserts a JavaScript UTF-16 string at UTF-8 byte boundary `index`,
   /// rejecting isolated surrogates and leaving `self` unchanged on error.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "insertStrBytes")]
-  pub fn insert_str_bytes(&mut self, index: usize, s: &JsString) -> Result<(), JsError> {
-    let s = js_string_to_string(s).map_err(JsError::from)?;
-    self.inner.try_insert_str(index, &s).map_err(JsError::from)
+  pub fn insert_str_bytes_wasm(&mut self, index: f64, s: &JsString) -> Result<(), JsError> {
+    let index = js_usize(index, "index")?;
+    self.insert_str_bytes(index, s)
   }
 
   /// Replaces UTF-8 byte range `[start, end)` with `replacement`, rejecting
   /// isolated surrogates and non-boundary ranges without modifying `self`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "replaceRangeBytes")]
-  pub fn replace_range_bytes(
+  pub fn replace_range_bytes_wasm(
     &mut self,
-    start: usize,
-    end: usize,
+    start: f64,
+    end: f64,
     replacement: &JsString,
   ) -> Result<(), JsError> {
-    let replacement = js_string_to_string(replacement).map_err(JsError::from)?;
-    self
-      .inner
-      .try_replace_range(start..end, &replacement)
-      .map_err(JsError::from)
+    let start = js_usize(start, "start")?;
+    let end = js_usize(end, "end")?;
+    self.replace_range_bytes(start, end, replacement)
   }
 
   /// Removes and returns the Unicode scalar value at UTF-8 byte boundary
   /// `index`, leaving `self` unchanged on error.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "removeBytes")]
-  pub fn remove_bytes(&mut self, index: usize) -> Result<String, JsError> {
-    self
-      .inner
-      .try_remove(index)
-      .map(|ch| ch.to_string())
-      .map_err(JsError::from)
+  pub fn remove_bytes_wasm(&mut self, index: f64) -> Result<String, JsError> {
+    let index = js_usize(index, "index")?;
+    self.remove_bytes(index)
   }
 
   /// Removes and returns the final Unicode scalar value, or `None` (`undefined`
@@ -625,37 +821,37 @@ impl WasmUtf8BytesMut {
 
   /// Truncates the visible string to `new_len` UTF-8 bytes at a character
   /// boundary, leaving `self` unchanged on error.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "truncateBytes")]
-  pub fn truncate_bytes(&mut self, new_len: usize) -> Result<(), JsError> {
-    self.inner.try_truncate(new_len).map_err(JsError::from)
+  pub fn truncate_bytes_wasm(&mut self, new_len: f64) -> Result<(), JsError> {
+    let new_len = js_usize(new_len, "new_len")?;
+    self.truncate_bytes(new_len)
   }
 
   /// Reserves capacity for at least `additional` more UTF-8 bytes.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "reserve")]
-  pub fn reserve(&mut self, additional: usize) -> Result<(), JsError> {
-    self.inner.try_reserve(additional).map_err(JsError::from)
+  pub fn reserve_wasm(&mut self, additional: f64) -> Result<(), JsError> {
+    let additional = js_usize(additional, "additional")?;
+    self.reserve(additional)
   }
 
   /// Splits at UTF-8 byte boundary `at`, returning `[0, at)` and retaining
   /// `[at, len)` in `self`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "splitToBytes")]
-  pub fn split_to_bytes(&mut self, at: usize) -> Result<WasmUtf8BytesMut, JsError> {
-    self
-      .inner
-      .try_split_to(at)
-      .map(Self::from_inner)
-      .map_err(JsError::from)
+  pub fn split_to_bytes_wasm(&mut self, at: f64) -> Result<WasmUtf8BytesMut, JsError> {
+    let at = js_usize(at, "at")?;
+    self.split_to_bytes(at)
   }
 
   /// Splits at UTF-8 byte boundary `at` (`0 <= at <= byteLength()`), returning
   /// `[at, len)` and retaining `[0, at)` in `self`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "splitOffBytes")]
-  pub fn split_off_bytes(&mut self, at: usize) -> Result<WasmUtf8BytesMut, JsError> {
-    self
-      .inner
-      .try_split_off(at)
-      .map(Self::from_inner)
-      .map_err(JsError::from)
+  pub fn split_off_bytes_wasm(&mut self, at: f64) -> Result<WasmUtf8BytesMut, JsError> {
+    let at = js_usize(at, "at")?;
+    self.split_off_bytes(at)
   }
 
   /// Splits all visible text into a new `Utf8BytesMut`, leaving `self` empty
@@ -665,32 +861,33 @@ impl WasmUtf8BytesMut {
     Self::from_inner(self.inner.split())
   }
 
-  /// Appends `other` to `self`, merging adjacent heap views in place when
-  /// possible.
+  /// Moves the text of `other` onto the end of `self` and leaves `other` empty. Adjacent heap
+  /// views of one allocation join in place, and other text is copied. On an error both strings
+  /// keep their text.
   #[wasm_bindgen(js_name = "unsplit")]
-  pub fn unsplit(&mut self, other: WasmUtf8BytesMut) -> Result<(), JsError> {
+  pub fn unsplit(&mut self, other: &mut WasmUtf8BytesMut) -> Result<(), JsError> {
     if self.inner.is_empty() {
-      self.inner = other.inner;
+      core::mem::swap(&mut self.inner, &mut other.inner);
       return Ok(());
     }
-    if let Err(other_inner) = self.inner.try_unsplit(other.inner) {
-      self
-        .inner
-        .try_push_str(other_inner.as_str())
-        .map_err(JsError::from)?;
+    if let Err(taken) = self.inner.try_unsplit(core::mem::take(&mut other.inner)) {
+      let copied = self.inner.try_push_str(taken.as_str());
+      if copied.is_err() {
+        other.inner = taken;
+      }
+      copied.map_err(JsError::from)?;
     }
     Ok(())
   }
 
   /// Copies UTF-8 byte range `[start, end)` into an independent mutable
   /// `Utf8BytesMut`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "sliceBytes")]
-  pub fn slice_bytes(&self, start: usize, end: usize) -> Result<WasmUtf8BytesMut, JsError> {
-    self
-      .inner
-      .try_slice(start..end)
-      .map(Self::from_inner)
-      .map_err(JsError::from)
+  pub fn slice_bytes_wasm(&self, start: f64, end: f64) -> Result<WasmUtf8BytesMut, JsError> {
+    let start = js_usize(start, "start")?;
+    let end = js_usize(end, "end")?;
+    self.slice_bytes(start, end)
   }
 
   /// Returns an independent mutable clone of the visible string.
