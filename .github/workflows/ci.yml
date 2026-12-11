@@ -65,9 +65,9 @@ jobs:
       - name: cargo +stable fmt --all -- --check
         run: cargo +stable fmt --all -- --check
 
-  # Every feature alone, plus none and all. With today's tiers that is `no features`, `alloc`, `std`
-  # and `std + alloc`. `--tests` lints test code as well; examples and benches have no feature
-  # matrix of their own and are linted once, with everything on, by the second step.
+  # Every feature alone, plus none and all: each tier, and each integration without a tier.
+  # `--tests` lints test code as well; examples and benches have no feature matrix of their own and
+  # are linted once, with everything on, by the second step.
   #
   # The single-entry `os` matrix keeps the check named `clippy (ubuntu-latest)`, as it was while
   # the macOS and Windows legs were rows of it. The same goes for `build` and `test`.
@@ -104,10 +104,10 @@ jobs:
         run: cargo clippy --all-features --all-targets -- -D warnings
 
   # The library as a consumer builds it: no dev-dependencies, so no feature one of them would
-  # switch on. `--feature-powerset` builds every combination of the crate's features, the empty one
-  # included. With today's tiers that is `no features`, `alloc`, `std` and `std + alloc`, the four
-  # builds the house tier rules ask for. A crate with many features makes the powerset large:
-  # change it to `--each-feature`, or bound it with `--depth 2`.
+  # switch on. `--feature-powerset --depth 2` builds every feature alone and every pair, the empty
+  # set included: `no features`, `alloc`, `std` and `std + alloc`, the four builds the house tier
+  # rules ask for, and each integration alone, with each tier and beside each other integration.
+  # The whole powerset of the nine features would be 512 builds.
   build:
     name: build
     strategy:
@@ -133,8 +133,8 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-hack
-      - name: cargo hack build --feature-powerset
-        run: cargo hack build --feature-powerset --keep-going
+      - name: cargo hack build --feature-powerset --depth 2
+        run: cargo hack build --feature-powerset --depth 2 --keep-going
 
   test:
     name: test
@@ -161,8 +161,11 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-hack
-      - name: cargo hack test --feature-powerset
-        run: cargo hack test --feature-powerset --keep-going
+      # The integrations are one feature here: every combination of the tiers, with all of them on
+      # and with none, 16 runs where the whole powerset would be 512. Each integration's tests are
+      # gated on its own feature, and `build` and `clippy` take each integration alone.
+      - name: cargo hack test --feature-powerset --group-features <the integrations>
+        run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest --keep-going
       # The profile users ship. `debug_assertions` and overflow checks are what separate the two
       # profiles, and a suite that only runs in debug cannot see a divergence between them.
       - name: cargo test --release --all-features
@@ -354,10 +357,22 @@ jobs:
             ${{ runner.os }}-cross-${{ matrix.target }}-
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable
+      # `quickcheck` and `proptest` seed from `getrandom`. It builds for wasm32-unknown-unknown
+      # only with a backend that the application chooses, and for the two `*-pc-windows-gnu`
+      # targets it links through the `<arch>-w64-mingw32-dlltool` binary, which this runner does not
+      # have ("error calling dlltool"). Those three targets build every other feature.
       - name: cargo build --all-features --target ${{ matrix.target }}
         run: |
           rustup target add ${{ matrix.target }}
-          cargo build --all-features --target ${{ matrix.target }}
+          case "${{ matrix.target }}" in
+            wasm32-unknown-unknown | i686-pc-windows-gnu | x86_64-pc-windows-gnu)
+              features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "quickcheck", "proptest"] | join(",")')
+              cargo build --no-default-features --features "$features" --target ${{ matrix.target }}
+              ;;
+            *)
+              cargo build --all-features --target ${{ matrix.target }}
+              ;;
+          esac
 
   # Nightly, and only here. `address` is the one sanitizer in the matrix; `ci/sanitizer.sh` says
   # why the other three are not, and how to add them.

@@ -81,9 +81,10 @@ pub trait AssocInlineSize {
   type Size: InlineSize;
 }
 
-// Sealed traits that mark the budgets on which a conversion cannot fail.
-// `class!` implements them for each budget by the class of its handle, and the
-// conversions in `traits` take them as bounds.
+// Sealed traits that mark the budgets on which a conversion cannot fail, and
+// those on which a `LocalVec` has values. `class!` implements them for each
+// budget by the class of its handle, and the impls that need a class take its
+// trait as a bound.
 pub(super) mod class {
   /// A budget whose `VecMut::freeze` cannot fail, so that its byte buffer
   /// converts into a `Vec` with `From`.
@@ -93,6 +94,22 @@ pub(super) mod class {
   /// buffer converts from any slice with `From`.
   #[cfg(any(feature = "std", feature = "alloc"))]
   pub trait Growable {}
+
+  /// A budget whose handle holds an external window. A `LocalVec` holds
+  /// nothing else, so it has values on these budgets alone, and the
+  /// integrations that make or describe one are implemented on them.
+  #[cfg(all(
+    any(feature = "std", feature = "alloc"),
+    any(
+      feature = "serde",
+      feature = "borsh",
+      feature = "arbitrary",
+      feature = "quickcheck",
+      feature = "proptest",
+      feature = "schemars"
+    )
+  ))]
+  pub trait External {}
 }
 
 // Implements the class traits for a budget by the machine words of its handle,
@@ -101,7 +118,8 @@ pub(super) mod class {
 // hold a heap window, which freezes only as a unique vector prefix and only
 // with shared ownership. Three or more words freeze any heap window into an
 // external descriptor where shared ownership is available. With `alloc` or
-// `std` but without shared ownership, `freeze` refuses every heap window.
+// `std` but without shared ownership, `freeze` refuses every heap window. Only
+// three or more words hold an external window, which a `LocalVec` needs.
 macro_rules! class {
   (one, $size:ty) => {
     const _: () = assert!(<$size as InlineSize>::HANDLE_BYTES == size_of::<usize>());
@@ -118,6 +136,18 @@ macro_rules! class {
     impl class::Growable for $size {}
     #[cfg(any(packvec_atomic, not(any(feature = "std", feature = "alloc"))))]
     impl class::InfallibleFreeze for $size {}
+    #[cfg(all(
+      any(feature = "std", feature = "alloc"),
+      any(
+        feature = "serde",
+        feature = "borsh",
+        feature = "arbitrary",
+        feature = "quickcheck",
+        feature = "proptest",
+        feature = "schemars"
+      )
+    ))]
+    impl class::External for $size {}
   };
 }
 
