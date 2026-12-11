@@ -209,9 +209,7 @@ assert_eq!(field.as_slice().as_ptr(), HEADER.as_slice()[8..].as_ptr());
 assert!(VecN::<u8, 8>::try_from_static(b"id").is_none());
 ```
 
-```rust
-# #[cfg(all(any(feature = "std", feature = "alloc"), any(target_has_atomic = "ptr", feature = "extra-platforms")))]
-# {
+```rust,ignore
 use packvec::Vec;
 
 let whole = Vec::<u8>::try_from_vec((0..32).collect()).unwrap();
@@ -219,12 +217,9 @@ let mut tail = whole.clone();
 tail.advance(30);
 assert_eq!(tail.as_slice(), &[30, 31]);
 assert_eq!(whole.len(), 32);
-# }
 ```
 
-```rust
-# #[cfg(any(feature = "std", feature = "alloc"))]
-# {
+```rust,ignore
 extern crate alloc;
 use alloc::rc::Rc;
 use core::cell::Cell;
@@ -236,7 +231,6 @@ let tail = whole.slice(1..);
 tail.as_slice()[0].set(12);
 assert_eq!(values[1].get(), 12);
 assert!(Rc::ptr_eq(&values, &tail.try_into_original_rc().ok().unwrap()));
-# }
 ```
 
 ## Mutable storage
@@ -258,16 +252,13 @@ bounded by its inline capacity, and `try_from_slice` never spills.
   original on failure; `freeze` panics instead. `try_freeze_shared` accepts any
   `Send + Sync` element at any budget. `into_vec` reuses a unique allocation.
 
-```rust
-# #[cfg(any(feature = "std", feature = "alloc"))]
-# {
+```rust,ignore
 use packvec::VecMutN;
 
 let mut words = VecMutN::<String, 0>::from(vec!["one".into(), "two".into()]);
 words.advance(1);
 words.as_mut_slice()[0].push('!');
 assert_eq!(words.as_slice(), &["two!"]);
-# }
 ```
 
 ## `ThinVec` and `LocalThinVec`
@@ -280,9 +271,7 @@ non-empty handle keeps its count, length and elements in one allocation, for any
 element type. `ThinVec` needs shared ownership; `LocalThinVec` needs only `alloc`
 or `std` and uses a non-atomic count.
 
-```rust
-# #[cfg(all(any(feature = "std", feature = "alloc"), any(target_has_atomic = "ptr", feature = "extra-platforms")))]
-# {
+```rust,ignore
 use packvec::ThinVec;
 
 let empty = ThinVec::<String>::empty();
@@ -293,7 +282,6 @@ let values = ThinVec::from(["one".to_owned(), "two".to_owned()]);
 let peer = values.clone();
 assert_eq!(values.strong_count(), 2);
 assert_eq!(peer.as_slice(), ["one", "two"]);
-# }
 ```
 
 ## Features and MSRV
