@@ -39,10 +39,8 @@ tokens, keys, field names, protocol headers — and allocation pressure matters.
 
 ```toml
 [dependencies]
-packvec = { git = "https://github.com/al8n/packvec" }
+packvec = "0.1"
 ```
-
-`Cargo.toml` is at `0.0.0`: there is no crates.io release yet.
 
 ## Quick start
 
