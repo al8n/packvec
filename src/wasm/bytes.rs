@@ -109,7 +109,7 @@ impl WasmBytes {
   /// Decodes the visible bytes as UTF-8, returning an error if invalid.
   #[wasm_bindgen(js_name = "decodeUtf8")]
   pub fn decode_utf8(&self) -> Result<String, JsError> {
-    core::str::from_utf8(self.inner.as_slice())
+    crate::utf8::validate_utf8(self.inner.as_slice())
       .map(ToString::to_string)
       .map_err(JsError::from)
   }
@@ -500,7 +500,7 @@ impl WasmBytesMut {
   /// Decodes the visible bytes as UTF-8, returning an error if invalid.
   #[wasm_bindgen(js_name = "decodeUtf8")]
   pub fn decode_utf8(&self) -> Result<String, JsError> {
-    core::str::from_utf8(self.inner.as_slice())
+    crate::utf8::validate_utf8(self.inner.as_slice())
       .map(ToString::to_string)
       .map_err(JsError::from)
   }

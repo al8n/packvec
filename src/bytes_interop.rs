@@ -129,7 +129,7 @@ impl TryFrom<bytes::Bytes> for Utf8Bytes {
 
   #[inline]
   fn try_from(value: bytes::Bytes) -> Result<Self, Self::Error> {
-    if let Err(error) = core::str::from_utf8(value.as_ref()) {
+    if let Err(error) = crate::utf8::validate_utf8(value.as_ref()) {
       return Err(FromUtf8Error::new(value, error));
     }
     // SAFETY: `value.as_ref()` was just validated as UTF-8, and `Bytes::from` adopts those
@@ -146,7 +146,7 @@ impl TryFrom<bytes::BytesMut> for Utf8Bytes {
 
   #[inline]
   fn try_from(value: bytes::BytesMut) -> Result<Self, Self::Error> {
-    if let Err(error) = core::str::from_utf8(value.as_ref()) {
+    if let Err(error) = crate::utf8::validate_utf8(value.as_ref()) {
       return Err(FromUtf8Error::new(value, error));
     }
     // SAFETY: `value.as_ref()` was just validated as UTF-8, and `Bytes::from` freezes and

@@ -39,7 +39,10 @@ rustup toolchain install nightly --profile minimal --component miri --component 
 rustup override set nightly
 cargo miri setup
 
-export MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-disable-isolation -Zmiri-symbolic-alignment-check"
+# `-Zmiri-symbolic-alignment-check` is omitted: upstream `memchr` aligns slice pointers at runtime
+# with integer address masking before word/SIMD loads, which symbolic alignment rejects as a false
+# positive on 1-byte-aligned byte and string slices (e.g. via `serde_json`).
+export MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-disable-isolation"
 
 # Two passes, the two ends of the feature range: everything on, then nothing on. The second is the
 # core tier, where code gated on `not(feature = "std")` lives and `--all-features` never compiles

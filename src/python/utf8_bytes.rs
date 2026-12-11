@@ -178,26 +178,22 @@ impl PyUtf8Bytes {
   fn py_from_bytes_lossy(data: &Bound<'_, PyAny>) -> PyResult<Self> {
     if data
       .cast::<RawPyBytes>()
-      .is_ok_and(|raw_bytes| core::str::from_utf8(raw_bytes.as_bytes()).is_ok())
+      .is_ok_and(|raw_bytes| crate::utf8::validate_utf8(raw_bytes.as_bytes()).is_ok())
     {
       let raw = extract_vec_u8(data)?;
       return Utf8Bytes::from_utf8(raw).map(Self::new).map_err(Into::into);
     }
     let snapshot = py_readable_buffer_snapshot(data)?;
-    if core::str::from_utf8(&snapshot).is_ok() {
-      #[cfg(packvec_atomic)]
-      {
-        return Utf8Bytes::try_from(snapshot)
-          .map(Self::new)
-          .map_err(Into::into);
-      }
-      #[cfg(not(packvec_atomic))]
-      {
-        let valid = core::str::from_utf8(&snapshot).expect("checked valid UTF-8");
-        return Utf8Bytes::try_copy_from_str(valid)
-          .map(Self::new)
-          .map_err(Into::into);
-      }
+    #[cfg(packvec_atomic)]
+    let snapshot = match Utf8Bytes::try_from(snapshot) {
+      Ok(utf8) => return Ok(Self::new(utf8)),
+      Err(err) => err.into_bytes(),
+    };
+    #[cfg(not(packvec_atomic))]
+    if let Ok(valid) = crate::utf8::validate_utf8(&snapshot) {
+      return Utf8Bytes::try_copy_from_str(valid)
+        .map(Self::new)
+        .map_err(Into::into);
     }
     py_check_alloc(snapshot.len().saturating_mul(3))?;
     let replaced = String::from_utf8_lossy(&snapshot).into_owned();

@@ -2,8 +2,8 @@ use super::{
   ToUtf8Bytes, Utf8Buf, Utf8BufMut, Utf8Bytes, Utf8BytesMut, Utf8BytesMutN, Utf8BytesN, Utf8Vec,
 };
 use crate::{
-  Bytes, BytesMut, BytesMutN, InvalidCharBoundary, OutOfBounds, RangeOutOfBounds, TryPutError,
-  TryReserveError, Utf8EditError, Utf8FormatError, Utf8IndexError,
+  Bytes, BytesMut, BytesMutN, BytesN, FromBytesError, InvalidCharBoundary, OutOfBounds,
+  RangeOutOfBounds, TryPutError, TryReserveError, Utf8EditError, Utf8FormatError, Utf8IndexError,
 };
 use core::{
   borrow::Borrow,
@@ -317,11 +317,325 @@ fn error_values_expose_details_cleanly() {
   ));
 }
 
+const MULTIBYTE_UNIT_13: &[u8; 13] = b"a\xc3\xa9\xe4\xb8\xad\xf0\x9f\xa6\x80\xc3\x9f-";
+
+const fn build_ascii_64k() -> [u8; 65536] {
+  let mut buf = [0u8; 65536];
+  let mut i = 0;
+  while i < buf.len() {
+    buf[i] = b'!' + ((i % 94) as u8);
+    i += 1;
+  }
+  buf
+}
+
+const fn build_multibyte_64k() -> [u8; 65536] {
+  let mut buf = [b'x'; 65536];
+  let mut pos = 0;
+  while pos + MULTIBYTE_UNIT_13.len() <= buf.len() {
+    let mut j = 0;
+    while j < MULTIBYTE_UNIT_13.len() {
+      buf[pos + j] = MULTIBYTE_UNIT_13[j];
+      j += 1;
+    }
+    pos += MULTIBYTE_UNIT_13.len();
+  }
+  buf
+}
+
+static VALID_ASCII_64K: [u8; 65536] = build_ascii_64k();
+static VALID_MULTIBYTE_64K: [u8; 65536] = build_multibyte_64k();
+
+struct StackDisplay {
+  buf: [u8; 160],
+  len: usize,
+}
+
+impl StackDisplay {
+  const fn new() -> Self {
+    Self {
+      buf: [0; 160],
+      len: 0,
+    }
+  }
+
+  fn as_bytes(&self) -> &[u8] {
+    &self.buf[..self.len]
+  }
+}
+
+impl fmt::Write for StackDisplay {
+  fn write_str(&mut self, s: &str) -> fmt::Result {
+    let bytes = s.as_bytes();
+    let end = self.len.checked_add(bytes.len()).ok_or(fmt::Error)?;
+    if end > self.buf.len() {
+      return Err(fmt::Error);
+    }
+    self.buf[self.len..end].copy_from_slice(bytes);
+    self.len = end;
+    Ok(())
+  }
+}
+
+fn assert_utf8_error_parity(got: core::str::Utf8Error, expected: core::str::Utf8Error) {
+  assert_eq!(got.valid_up_to(), expected.valid_up_to());
+  assert_eq!(got.error_len(), expected.error_len());
+  assert_eq!(got, expected);
+  let mut got_disp = StackDisplay::new();
+  let mut exp_disp = StackDisplay::new();
+  write!(got_disp, "{got}").unwrap();
+  write!(exp_disp, "{expected}").unwrap();
+  assert_eq!(got_disp.as_bytes(), exp_disp.as_bytes());
+}
+
+fn assert_core_utf8_parity(bytes: &[u8]) {
+  let expected = core::str::from_utf8(bytes);
+  match (super::validate_utf8(bytes), expected) {
+    (Ok(got), Ok(exp)) => assert_eq!(got, exp),
+    (Err(got), Err(exp)) => assert_utf8_error_parity(got, exp),
+    (got, exp) => panic!("validate_utf8 mismatch: got {got:?}, expected {exp:?}"),
+  }
+
+  if let Some(raw) = Bytes::try_from_slice(bytes) {
+    match (Utf8Bytes::from_utf8(raw), expected) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(got), Err(exp)) => {
+        assert_eq!(got.as_bytes(), bytes);
+        assert_utf8_error_parity(got.utf8_error(), exp);
+      }
+      _ => panic!("Utf8Bytes::from_utf8 parity mismatch"),
+    }
+  }
+  if let Some(raw) = BytesMut::try_from_slice(bytes) {
+    match (Utf8BytesMut::from_utf8(raw), expected) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(got), Err(exp)) => {
+        assert_eq!(got.as_bytes(), bytes);
+        assert_utf8_error_parity(got.utf8_error(), exp);
+      }
+      _ => panic!("Utf8BytesMut::from_utf8 parity mismatch"),
+    }
+  }
+
+  if let Some(raw) = BytesN::<256>::try_from_slice(bytes) {
+    match (Utf8BytesN::<256>::from_utf8(raw), expected) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(got), Err(exp)) => {
+        assert_eq!(got.as_bytes(), bytes);
+        assert_utf8_error_parity(got.utf8_error(), exp);
+      }
+      _ => panic!("Utf8BytesN::<256>::from_utf8 parity mismatch"),
+    }
+    match (Utf8BytesN::<256>::try_from(bytes), expected) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(FromBytesError::InvalidUtf8(got)), Err(exp)) => assert_utf8_error_parity(got, exp),
+      (got, exp) => panic!("Utf8BytesN::<256>::try_from mismatch: got {got:?}, expected {exp:?}"),
+    }
+  }
+  if let Some(raw) = BytesMutN::<256>::try_from_slice(bytes) {
+    match (Utf8BytesMutN::<256>::from_utf8(raw), expected) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(got), Err(exp)) => {
+        assert_eq!(got.as_bytes(), bytes);
+        assert_utf8_error_parity(got.utf8_error(), exp);
+      }
+      _ => panic!("Utf8BytesMutN::<256>::from_utf8 parity mismatch"),
+    }
+    match (Utf8BytesMutN::<256>::try_from(bytes), expected) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(FromBytesError::InvalidUtf8(got)), Err(exp)) => assert_utf8_error_parity(got, exp),
+      (got, exp) => {
+        panic!("Utf8BytesMutN::<256>::try_from mismatch: got {got:?}, expected {exp:?}")
+      }
+    }
+  }
+
+  if let Err(exp) = expected {
+    match Utf8Bytes::try_from(bytes) {
+      Err(FromBytesError::InvalidUtf8(got)) => assert_utf8_error_parity(got, exp),
+      other => panic!("expected InvalidUtf8 from Utf8Bytes::try_from, got {other:?}"),
+    }
+    match Utf8BytesMut::try_from(bytes) {
+      Err(FromBytesError::InvalidUtf8(got)) => assert_utf8_error_parity(got, exp),
+      other => panic!("expected InvalidUtf8 from Utf8BytesMut::try_from, got {other:?}"),
+    }
+  }
+}
+
+fn fill_multibyte_slice(dst: &mut [u8]) {
+  dst.fill(b'x');
+  let mut pos = 0;
+  while pos + MULTIBYTE_UNIT_13.len() <= dst.len() {
+    dst[pos..pos + MULTIBYTE_UNIT_13.len()].copy_from_slice(MULTIBYTE_UNIT_13);
+    pos += MULTIBYTE_UNIT_13.len();
+  }
+}
+
+#[test]
+fn validate_utf8_and_handle_parity_across_sizes_lanes_and_error_classes() {
+  // Empty and 1..=64B inline / SIMD-threshold ASCII and multibyte payloads.
+  // Under Miri (`simdutf8` is disabled), test representative inline and word/lane boundaries
+  // up to 256B instead of interpreting multi-kilobyte and 64 KiB loops byte-by-byte.
+  assert_core_utf8_parity(b"");
+  let mut multibyte_buf = [0u8; 1024];
+  if cfg!(miri) {
+    for len in [1_usize, 2, 3, 4, 7, 8, 15, 16, 23, 24, 31, 32, 63, 64] {
+      assert_core_utf8_parity(&VALID_ASCII_64K[..len]);
+      fill_multibyte_slice(&mut multibyte_buf[..len]);
+      assert_core_utf8_parity(&multibyte_buf[..len]);
+    }
+  } else {
+    for len in 1..=64 {
+      assert_core_utf8_parity(&VALID_ASCII_64K[..len]);
+      fill_multibyte_slice(&mut multibyte_buf[..len]);
+      assert_core_utf8_parity(&multibyte_buf[..len]);
+    }
+  }
+
+  // 65B, 128B, 1 KiB, and 64 KiB ASCII and multibyte payloads (including static Bytes).
+  let medium_lens: &[usize] = if cfg!(miri) {
+    &[65, 128, 256]
+  } else {
+    &[65, 128, 252, 1024]
+  };
+  for &len in medium_lens {
+    assert_core_utf8_parity(&VALID_ASCII_64K[..len]);
+    fill_multibyte_slice(&mut multibyte_buf[..len]);
+    assert_core_utf8_parity(&multibyte_buf[..len]);
+  }
+  let static_ascii = if cfg!(miri) {
+    &VALID_ASCII_64K[..256]
+  } else {
+    &VALID_ASCII_64K[..]
+  };
+  let static_multibyte = if cfg!(miri) {
+    &VALID_MULTIBYTE_64K[..MULTIBYTE_UNIT_13.len() * 19]
+  } else {
+    &VALID_MULTIBYTE_64K[..]
+  };
+  assert_eq!(
+    super::validate_utf8(static_ascii).unwrap().len(),
+    static_ascii.len()
+  );
+  assert_eq!(
+    super::validate_utf8(static_multibyte).unwrap().len(),
+    static_multibyte.len()
+  );
+  assert_eq!(
+    Utf8Bytes::from_utf8(Bytes::from_static(static_ascii))
+      .unwrap()
+      .len(),
+    static_ascii.len()
+  );
+  assert_eq!(
+    Utf8Bytes::from_utf8(Bytes::from_static(static_multibyte))
+      .unwrap()
+      .len(),
+    static_multibyte.len()
+  );
+
+  // Multibyte 2B, 3B, and 4B scalars straddling 16B, 32B, and 64B SIMD lane boundaries.
+  let scalars: [&[u8]; 3] = [
+    "\u{00E9}".as_bytes(),
+    "\u{4E2D}".as_bytes(),
+    "\u{1F980}".as_bytes(),
+  ];
+  let boundaries: &[usize] = if cfg!(miri) {
+    &[16, 64]
+  } else {
+    &[16, 32, 64, 128]
+  };
+  for &boundary in boundaries {
+    for scalar in scalars {
+      for delta in 0..=scalar.len() {
+        let start = boundary - delta;
+        let total = (boundary + 64).max(96);
+        let mut lane_buf = [b'a'; 192];
+        lane_buf[start..start + scalar.len()].copy_from_slice(scalar);
+        assert_core_utf8_parity(&lane_buf[..total]);
+
+        // Corrupt each byte of the lane-straddling scalar in turn.
+        for corrupt_idx in 0..scalar.len() {
+          let mut broken = lane_buf;
+          broken[start + corrupt_idx] = if corrupt_idx == 0 { 0x80 } else { b'Z' };
+          assert_core_utf8_parity(&broken[..total]);
+        }
+      }
+    }
+  }
+
+  // Malformed UTF-8 taxonomy: truncated sequences, overlong 2B/3B/4B encodings, UTF-16 surrogates,
+  // out-of-range > U+10FFFF sequences, and unexpected/invalid continuation bytes.
+  let malformed_sequences: [&[u8]; 30] = [
+    // Truncated 2B / 3B / 4B leads
+    &[0xC3],
+    &[0xE4],
+    &[0xE4, 0xB8],
+    &[0xF0],
+    &[0xF0, 0x9F],
+    &[0xF0, 0x9F, 0xA6],
+    // Overlong 2B, 3B, and 4B encodings
+    &[0xC0, 0x80],
+    &[0xC1, 0xBF],
+    &[0xE0, 0x80, 0x80],
+    &[0xE0, 0x9F, 0xBF],
+    &[0xF0, 0x80, 0x80, 0x80],
+    &[0xF0, 0x8F, 0xBF, 0xBF],
+    // UTF-16 surrogates U+D800..=U+DFFF
+    &[0xED, 0xA0, 0x80],
+    &[0xED, 0xAF, 0xBF],
+    &[0xED, 0xB0, 0x80],
+    &[0xED, 0xBF, 0xBF],
+    // Out-of-range > U+10FFFF and invalid high leads
+    &[0xF4, 0x90, 0x80, 0x80],
+    &[0xF5, 0x80, 0x80, 0x80],
+    &[0xF7, 0xBF, 0xBF, 0xBF],
+    &[0xF8],
+    &[0xFE],
+    &[0xFF],
+    // Lone / invalid continuation bytes
+    &[0x80],
+    &[0xBF],
+    &[0xC3, 0x20],
+    &[0xC3, 0x7F],
+    &[0xE4, 0x20, 0xAD],
+    &[0xE4, 0xB8, 0x20],
+    &[0xF0, 0x20, 0xA6, 0x80],
+    &[0xF0, 0x9F, 0xA6, 0x20],
+  ];
+
+  let offsets: &[usize] = if cfg!(miri) {
+    &[0, 15, 16, 63, 64]
+  } else {
+    &[0, 1, 14, 15, 16, 30, 31, 32, 62, 63, 64, 65, 127, 128]
+  };
+  for seq in malformed_sequences {
+    for &offset in offsets {
+      let mut scratch = [b'a'; 200];
+      // At EOF (exposes `error_len() == None` on truncated multi-byte leads).
+      let eof_len = offset + seq.len();
+      scratch[offset..eof_len].copy_from_slice(seq);
+      assert_core_utf8_parity(&scratch[..eof_len]);
+
+      // Followed by ASCII tail inside >= 80B buffer so SIMD lane validation runs first.
+      let simd_len = (eof_len + 16).max(80);
+      for b in &mut scratch[eof_len..simd_len] {
+        *b = b'z';
+      }
+      assert_core_utf8_parity(&scratch[..simd_len]);
+
+      // Followed immediately by another valid 2-byte sequence to test `error_len()` resync.
+      scratch[eof_len] = 0xC3;
+      scratch[eof_len + 1] = 0xA9;
+      assert_core_utf8_parity(&scratch[..simd_len]);
+    }
+  }
+}
+
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod alloc_tests {
   use super::super::StrExt;
   use super::*;
-  use crate::BytesN;
   use std::{format, string::String, vec::Vec as StdVec};
 
   #[test]
@@ -347,9 +661,10 @@ mod alloc_tests {
       assert_eq!(valid.as_bytes().as_ptr(), valid_heap_ptr);
     }
 
+    const WORD: usize = core::mem::size_of::<usize>();
     assert!(
-      Utf8BytesN::<8>::try_from_utf8_lossy(
-        BytesN::<8>::try_from_slice(&[0xff, 0xff, 0xff]).unwrap(),
+      Utf8BytesN::<WORD>::try_from_utf8_lossy(
+        BytesN::<WORD>::try_from_slice(&[0xff, 0xff, 0xff]).unwrap(),
       )
       .is_err()
     );
@@ -418,6 +733,152 @@ mod alloc_tests {
     assert!(core::str::from_utf8(mid.as_bytes()).is_ok());
     left.unsplit(mid);
     assert_eq!(left.as_str(), "hello, 🦀 world!".repeat(4));
+  }
+
+  fn check_alloc_utf8_case(bytes: &[u8]) {
+    let expected = core::str::from_utf8(bytes);
+    let expected_lossy = String::from_utf8_lossy(bytes);
+
+    let raw_mut = BytesMut::from(bytes);
+    let raw_mut_ptr = raw_mut.as_ptr();
+    let keep_mut_ptr = bytes.len() > BytesMut::INLINE_CAPACITY;
+    match (Utf8BytesMut::from_utf8(raw_mut), expected) {
+      (Ok(got), Ok(exp)) => {
+        assert_eq!(got.as_str(), exp);
+        if keep_mut_ptr {
+          assert_eq!(got.as_bytes().as_ptr(), raw_mut_ptr);
+        }
+      }
+      (Err(got), Err(exp)) => {
+        assert_eq!(got.as_bytes(), bytes);
+        assert_utf8_error_parity(got.utf8_error(), exp);
+        assert_eq!(format!("{}", got.utf8_error()), format!("{exp}"));
+      }
+      _ => panic!("Utf8BytesMut::from_utf8 parity mismatch"),
+    }
+
+    match (Utf8BytesMut::try_from(bytes), expected) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(FromBytesError::InvalidUtf8(got)), Err(exp)) => {
+        assert_utf8_error_parity(got, exp);
+        assert_eq!(format!("{got}"), format!("{exp}"));
+      }
+      (got, exp) => panic!("Utf8BytesMut::try_from(&[u8]) mismatch: {got:?} vs {exp:?}"),
+    }
+
+    match (Utf8BytesMut::try_from(bytes.to_vec()), expected) {
+      (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+      (Err(got), Err(exp)) => {
+        assert_eq!(got.as_bytes(), bytes);
+        assert_utf8_error_parity(got.utf8_error(), exp);
+      }
+      _ => panic!("Utf8BytesMut::try_from(Vec<u8>) mismatch"),
+    }
+
+    let lossy_in = BytesMut::from(bytes);
+    let lossy_ptr = lossy_in.as_ptr();
+    let lossy_mut = Utf8BytesMut::try_from_utf8_lossy(lossy_in).unwrap();
+    assert_eq!(lossy_mut.as_str(), expected_lossy.as_ref());
+    if expected.is_ok() && keep_mut_ptr {
+      assert_eq!(lossy_mut.as_bytes().as_ptr(), lossy_ptr);
+    }
+
+    #[cfg(packvec_atomic)]
+    {
+      let raw = Bytes::copy_from_slice(bytes);
+      let raw_ptr = raw.as_ptr();
+      let keep_ptr = bytes.len() > Bytes::INLINE_CAPACITY;
+      match (Utf8Bytes::from_utf8(raw), expected) {
+        (Ok(got), Ok(exp)) => {
+          assert_eq!(got.as_str(), exp);
+          if keep_ptr {
+            assert_eq!(got.as_bytes().as_ptr(), raw_ptr);
+          }
+        }
+        (Err(got), Err(exp)) => {
+          assert_eq!(got.as_bytes(), bytes);
+          assert_utf8_error_parity(got.utf8_error(), exp);
+          assert_eq!(format!("{}", got.utf8_error()), format!("{exp}"));
+        }
+        _ => panic!("Utf8Bytes::from_utf8 parity mismatch"),
+      }
+
+      match (Utf8Bytes::try_from(bytes), expected) {
+        (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+        (Err(FromBytesError::InvalidUtf8(got)), Err(exp)) => {
+          assert_utf8_error_parity(got, exp);
+        }
+        (got, exp) => panic!("Utf8Bytes::try_from(&[u8]) mismatch: {got:?} vs {exp:?}"),
+      }
+
+      match (Utf8Bytes::try_from(bytes.to_vec()), expected) {
+        (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+        (Err(got), Err(exp)) => {
+          assert_eq!(got.as_bytes(), bytes);
+          assert_utf8_error_parity(got.utf8_error(), exp);
+        }
+        _ => panic!("Utf8Bytes::try_from(Vec<u8>) mismatch"),
+      }
+
+      match (Utf8Vec::<typenum::U0>::try_from(bytes.to_vec()), expected) {
+        (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
+        (Err(got), Err(exp)) => {
+          assert_eq!(got.as_bytes(), bytes);
+          assert_utf8_error_parity(got.utf8_error(), exp);
+        }
+        _ => panic!("Utf8Vec::<U0>::try_from(Vec<u8>) mismatch"),
+      }
+
+      let lossy_ro_in = Bytes::copy_from_slice(bytes);
+      let lossy_ro_ptr = lossy_ro_in.as_ptr();
+      let lossy_ro = Utf8Bytes::try_from_utf8_lossy(lossy_ro_in).unwrap();
+      assert_eq!(lossy_ro.as_str(), expected_lossy.as_ref());
+      if expected.is_ok() && keep_ptr {
+        assert_eq!(lossy_ro.as_bytes().as_ptr(), lossy_ro_ptr);
+      }
+    }
+  }
+
+  #[test]
+  fn heap_and_lossy_utf8_validation_parity_up_to_64k() {
+    let valid_lens: &[usize] = if cfg!(miri) {
+      &[0, 16, 31, 63, 64, 65, 128, 247, 256]
+    } else {
+      &[0, 16, 30, 31, 63, 64, 65, 128, 1024, 65536]
+    };
+    for &len in valid_lens {
+      check_alloc_utf8_case(&VALID_ASCII_64K[..len]);
+      check_alloc_utf8_case(&VALID_MULTIBYTE_64K[..len]);
+    }
+
+    // Large 1 KiB and 64 KiB malformed inputs at front, lane boundaries, middle, and EOF
+    // (scaled to <= 256B under Miri where simdutf8 is disabled).
+    let malformed_cases: &[(usize, usize, &[u8])] = if cfg!(miri) {
+      &[
+        (128_usize, 0_usize, &[0xFF_u8][..]),
+        (128, 63, &[0xE4, 0xB8]),
+        (256, 0, &[0xC0, 0x80]),
+        (256, 63, &[0xF4, 0x90, 0x80, 0x80]),
+        (256, 127, &[0xED, 0xBF, 0xBF]),
+        (256, 253, &[0xF0, 0x9F, 0xA6]),
+      ]
+    } else {
+      &[
+        (1024_usize, 0_usize, &[0xFF_u8][..]),
+        (1024, 63, &[0xE4, 0xB8]),
+        (1024, 511, &[0xED, 0xA0, 0x80]),
+        (1024, 1022, &[0xF0, 0x9F]),
+        (65536, 0, &[0xC0, 0x80]),
+        (65536, 63, &[0xF4, 0x90, 0x80, 0x80]),
+        (65536, 32767, &[0xED, 0xBF, 0xBF]),
+        (65536, 65533, &[0xF0, 0x9F, 0xA6]),
+      ]
+    };
+    for &(len, offset, bad) in malformed_cases {
+      let mut payload = VALID_ASCII_64K[..len].to_vec();
+      payload[offset..offset + bad.len()].copy_from_slice(bad);
+      check_alloc_utf8_case(&payload);
+    }
   }
 }
 

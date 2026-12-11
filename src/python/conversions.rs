@@ -524,7 +524,7 @@ impl<S: WritableSize<u8>> TryFrom<&Bound<'_, RawPyBytes>> for Utf8VecMut<S> {
   fn try_from(py_bytes: &Bound<'_, RawPyBytes>) -> Result<Self, Self::Error> {
     let py = py_bytes.py();
     let slice = py_bytes.as_bytes();
-    let text = core::str::from_utf8(slice)
+    let text = crate::utf8::validate_utf8(slice)
       .map_err(|err| PyUnicodeDecodeError::new_err_from_utf8(py, slice, err))?;
     let max_len = if VecMut::<u8, S>::GROWS {
       isize::MAX as usize

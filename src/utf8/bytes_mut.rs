@@ -142,13 +142,17 @@ impl<S: InlineSize> Utf8VecMut<S> {
   /// Validates an owned mutable byte buffer as UTF-8 without copying or losing
   /// its capacity.
   ///
+  /// When the `simdutf8` feature is enabled, valid byte slices are checked with
+  /// SIMD acceleration while malformed inputs still produce the exact
+  /// [`core::str::Utf8Error`].
+  ///
   /// # Errors
   ///
   /// Returns [`FromUtf8Error`] carrying the untouched `bytes` and the
   /// underlying [`core::str::Utf8Error`] if validation fails.
   #[inline]
   pub fn from_utf8(bytes: VecMut<u8, S>) -> Result<Self, FromUtf8Error<VecMut<u8, S>>> {
-    match core::str::from_utf8(bytes.as_slice()) {
+    match super::validate_utf8(bytes.as_slice()) {
       Ok(_) => Ok(Self { inner: bytes }),
       Err(error) => Err(FromUtf8Error::new(bytes, error)),
     }
@@ -1308,7 +1312,7 @@ impl<S: WritableSize<u8> + class::Growable> TryFrom<StdVec<u8>> for Utf8VecMut<S
   type Error = FromUtf8Error<StdVec<u8>>;
 
   fn try_from(bytes: StdVec<u8>) -> Result<Self, Self::Error> {
-    match core::str::from_utf8(&bytes) {
+    match super::validate_utf8(&bytes) {
       Ok(_) => Ok(Self::from(
         // SAFETY: Validated as UTF-8 immediately above.
         unsafe { String::from_utf8_unchecked(bytes) },
@@ -1332,7 +1336,7 @@ impl<S: WritableSize<u8>> TryFrom<&[u8]> for Utf8VecMut<S> {
 
   #[inline]
   fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
-    let s = core::str::from_utf8(bytes)?;
+    let s = super::validate_utf8(bytes)?;
     Ok(Self::try_copy_from_str(s)?)
   }
 }
