@@ -4,8 +4,8 @@ use core::{
 };
 
 use super::{
-  ByteIterator, CharIterator, FromJsStringError, InvalidUtf16, InvalidUtf16Scalar, WasmBytes,
-  WasmBytesMut, WasmUtf8Bytes, WasmUtf8BytesMut,
+  ByteIterator, CharIterator, FromJsStringError, FromUint8ArrayError, FromUint8ArrayUtf8Error,
+  InvalidUtf16, InvalidUtf16Scalar, WasmBytes, WasmBytesMut, WasmUtf8Bytes, WasmUtf8BytesMut,
   alloc::{format, string::String, string::ToString, vec::Vec as AllocVec},
   decode_utf16_scalar, utf8_vec_from_utf16_units, utf8_vec_mut_from_utf16_units, validate_utf16,
 };
@@ -130,31 +130,17 @@ fn utf16_to_utf8_handles_inline_heap_and_bounded_budgets() {
     let text: String = "a".repeat(cap);
     let units = encode_utf16(&text);
 
-    let mut fast_called = false;
-    let imm = utf8_vec_from_utf16_units::<<[u8; N] as AssocInlineSize>::Size>(
-      units.len(),
-      |i| units[i],
-      || {
-        fast_called = true;
-        None
-      },
-    )
-    .unwrap();
-    assert!(!fast_called);
+    let imm =
+      utf8_vec_from_utf16_units::<<[u8; N] as AssocInlineSize>::Size>(units.len(), |i| units[i])
+        .unwrap();
     assert_eq!(imm.as_str(), text.as_str());
     assert!(imm.as_inner().is_inline_storage());
 
-    let mut fast_mut_called = false;
-    let mutable = utf8_vec_mut_from_utf16_units::<<[u8; N] as AssocInlineSize>::Size>(
-      units.len(),
-      |i| units[i],
-      || {
-        fast_mut_called = true;
-        None
-      },
-    )
-    .unwrap();
-    assert!(!fast_mut_called);
+    let mutable =
+      utf8_vec_mut_from_utf16_units::<<[u8; N] as AssocInlineSize>::Size>(units.len(), |i| {
+        units[i]
+      })
+      .unwrap();
     assert_eq!(mutable.as_str(), text.as_str());
     assert!(mutable.as_inner().is_inline_storage());
   }
@@ -170,12 +156,11 @@ fn utf16_to_utf8_handles_inline_heap_and_bounded_budgets() {
   let too_long: String = "x".repeat(one_word_cap + 1);
   let too_long_units = encode_utf16(&too_long);
 
-  let imm_err = utf8_vec_from_utf16_units::<<[u8; WORD] as AssocInlineSize>::Size>(
-    too_long_units.len(),
-    |i| too_long_units[i],
-    || None,
-  )
-  .unwrap_err();
+  let imm_err =
+    utf8_vec_from_utf16_units::<<[u8; WORD] as AssocInlineSize>::Size>(too_long_units.len(), |i| {
+      too_long_units[i]
+    })
+    .unwrap_err();
   assert!(imm_err.is_capacity());
   assert_eq!(
     imm_err.capacity_error(),
@@ -188,7 +173,6 @@ fn utf16_to_utf8_handles_inline_heap_and_bounded_budgets() {
   let mut_err = utf8_vec_mut_from_utf16_units::<<[u8; WORD] as AssocInlineSize>::Size>(
     too_long_units.len(),
     |i| too_long_units[i],
-    || None,
   )
   .unwrap_err();
   assert!(mut_err.is_capacity());
@@ -202,23 +186,15 @@ fn utf16_to_utf8_handles_inline_heap_and_bounded_budgets() {
 
   // Surrogate errors take precedence even on a zero-inline handle.
   let bad_units = [0x0061_u16, 0xD800];
-  let bad_imm = utf8_vec_from_utf16_units::<typenum::U0>(
-    bad_units.len(),
-    |i| bad_units[i],
-    || Some(String::from("ignored")),
-  )
-  .unwrap_err();
+  let bad_imm =
+    utf8_vec_from_utf16_units::<typenum::U0>(bad_units.len(), |i| bad_units[i]).unwrap_err();
   assert_eq!(
     bad_imm,
     FromJsStringError::InvalidUtf16(InvalidUtf16::new(1, 0xD800))
   );
 
-  let bad_mut = utf8_vec_mut_from_utf16_units::<typenum::U0>(
-    bad_units.len(),
-    |i| bad_units[i],
-    || Some(String::from("ignored")),
-  )
-  .unwrap_err();
+  let bad_mut =
+    utf8_vec_mut_from_utf16_units::<typenum::U0>(bad_units.len(), |i| bad_units[i]).unwrap_err();
   assert_eq!(
     bad_mut,
     FromJsStringError::InvalidUtf16(InvalidUtf16::new(1, 0xD800))
@@ -229,21 +205,10 @@ fn utf16_to_utf8_handles_inline_heap_and_bounded_budgets() {
     let long_text = "🚀🦀 packvec wasm ".repeat(12);
     let long_units = encode_utf16(&long_text);
 
-    // Fallback UTF-16 decoder path (`fast_string` returns `None`).
     let imm_decoded =
-      utf8_vec_from_utf16_units::<crate::DefaultSize>(long_units.len(), |i| long_units[i], || None)
-        .unwrap();
+      utf8_vec_from_utf16_units::<crate::DefaultSize>(long_units.len(), |i| long_units[i]).unwrap();
     assert_eq!(imm_decoded.as_str(), long_text);
     assert!(!imm_decoded.as_inner().is_inline_storage());
-
-    // Fast string adoption path (`fast_string` returns `Some`).
-    let imm_fast = utf8_vec_from_utf16_units::<crate::DefaultSize>(
-      long_units.len(),
-      |i| long_units[i],
-      || Some(long_text.clone()),
-    )
-    .unwrap();
-    assert_eq!(imm_fast.as_str(), long_text);
   }
 
   #[cfg(any(feature = "std", feature = "alloc"))]
@@ -251,22 +216,11 @@ fn utf16_to_utf8_handles_inline_heap_and_bounded_budgets() {
     let long_text = "🚀🦀 mutable wasm ".repeat(12);
     let long_units = encode_utf16(&long_text);
 
-    let mut_decoded = utf8_vec_mut_from_utf16_units::<crate::DefaultSize>(
-      long_units.len(),
-      |i| long_units[i],
-      || None,
-    )
-    .unwrap();
+    let mut_decoded =
+      utf8_vec_mut_from_utf16_units::<crate::DefaultSize>(long_units.len(), |i| long_units[i])
+        .unwrap();
     assert_eq!(mut_decoded.as_str(), long_text);
     assert!(!mut_decoded.as_inner().is_inline_storage());
-
-    let mut_fast = utf8_vec_mut_from_utf16_units::<crate::DefaultSize>(
-      long_units.len(),
-      |i| long_units[i],
-      || Some(long_text.clone()),
-    )
-    .unwrap();
-    assert_eq!(mut_fast.as_str(), long_text);
   }
 }
 
@@ -345,6 +299,62 @@ fn error_types_display_source_and_predicates() {
     Some(TryReserveError::CapacityOverflow)
   );
 
+  let js_invalid = FromJsStringError::InvalidJsString;
+  assert!(js_invalid.is_invalid_js_string());
+  assert!(!js_invalid.is_invalid_utf16());
+  assert!(!js_invalid.is_capacity());
+  assert_eq!(js_invalid.invalid_utf16(), None);
+  assert_eq!(js_invalid.capacity_error(), None);
+  assert_eq!(js_invalid.try_unwrap_invalid_utf16(), Err(js_invalid));
+  assert_eq!(js_invalid.try_unwrap_capacity(), Err(js_invalid));
+  assert!(js_invalid.source().is_none());
+  assert!(js_invalid.to_string().contains("string"));
+
+  let u8_invalid = FromUint8ArrayError::InvalidUint8Array;
+  assert!(u8_invalid.is_invalid_uint8_array());
+  assert!(!u8_invalid.is_capacity());
+  assert_eq!(u8_invalid.capacity_error(), None);
+  assert_eq!(u8_invalid.try_unwrap_capacity(), Err(u8_invalid));
+  assert!(u8_invalid.source().is_none());
+  assert_eq!(u8_invalid.to_string(), "expected a Uint8Array");
+
+  let u8_cap = FromUint8ArrayError::from(put_err);
+  assert!(u8_cap.is_capacity());
+  assert!(!u8_cap.is_invalid_uint8_array());
+  assert_eq!(
+    u8_cap.capacity_error(),
+    Some(TryReserveError::Bounded(put_err))
+  );
+  assert_eq!(
+    u8_cap.try_unwrap_capacity(),
+    Ok(TryReserveError::Bounded(put_err))
+  );
+  assert_eq!(u8_cap.unwrap_capacity(), TryReserveError::Bounded(put_err));
+  assert!(u8_cap.source().is_some());
+
+  let u8_utf8_invalid = FromUint8ArrayUtf8Error::from(u8_invalid);
+  assert!(u8_utf8_invalid.is_invalid_uint8_array());
+  assert!(!u8_utf8_invalid.is_invalid_utf8());
+  assert!(!u8_utf8_invalid.is_capacity());
+  assert_eq!(u8_utf8_invalid.utf8_error(), None);
+  assert_eq!(u8_utf8_invalid.capacity_error(), None);
+  assert!(u8_utf8_invalid.source().is_none());
+
+  let bad_utf8 = core::str::from_utf8(core::hint::black_box(&[0xFF][..])).unwrap_err();
+  let u8_utf8_err = FromUint8ArrayUtf8Error::from(bad_utf8);
+  assert!(u8_utf8_err.is_invalid_utf8());
+  assert_eq!(u8_utf8_err.utf8_error(), Some(bad_utf8));
+  assert_eq!(u8_utf8_err.try_unwrap_invalid_utf8(), Ok(bad_utf8));
+  assert_eq!(u8_utf8_err.unwrap_invalid_utf8(), bad_utf8);
+  assert!(u8_utf8_err.source().is_some());
+
+  let u8_utf8_cap = FromUint8ArrayUtf8Error::from(u8_cap);
+  assert!(u8_utf8_cap.is_capacity());
+  assert_eq!(
+    u8_utf8_cap.unwrap_capacity(),
+    TryReserveError::Bounded(put_err)
+  );
+
   #[cfg(feature = "std")]
   {
     let io1 = std::io::Error::from(utf16_err);
@@ -353,6 +363,10 @@ fn error_types_display_source_and_predicates() {
     assert_eq!(io2.kind(), std::io::ErrorKind::InvalidInput);
     let io3 = std::io::Error::from(js_cap);
     assert_eq!(io3.kind(), std::io::ErrorKind::InvalidInput);
+    let io4 = std::io::Error::from(u8_cap);
+    assert_eq!(io4.kind(), std::io::ErrorKind::InvalidInput);
+    let io5 = std::io::Error::from(u8_utf8_cap);
+    assert_eq!(io5.kind(), std::io::ErrorKind::InvalidInput);
   }
 }
 
@@ -423,8 +437,9 @@ fn wasm_bytes_and_bytes_mut_pure_rust_operations() {
   let mut left = mutable.split_to(4).unwrap();
   assert_eq!(left.as_slice(), b"ello");
   assert_eq!(mutable.as_slice(), b"!!");
-  left.unsplit(mutable).unwrap();
+  left.unsplit(&mut mutable).unwrap();
   assert_eq!(left.as_slice(), b"ello!!");
+  assert!(mutable.is_empty());
 
   let sub = left.slice(0, 4).unwrap();
   assert_eq!(sub.as_slice(), b"ello");
@@ -668,17 +683,18 @@ fn wasm_utf8_bytes_and_utf8_bytes_mut_pure_rust_operations() {
   assert_eq!(lossy_mut.as_str(), "\u{FFFD}");
 
   let mut m2 = WasmUtf8BytesMut::from_bytes("ab🚀cd".as_bytes()).unwrap();
-  let m_left = m2.split_to_bytes(2).unwrap();
+  let mut m_left = m2.split_to_bytes(2).unwrap();
   assert_eq!(m_left.as_str(), "ab");
-  let m_right = m2.split_off_bytes(4).unwrap();
+  let mut m_right = m2.split_off_bytes(4).unwrap();
   assert_eq!(m2.as_str(), "🚀");
   assert_eq!(m_right.as_str(), "cd");
 
   let mut joined = WasmUtf8BytesMut::new();
-  joined.unsplit(m_left).unwrap();
-  joined.unsplit(m2).unwrap();
-  joined.unsplit(m_right).unwrap();
+  joined.unsplit(&mut m_left).unwrap();
+  joined.unsplit(&mut m2).unwrap();
+  joined.unsplit(&mut m_right).unwrap();
   assert_eq!(joined.as_str(), "ab🚀cd");
+  assert!(m_left.is_empty() && m2.is_empty() && m_right.is_empty());
 
   let m_slice = joined.slice_bytes(2, 6).unwrap();
   assert_eq!(m_slice.as_str(), "🚀");
@@ -732,4 +748,6 @@ fn wasm_wrappers_and_errors_are_unwind_safe() {
   assert_unwind_safe::<InvalidUtf16>();
   assert_unwind_safe::<InvalidUtf16Scalar>();
   assert_unwind_safe::<FromJsStringError>();
+  assert_unwind_safe::<FromUint8ArrayError>();
+  assert_unwind_safe::<FromUint8ArrayUtf8Error>();
 }

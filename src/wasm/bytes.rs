@@ -1,14 +1,13 @@
 use super::{
-  alloc::{
-    string::{String, ToString},
-    vec::Vec,
-  },
+  alloc::{string::String, vec::Vec},
+  append_uint8_array, ensure_js_string,
   iter::ByteIterator,
+  js_i64, js_int_range, js_u64, js_usize, try_vec_from_uint8_array, try_vec_mut_from_uint8_array,
 };
-use js_sys::JsString;
+use js_sys::{BigInt, JsString, Uint8Array};
 use wasm_bindgen::prelude::*;
 
-use crate::{Buf, BufMut, Bytes, BytesMut, TryPutError, try_checked_range};
+use crate::{Buf, BufMut, Bytes, BytesMut, TryPutError, TryReserveError, try_checked_range};
 
 /// Concrete `#[wasm_bindgen]` wrapper around [`Bytes`], exported to JavaScript
 /// under the class name `Bytes`.
@@ -48,6 +47,88 @@ impl WasmBytes {
   pub fn as_slice(&self) -> &[u8] {
     self.inner.as_slice()
   }
+
+  /// Copies a byte slice into a new `Bytes` handle, using inline storage when
+  /// it fits.
+  pub fn from_bytes(data: &[u8]) -> Result<WasmBytes, JsError> {
+    Bytes::try_copy_from_slice(data)
+      .map(Self::from_inner)
+      .map_err(JsError::from)
+  }
+
+  /// Copies the visible bytes into a new byte vector.
+  pub fn to_bytes(&self) -> Vec<u8> {
+    self.inner.as_slice().to_vec()
+  }
+
+  /// Advances the read cursor by `cnt` bytes, leaving `self` unchanged on
+  /// out-of-bounds error.
+  pub fn advance(&mut self, cnt: usize) -> Result<(), JsError> {
+    self.inner.try_advance(cnt).map_err(JsError::from)
+  }
+
+  /// Shortens the visible window to at most `new_len` bytes.
+  pub fn truncate(&mut self, new_len: usize) {
+    self.inner.truncate(new_len);
+  }
+
+  /// Splits at `at`, returning `[0, at)` and retaining `[at, len)` in `self`.
+  pub fn split_to(&mut self, at: usize) -> Result<WasmBytes, JsError> {
+    self
+      .inner
+      .try_split_to(at)
+      .map(Self::from_inner)
+      .map_err(JsError::from)
+  }
+
+  /// Splits at `at`, returning `[at, len)` and retaining `[0, at)` in `self`.
+  pub fn split_off(&mut self, at: usize) -> Result<WasmBytes, JsError> {
+    self
+      .inner
+      .try_split_off(at)
+      .map(Self::from_inner)
+      .map_err(JsError::from)
+  }
+
+  /// Returns an independent view of `[start, end)`, sharing heap storage when
+  /// applicable.
+  pub fn slice(&self, start: usize, end: usize) -> Result<WasmBytes, JsError> {
+    self
+      .inner
+      .try_slice(start..end)
+      .map(Self::from_inner)
+      .map_err(JsError::from)
+  }
+
+  /// Reads a `width`-byte big-endian unsigned integer (`0 <= width <= 8`).
+  pub fn get_uint(&mut self, width: usize) -> Result<u64, JsError> {
+    Buf::try_get_uint(&mut self.inner, width).map_err(JsError::from)
+  }
+
+  /// Reads a `width`-byte little-endian unsigned integer (`0 <= width <= 8`).
+  pub fn get_uint_le(&mut self, width: usize) -> Result<u64, JsError> {
+    Buf::try_get_uint_le(&mut self.inner, width).map_err(JsError::from)
+  }
+
+  /// Reads a `width`-byte native-endian unsigned integer (`0 <= width <= 8`).
+  pub fn get_uint_ne(&mut self, width: usize) -> Result<u64, JsError> {
+    Buf::try_get_uint_ne(&mut self.inner, width).map_err(JsError::from)
+  }
+
+  /// Reads a `width`-byte big-endian signed integer (`0 <= width <= 8`).
+  pub fn get_int(&mut self, width: usize) -> Result<i64, JsError> {
+    Buf::try_get_int(&mut self.inner, width).map_err(JsError::from)
+  }
+
+  /// Reads a `width`-byte little-endian signed integer (`0 <= width <= 8`).
+  pub fn get_int_le(&mut self, width: usize) -> Result<i64, JsError> {
+    Buf::try_get_int_le(&mut self.inner, width).map_err(JsError::from)
+  }
+
+  /// Reads a `width`-byte native-endian signed integer (`0 <= width <= 8`).
+  pub fn get_int_ne(&mut self, width: usize) -> Result<i64, JsError> {
+    Buf::try_get_int_ne(&mut self.inner, width).map_err(JsError::from)
+  }
 }
 
 impl From<Bytes> for WasmBytes {
@@ -81,37 +162,40 @@ impl WasmBytes {
     }
   }
 
-  /// Copies a byte slice (`Uint8Array` in JavaScript) into a new `Bytes`
-  /// handle, using inline storage when it fits.
+  /// Copies a JavaScript `Uint8Array` into a new `Bytes` handle, using inline
+  /// storage when it fits.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "fromBytes")]
-  pub fn from_bytes(data: &[u8]) -> Result<WasmBytes, JsError> {
-    Bytes::try_copy_from_slice(data)
-      .map(Self::from_inner)
-      .map_err(JsError::from)
+  pub fn from_bytes_wasm(data: &Uint8Array) -> Result<WasmBytes, JsError> {
+    try_vec_from_uint8_array(data).map(Self::from_inner)
   }
 
   /// Validates a JavaScript UTF-16 string (rejecting isolated surrogates) and
   /// copies its UTF-8 bytes into a new `Bytes` handle.
   #[wasm_bindgen(js_name = "fromUtf8")]
   pub fn from_utf8(s: &JsString) -> Result<WasmBytes, JsError> {
-    Bytes::try_from_js_string(s)
+    Bytes::try_from_js_string(ensure_js_string(s)?)
       .map(Self::from_inner)
       .map_err(JsError::from)
   }
 
-  /// Copies the visible bytes into a new byte vector (`Uint8Array` in
-  /// JavaScript).
+  /// Copies the visible bytes into a new JavaScript `Uint8Array`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "toBytes")]
-  pub fn to_bytes(&self) -> Vec<u8> {
-    self.inner.as_slice().to_vec()
+  pub fn to_bytes_wasm(&self) -> Uint8Array {
+    self.inner.to_uint8_array()
   }
 
   /// Decodes the visible bytes as UTF-8, returning an error if invalid.
   #[wasm_bindgen(js_name = "decodeUtf8")]
   pub fn decode_utf8(&self) -> Result<String, JsError> {
-    crate::utf8::validate_utf8(self.inner.as_slice())
-      .map(ToString::to_string)
-      .map_err(JsError::from)
+    let text = crate::utf8::validate_utf8(self.inner.as_slice()).map_err(JsError::from)?;
+    let mut out = String::new();
+    out
+      .try_reserve_exact(text.len())
+      .map_err(|_| JsError::from(TryReserveError::AllocError))?;
+    out.push_str(text);
+    Ok(out)
   }
 
   /// Returns the number of visible bytes remaining.
@@ -154,9 +238,11 @@ impl WasmBytes {
 
   /// Advances the read cursor by `cnt` bytes, leaving `self` unchanged on
   /// out-of-bounds error.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "advance")]
-  pub fn advance(&mut self, cnt: usize) -> Result<(), JsError> {
-    self.inner.try_advance(cnt).map_err(JsError::from)
+  pub fn advance_wasm(&mut self, cnt: f64) -> Result<(), JsError> {
+    let cnt = js_usize(cnt, "cnt")?;
+    self.advance(cnt)
   }
 
   /// Clears all visible bytes and releases shared storage.
@@ -166,40 +252,38 @@ impl WasmBytes {
   }
 
   /// Shortens the visible window to at most `new_len` bytes.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "truncate")]
-  pub fn truncate(&mut self, new_len: usize) {
-    self.inner.truncate(new_len);
+  pub fn truncate_wasm(&mut self, new_len: f64) -> Result<(), JsError> {
+    let new_len = js_usize(new_len, "new_len")?;
+    self.truncate(new_len);
+    Ok(())
   }
 
   /// Splits at `at`, returning `[0, at)` and retaining `[at, len)` in `self`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "splitTo")]
-  pub fn split_to(&mut self, at: usize) -> Result<WasmBytes, JsError> {
-    self
-      .inner
-      .try_split_to(at)
-      .map(Self::from_inner)
-      .map_err(JsError::from)
+  pub fn split_to_wasm(&mut self, at: f64) -> Result<WasmBytes, JsError> {
+    let at = js_usize(at, "at")?;
+    self.split_to(at)
   }
 
   /// Splits at `at`, returning `[at, len)` and retaining `[0, at)` in `self`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "splitOff")]
-  pub fn split_off(&mut self, at: usize) -> Result<WasmBytes, JsError> {
-    self
-      .inner
-      .try_split_off(at)
-      .map(Self::from_inner)
-      .map_err(JsError::from)
+  pub fn split_off_wasm(&mut self, at: f64) -> Result<WasmBytes, JsError> {
+    let at = js_usize(at, "at")?;
+    self.split_off(at)
   }
 
   /// Returns an independent view of `[start, end)`, sharing heap storage when
   /// applicable.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "slice")]
-  pub fn slice(&self, start: usize, end: usize) -> Result<WasmBytes, JsError> {
-    self
-      .inner
-      .try_slice(start..end)
-      .map(Self::from_inner)
-      .map_err(JsError::from)
+  pub fn slice_wasm(&self, start: f64, end: f64) -> Result<WasmBytes, JsError> {
+    let start = js_usize(start, "start")?;
+    let end = js_usize(end, "end")?;
+    self.slice(start, end)
   }
 
   /// Clones this immutable handle, sharing external or heap storage in `O(1)`.
@@ -327,39 +411,51 @@ impl WasmBytes {
   }
 
   /// Reads a `width`-byte big-endian unsigned integer (`0 <= width <= 8`).
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "getUint")]
-  pub fn get_uint(&mut self, width: usize) -> Result<u64, JsError> {
-    Buf::try_get_uint(&mut self.inner, width).map_err(JsError::from)
+  pub fn get_uint_wasm(&mut self, width: f64) -> Result<u64, JsError> {
+    let width = js_usize(width, "width")?;
+    self.get_uint(width)
   }
 
   /// Reads a `width`-byte little-endian unsigned integer (`0 <= width <= 8`).
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "getUintLe")]
-  pub fn get_uint_le(&mut self, width: usize) -> Result<u64, JsError> {
-    Buf::try_get_uint_le(&mut self.inner, width).map_err(JsError::from)
+  pub fn get_uint_le_wasm(&mut self, width: f64) -> Result<u64, JsError> {
+    let width = js_usize(width, "width")?;
+    self.get_uint_le(width)
   }
 
   /// Reads a `width`-byte native-endian unsigned integer (`0 <= width <= 8`).
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "getUintNe")]
-  pub fn get_uint_ne(&mut self, width: usize) -> Result<u64, JsError> {
-    Buf::try_get_uint_ne(&mut self.inner, width).map_err(JsError::from)
+  pub fn get_uint_ne_wasm(&mut self, width: f64) -> Result<u64, JsError> {
+    let width = js_usize(width, "width")?;
+    self.get_uint_ne(width)
   }
 
   /// Reads a `width`-byte big-endian signed integer (`0 <= width <= 8`).
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "getInt")]
-  pub fn get_int(&mut self, width: usize) -> Result<i64, JsError> {
-    Buf::try_get_int(&mut self.inner, width).map_err(JsError::from)
+  pub fn get_int_wasm(&mut self, width: f64) -> Result<i64, JsError> {
+    let width = js_usize(width, "width")?;
+    self.get_int(width)
   }
 
   /// Reads a `width`-byte little-endian signed integer (`0 <= width <= 8`).
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "getIntLe")]
-  pub fn get_int_le(&mut self, width: usize) -> Result<i64, JsError> {
-    Buf::try_get_int_le(&mut self.inner, width).map_err(JsError::from)
+  pub fn get_int_le_wasm(&mut self, width: f64) -> Result<i64, JsError> {
+    let width = js_usize(width, "width")?;
+    self.get_int_le(width)
   }
 
   /// Reads a `width`-byte native-endian signed integer (`0 <= width <= 8`).
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "getIntNe")]
-  pub fn get_int_ne(&mut self, width: usize) -> Result<i64, JsError> {
-    Buf::try_get_int_ne(&mut self.inner, width).map_err(JsError::from)
+  pub fn get_int_ne_wasm(&mut self, width: f64) -> Result<i64, JsError> {
+    let width = js_usize(width, "width")?;
+    self.get_int_ne(width)
   }
 
   /// Returns a JavaScript-protocol [`ByteIterator`] sharing this handle's
@@ -415,6 +511,299 @@ impl WasmBytesMut {
   pub fn as_mut_slice(&mut self) -> &mut [u8] {
     self.inner.as_mut_slice()
   }
+
+  fn reserve_put(&mut self, count: usize) -> Result<(), JsError> {
+    let available = BufMut::remaining_mut(&self.inner);
+    if count > available {
+      return Err(
+        TryPutError {
+          requested: count,
+          available,
+        }
+        .into(),
+      );
+    }
+    self.inner.try_reserve(count).map_err(JsError::from)
+  }
+
+  /// Creates an empty `BytesMut` buffer with capacity for at least `capacity`
+  /// bytes.
+  pub fn with_capacity(capacity: usize) -> Result<WasmBytesMut, JsError> {
+    BytesMut::try_with_capacity(capacity)
+      .map(Self::from_inner)
+      .map_err(JsError::from)
+  }
+
+  /// Creates a `BytesMut` buffer initialized with `len` zero bytes.
+  pub fn zeroed(len: usize) -> Result<WasmBytesMut, JsError> {
+    BytesMut::try_zeroed(len)
+      .map(Self::from_inner)
+      .map_err(JsError::from)
+  }
+
+  /// Copies a byte slice into a new `BytesMut` buffer, using inline storage
+  /// when it fits.
+  pub fn from_bytes(data: &[u8]) -> Result<WasmBytesMut, JsError> {
+    BytesMut::try_copy_from_slice(data)
+      .map(Self::from_inner)
+      .map_err(JsError::from)
+  }
+
+  /// Copies the visible bytes into a new byte vector.
+  pub fn to_bytes(&self) -> Vec<u8> {
+    self.inner.as_slice().to_vec()
+  }
+
+  /// Attempts to reclaim consumed prefix space in existing storage to fit
+  /// `additional` more bytes without allocating.
+  pub fn try_reclaim(&mut self, additional: usize) -> bool {
+    self.inner.try_reclaim(additional)
+  }
+
+  /// Advances the read cursor by `cnt` bytes, leaving `self` unchanged on
+  /// out-of-bounds error.
+  pub fn advance(&mut self, cnt: usize) -> Result<(), JsError> {
+    self.inner.try_advance(cnt).map_err(JsError::from)
+  }
+
+  /// Shortens the initialized view to at most `new_len` bytes.
+  pub fn truncate(&mut self, new_len: usize) {
+    self.inner.truncate(new_len);
+  }
+
+  /// Reserves capacity for at least `additional` more bytes.
+  pub fn reserve(&mut self, additional: usize) -> Result<(), JsError> {
+    self.inner.try_reserve(additional).map_err(JsError::from)
+  }
+
+  /// Resizes the buffer to `new_len` bytes, filling new slots with `value`.
+  pub fn resize(&mut self, new_len: usize, value: u8) -> Result<(), JsError> {
+    self.inner.try_resize(new_len, value).map_err(JsError::from)
+  }
+
+  /// Splits off and returns `[0, at)`, leaving `[at, len)` in `self`.
+  pub fn split_to(&mut self, at: usize) -> Result<WasmBytesMut, JsError> {
+    self
+      .inner
+      .try_split_to(at)
+      .map(Self::from_inner)
+      .map_err(JsError::from)
+  }
+
+  /// Splits at index `at` (`0 <= at <= capacity()`), returning the right view
+  /// and keeping capacity `at` in `self`.
+  pub fn split_off(&mut self, at: usize) -> Result<WasmBytesMut, JsError> {
+    self
+      .inner
+      .try_split_off(at)
+      .map(Self::from_inner)
+      .map_err(JsError::from)
+  }
+
+  /// Copies `[start, end)` into an independent mutable `BytesMut`.
+  pub fn slice(&self, start: usize, end: usize) -> Result<WasmBytesMut, JsError> {
+    let range = try_checked_range(start..end, self.inner.len()).map_err(JsError::from)?;
+    BytesMut::try_copy_from_slice(&self.inner.as_slice()[range])
+      .map(Self::from_inner)
+      .map_err(JsError::from)
+  }
+
+  /// Reads a `width`-byte big-endian unsigned integer (`0 <= width <= 8`).
+  pub fn get_uint(&mut self, width: usize) -> Result<u64, JsError> {
+    Buf::try_get_uint(&mut self.inner, width).map_err(JsError::from)
+  }
+
+  /// Reads a `width`-byte little-endian unsigned integer (`0 <= width <= 8`).
+  pub fn get_uint_le(&mut self, width: usize) -> Result<u64, JsError> {
+    Buf::try_get_uint_le(&mut self.inner, width).map_err(JsError::from)
+  }
+
+  /// Reads a `width`-byte native-endian unsigned integer (`0 <= width <= 8`).
+  pub fn get_uint_ne(&mut self, width: usize) -> Result<u64, JsError> {
+    Buf::try_get_uint_ne(&mut self.inner, width).map_err(JsError::from)
+  }
+
+  /// Reads a `width`-byte big-endian signed integer (`0 <= width <= 8`).
+  pub fn get_int(&mut self, width: usize) -> Result<i64, JsError> {
+    Buf::try_get_int(&mut self.inner, width).map_err(JsError::from)
+  }
+
+  /// Reads a `width`-byte little-endian signed integer (`0 <= width <= 8`).
+  pub fn get_int_le(&mut self, width: usize) -> Result<i64, JsError> {
+    Buf::try_get_int_le(&mut self.inner, width).map_err(JsError::from)
+  }
+
+  /// Reads a `width`-byte native-endian signed integer (`0 <= width <= 8`).
+  pub fn get_int_ne(&mut self, width: usize) -> Result<i64, JsError> {
+    Buf::try_get_int_ne(&mut self.inner, width).map_err(JsError::from)
+  }
+
+  /// Appends a byte slice to the buffer.
+  pub fn put_slice(&mut self, data: &[u8]) -> Result<(), JsError> {
+    self
+      .inner
+      .try_extend_from_slice(data)
+      .map_err(JsError::from)
+  }
+
+  /// Appends `count` copies of `value` to the buffer.
+  pub fn put_bytes(&mut self, value: u8, count: usize) -> Result<(), JsError> {
+    self.reserve_put(count)?;
+    BufMut::put_bytes(&mut self.inner, value, count);
+    Ok(())
+  }
+
+  /// Writes a range-checked `width`-byte big-endian unsigned integer.
+  pub fn put_uint(&mut self, value: u64, width: usize) -> Result<(), JsError> {
+    let mut scratch = [0_u8; 8];
+    BufMut::try_put_uint_checked(&mut &mut scratch[..], value, width).map_err(JsError::from)?;
+    self.reserve_put(width)?;
+    BufMut::put_slice(&mut self.inner, &scratch[..width]);
+    Ok(())
+  }
+
+  /// Writes a range-checked `width`-byte little-endian unsigned integer.
+  pub fn put_uint_le(&mut self, value: u64, width: usize) -> Result<(), JsError> {
+    let mut scratch = [0_u8; 8];
+    BufMut::try_put_uint_checked_le(&mut &mut scratch[..], value, width).map_err(JsError::from)?;
+    self.reserve_put(width)?;
+    BufMut::put_slice(&mut self.inner, &scratch[..width]);
+    Ok(())
+  }
+
+  /// Writes a range-checked `width`-byte native-endian unsigned integer.
+  pub fn put_uint_ne(&mut self, value: u64, width: usize) -> Result<(), JsError> {
+    let mut scratch = [0_u8; 8];
+    BufMut::try_put_uint_checked_ne(&mut &mut scratch[..], value, width).map_err(JsError::from)?;
+    self.reserve_put(width)?;
+    BufMut::put_slice(&mut self.inner, &scratch[..width]);
+    Ok(())
+  }
+
+  /// Writes a range-checked `width`-byte big-endian signed integer.
+  pub fn put_int(&mut self, value: i64, width: usize) -> Result<(), JsError> {
+    let mut scratch = [0_u8; 8];
+    BufMut::try_put_int_checked(&mut &mut scratch[..], value, width).map_err(JsError::from)?;
+    self.reserve_put(width)?;
+    BufMut::put_slice(&mut self.inner, &scratch[..width]);
+    Ok(())
+  }
+
+  /// Writes a range-checked `width`-byte little-endian signed integer.
+  pub fn put_int_le(&mut self, value: i64, width: usize) -> Result<(), JsError> {
+    let mut scratch = [0_u8; 8];
+    BufMut::try_put_int_checked_le(&mut &mut scratch[..], value, width).map_err(JsError::from)?;
+    self.reserve_put(width)?;
+    BufMut::put_slice(&mut self.inner, &scratch[..width]);
+    Ok(())
+  }
+
+  /// Writes a range-checked `width`-byte native-endian signed integer.
+  pub fn put_int_ne(&mut self, value: i64, width: usize) -> Result<(), JsError> {
+    let mut scratch = [0_u8; 8];
+    BufMut::try_put_int_checked_ne(&mut &mut scratch[..], value, width).map_err(JsError::from)?;
+    self.reserve_put(width)?;
+    BufMut::put_slice(&mut self.inner, &scratch[..width]);
+    Ok(())
+  }
+
+  /// Appends an unsigned 8-bit integer.
+  pub fn put_u8(&mut self, val: u8) -> Result<(), JsError> {
+    self.reserve_put(1)?;
+    BufMut::put_u8(&mut self.inner, val);
+    Ok(())
+  }
+
+  /// Appends a signed 8-bit integer.
+  pub fn put_i8(&mut self, val: i8) -> Result<(), JsError> {
+    self.reserve_put(1)?;
+    BufMut::put_i8(&mut self.inner, val);
+    Ok(())
+  }
+
+  /// Appends a big-endian `u16`.
+  pub fn put_u16(&mut self, val: u16) -> Result<(), JsError> {
+    self.reserve_put(2)?;
+    BufMut::put_u16(&mut self.inner, val);
+    Ok(())
+  }
+
+  /// Appends a little-endian `u16`.
+  pub fn put_u16_le(&mut self, val: u16) -> Result<(), JsError> {
+    self.reserve_put(2)?;
+    BufMut::put_u16_le(&mut self.inner, val);
+    Ok(())
+  }
+
+  /// Appends a big-endian `i16`.
+  pub fn put_i16(&mut self, val: i16) -> Result<(), JsError> {
+    self.reserve_put(2)?;
+    BufMut::put_i16(&mut self.inner, val);
+    Ok(())
+  }
+
+  /// Appends a little-endian `i16`.
+  pub fn put_i16_le(&mut self, val: i16) -> Result<(), JsError> {
+    self.reserve_put(2)?;
+    BufMut::put_i16_le(&mut self.inner, val);
+    Ok(())
+  }
+
+  /// Appends a big-endian `u32`.
+  pub fn put_u32(&mut self, val: u32) -> Result<(), JsError> {
+    self.reserve_put(4)?;
+    BufMut::put_u32(&mut self.inner, val);
+    Ok(())
+  }
+
+  /// Appends a little-endian `u32`.
+  pub fn put_u32_le(&mut self, val: u32) -> Result<(), JsError> {
+    self.reserve_put(4)?;
+    BufMut::put_u32_le(&mut self.inner, val);
+    Ok(())
+  }
+
+  /// Appends a big-endian `i32`.
+  pub fn put_i32(&mut self, val: i32) -> Result<(), JsError> {
+    self.reserve_put(4)?;
+    BufMut::put_i32(&mut self.inner, val);
+    Ok(())
+  }
+
+  /// Appends a little-endian `i32`.
+  pub fn put_i32_le(&mut self, val: i32) -> Result<(), JsError> {
+    self.reserve_put(4)?;
+    BufMut::put_i32_le(&mut self.inner, val);
+    Ok(())
+  }
+
+  /// Appends a big-endian `u64`.
+  pub fn put_u64(&mut self, val: u64) -> Result<(), JsError> {
+    self.reserve_put(8)?;
+    BufMut::put_u64(&mut self.inner, val);
+    Ok(())
+  }
+
+  /// Appends a little-endian `u64`.
+  pub fn put_u64_le(&mut self, val: u64) -> Result<(), JsError> {
+    self.reserve_put(8)?;
+    BufMut::put_u64_le(&mut self.inner, val);
+    Ok(())
+  }
+
+  /// Appends a big-endian `i64`.
+  pub fn put_i64(&mut self, val: i64) -> Result<(), JsError> {
+    self.reserve_put(8)?;
+    BufMut::put_i64(&mut self.inner, val);
+    Ok(())
+  }
+
+  /// Appends a little-endian `i64`.
+  pub fn put_i64_le(&mut self, val: i64) -> Result<(), JsError> {
+    self.reserve_put(8)?;
+    BufMut::put_i64_le(&mut self.inner, val);
+    Ok(())
+  }
 }
 
 impl From<BytesMut> for WasmBytesMut {
@@ -457,52 +846,55 @@ impl WasmBytesMut {
 
   /// Creates an empty `BytesMut` buffer with capacity for at least `capacity`
   /// bytes.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "withCapacity")]
-  pub fn with_capacity(capacity: usize) -> Result<WasmBytesMut, JsError> {
-    BytesMut::try_with_capacity(capacity)
-      .map(Self::from_inner)
-      .map_err(JsError::from)
+  pub fn with_capacity_wasm(capacity: f64) -> Result<WasmBytesMut, JsError> {
+    let capacity = js_usize(capacity, "capacity")?;
+    Self::with_capacity(capacity)
   }
 
   /// Creates a `BytesMut` buffer initialized with `len` zero bytes.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "zeroed")]
-  pub fn zeroed(len: usize) -> Result<WasmBytesMut, JsError> {
-    BytesMut::try_zeroed(len)
-      .map(Self::from_inner)
-      .map_err(JsError::from)
+  pub fn zeroed_wasm(len: f64) -> Result<WasmBytesMut, JsError> {
+    let len = js_usize(len, "len")?;
+    Self::zeroed(len)
   }
 
-  /// Copies a byte slice (`Uint8Array` in JavaScript) into a new `BytesMut`
-  /// buffer, using inline storage when it fits.
+  /// Copies a JavaScript `Uint8Array` into a new `BytesMut` buffer, using
+  /// inline storage when it fits.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "fromBytes")]
-  pub fn from_bytes(data: &[u8]) -> Result<WasmBytesMut, JsError> {
-    BytesMut::try_copy_from_slice(data)
-      .map(Self::from_inner)
-      .map_err(JsError::from)
+  pub fn from_bytes_wasm(data: &Uint8Array) -> Result<WasmBytesMut, JsError> {
+    try_vec_mut_from_uint8_array(data).map(Self::from_inner)
   }
 
   /// Validates a JavaScript UTF-16 string (rejecting isolated surrogates) and
   /// copies its UTF-8 bytes into a new `BytesMut` buffer.
   #[wasm_bindgen(js_name = "fromUtf8")]
   pub fn from_utf8(s: &JsString) -> Result<WasmBytesMut, JsError> {
-    BytesMut::try_from_js_string(s)
+    BytesMut::try_from_js_string(ensure_js_string(s)?)
       .map(Self::from_inner)
       .map_err(JsError::from)
   }
 
-  /// Copies the visible bytes into a new byte vector (`Uint8Array` in
-  /// JavaScript).
+  /// Copies the visible bytes into a new JavaScript `Uint8Array`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "toBytes")]
-  pub fn to_bytes(&self) -> Vec<u8> {
-    self.inner.as_slice().to_vec()
+  pub fn to_bytes_wasm(&self) -> Uint8Array {
+    self.inner.to_uint8_array()
   }
 
   /// Decodes the visible bytes as UTF-8, returning an error if invalid.
   #[wasm_bindgen(js_name = "decodeUtf8")]
   pub fn decode_utf8(&self) -> Result<String, JsError> {
-    crate::utf8::validate_utf8(self.inner.as_slice())
-      .map(ToString::to_string)
-      .map_err(JsError::from)
+    let text = crate::utf8::validate_utf8(self.inner.as_slice()).map_err(JsError::from)?;
+    let mut out = String::new();
+    out
+      .try_reserve_exact(text.len())
+      .map_err(|_| JsError::from(TryReserveError::AllocError))?;
+    out.push_str(text);
+    Ok(out)
   }
 
   /// Returns the number of initialized bytes in this view.
@@ -538,9 +930,11 @@ impl WasmBytesMut {
 
   /// Attempts to reclaim consumed prefix space in existing storage to fit
   /// `additional` more bytes without allocating.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "tryReclaim")]
-  pub fn try_reclaim(&mut self, additional: usize) -> bool {
-    self.inner.try_reclaim(additional)
+  pub fn try_reclaim_wasm(&mut self, additional: f64) -> Result<bool, JsError> {
+    let additional = js_usize(additional, "additional")?;
+    Ok(self.try_reclaim(additional))
   }
 
   /// Returns the number of readable bytes remaining.
@@ -557,9 +951,11 @@ impl WasmBytesMut {
 
   /// Advances the read cursor by `cnt` bytes, leaving `self` unchanged on
   /// out-of-bounds error.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "advance")]
-  pub fn advance(&mut self, cnt: usize) -> Result<(), JsError> {
-    self.inner.try_advance(cnt).map_err(JsError::from)
+  pub fn advance_wasm(&mut self, cnt: f64) -> Result<(), JsError> {
+    let cnt = js_usize(cnt, "cnt")?;
+    self.advance(cnt)
   }
 
   /// Clears all initialized bytes while preserving capacity.
@@ -569,42 +965,46 @@ impl WasmBytesMut {
   }
 
   /// Shortens the initialized view to at most `new_len` bytes.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "truncate")]
-  pub fn truncate(&mut self, new_len: usize) {
-    self.inner.truncate(new_len);
+  pub fn truncate_wasm(&mut self, new_len: f64) -> Result<(), JsError> {
+    let new_len = js_usize(new_len, "new_len")?;
+    self.truncate(new_len);
+    Ok(())
   }
 
   /// Reserves capacity for at least `additional` more bytes.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "reserve")]
-  pub fn reserve(&mut self, additional: usize) -> Result<(), JsError> {
-    self.inner.try_reserve(additional).map_err(JsError::from)
+  pub fn reserve_wasm(&mut self, additional: f64) -> Result<(), JsError> {
+    let additional = js_usize(additional, "additional")?;
+    self.reserve(additional)
   }
 
   /// Resizes the buffer to `new_len` bytes, filling new slots with `value`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "resize")]
-  pub fn resize(&mut self, new_len: usize, value: u8) -> Result<(), JsError> {
-    self.inner.try_resize(new_len, value).map_err(JsError::from)
+  pub fn resize_wasm(&mut self, new_len: f64, value: f64) -> Result<(), JsError> {
+    let new_len = js_usize(new_len, "new_len")?;
+    let value = js_int_range(value, 0, i64::from(u8::MAX), "value")? as u8;
+    self.resize(new_len, value)
   }
 
   /// Splits off and returns `[0, at)`, leaving `[at, len)` in `self`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "splitTo")]
-  pub fn split_to(&mut self, at: usize) -> Result<WasmBytesMut, JsError> {
-    self
-      .inner
-      .try_split_to(at)
-      .map(Self::from_inner)
-      .map_err(JsError::from)
+  pub fn split_to_wasm(&mut self, at: f64) -> Result<WasmBytesMut, JsError> {
+    let at = js_usize(at, "at")?;
+    self.split_to(at)
   }
 
   /// Splits at index `at` (`0 <= at <= capacity()`), returning the right view
   /// and keeping capacity `at` in `self`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "splitOff")]
-  pub fn split_off(&mut self, at: usize) -> Result<WasmBytesMut, JsError> {
-    self
-      .inner
-      .try_split_off(at)
-      .map(Self::from_inner)
-      .map_err(JsError::from)
+  pub fn split_off_wasm(&mut self, at: f64) -> Result<WasmBytesMut, JsError> {
+    let at = js_usize(at, "at")?;
+    self.split_off(at)
   }
 
   /// Splits all initialized bytes into a new `BytesMut`, leaving `self` empty
@@ -614,30 +1014,32 @@ impl WasmBytesMut {
     Self::from_inner(self.inner.split())
   }
 
-  /// Appends `other` to `self`, merging adjacent heap views in place when
-  /// possible.
+  /// Moves the bytes of `other` onto the end of `self` and leaves `other` empty. Adjacent heap
+  /// views of one allocation join in place, and other bytes are copied. On an error both buffers
+  /// keep their bytes.
   #[wasm_bindgen(js_name = "unsplit")]
-  pub fn unsplit(&mut self, other: WasmBytesMut) -> Result<(), JsError> {
+  pub fn unsplit(&mut self, other: &mut WasmBytesMut) -> Result<(), JsError> {
     if self.inner.is_empty() {
-      self.inner = other.inner;
+      core::mem::swap(&mut self.inner, &mut other.inner);
       return Ok(());
     }
-    if let Err(other_inner) = self.inner.try_unsplit(other.inner) {
-      self
-        .inner
-        .try_extend_from_slice(other_inner.as_slice())
-        .map_err(JsError::from)?;
+    if let Err(taken) = self.inner.try_unsplit(core::mem::take(&mut other.inner)) {
+      let copied = self.inner.try_extend_from_slice(taken.as_slice());
+      if copied.is_err() {
+        other.inner = taken;
+      }
+      copied.map_err(JsError::from)?;
     }
     Ok(())
   }
 
   /// Copies `[start, end)` into an independent mutable `BytesMut`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "slice")]
-  pub fn slice(&self, start: usize, end: usize) -> Result<WasmBytesMut, JsError> {
-    let range = try_checked_range(start..end, self.inner.len()).map_err(JsError::from)?;
-    BytesMut::try_copy_from_slice(&self.inner.as_slice()[range])
-      .map(Self::from_inner)
-      .map_err(JsError::from)
+  pub fn slice_wasm(&self, start: f64, end: f64) -> Result<WasmBytesMut, JsError> {
+    let start = js_usize(start, "start")?;
+    let end = js_usize(end, "end")?;
+    self.slice(start, end)
   }
 
   /// Returns an independent mutable clone of the visible bytes.
@@ -784,198 +1186,265 @@ impl WasmBytesMut {
   }
 
   /// Reads a `width`-byte big-endian unsigned integer (`0 <= width <= 8`).
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "getUint")]
-  pub fn get_uint(&mut self, width: usize) -> Result<u64, JsError> {
-    Buf::try_get_uint(&mut self.inner, width).map_err(JsError::from)
+  pub fn get_uint_wasm(&mut self, width: f64) -> Result<u64, JsError> {
+    let width = js_usize(width, "width")?;
+    self.get_uint(width)
   }
 
   /// Reads a `width`-byte little-endian unsigned integer (`0 <= width <= 8`).
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "getUintLe")]
-  pub fn get_uint_le(&mut self, width: usize) -> Result<u64, JsError> {
-    Buf::try_get_uint_le(&mut self.inner, width).map_err(JsError::from)
+  pub fn get_uint_le_wasm(&mut self, width: f64) -> Result<u64, JsError> {
+    let width = js_usize(width, "width")?;
+    self.get_uint_le(width)
   }
 
   /// Reads a `width`-byte native-endian unsigned integer (`0 <= width <= 8`).
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "getUintNe")]
-  pub fn get_uint_ne(&mut self, width: usize) -> Result<u64, JsError> {
-    Buf::try_get_uint_ne(&mut self.inner, width).map_err(JsError::from)
+  pub fn get_uint_ne_wasm(&mut self, width: f64) -> Result<u64, JsError> {
+    let width = js_usize(width, "width")?;
+    self.get_uint_ne(width)
   }
 
   /// Reads a `width`-byte big-endian signed integer (`0 <= width <= 8`).
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "getInt")]
-  pub fn get_int(&mut self, width: usize) -> Result<i64, JsError> {
-    Buf::try_get_int(&mut self.inner, width).map_err(JsError::from)
+  pub fn get_int_wasm(&mut self, width: f64) -> Result<i64, JsError> {
+    let width = js_usize(width, "width")?;
+    self.get_int(width)
   }
 
   /// Reads a `width`-byte little-endian signed integer (`0 <= width <= 8`).
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "getIntLe")]
-  pub fn get_int_le(&mut self, width: usize) -> Result<i64, JsError> {
-    Buf::try_get_int_le(&mut self.inner, width).map_err(JsError::from)
+  pub fn get_int_le_wasm(&mut self, width: f64) -> Result<i64, JsError> {
+    let width = js_usize(width, "width")?;
+    self.get_int_le(width)
   }
 
   /// Reads a `width`-byte native-endian signed integer (`0 <= width <= 8`).
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "getIntNe")]
-  pub fn get_int_ne(&mut self, width: usize) -> Result<i64, JsError> {
-    Buf::try_get_int_ne(&mut self.inner, width).map_err(JsError::from)
+  pub fn get_int_ne_wasm(&mut self, width: f64) -> Result<i64, JsError> {
+    let width = js_usize(width, "width")?;
+    self.get_int_ne(width)
   }
 
-  /// Appends a byte slice (`Uint8Array` in JavaScript) to the buffer.
+  /// Appends a JavaScript `Uint8Array` to the buffer.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putSlice")]
-  pub fn put_slice(&mut self, data: &[u8]) -> Result<(), JsError> {
-    self
-      .inner
-      .try_extend_from_slice(data)
-      .map_err(JsError::from)
+  pub fn put_slice_wasm(&mut self, data: &Uint8Array) -> Result<(), JsError> {
+    append_uint8_array(&mut self.inner, data)
   }
 
   /// Appends `count` copies of `value` to the buffer.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putBytes")]
-  pub fn put_bytes(&mut self, value: u8, count: usize) -> Result<(), JsError> {
-    BufMut::try_put_bytes(&mut self.inner, value, count).map_err(JsError::from)
+  pub fn put_bytes_wasm(&mut self, value: f64, count: f64) -> Result<(), JsError> {
+    let value = js_int_range(value, 0, i64::from(u8::MAX), "value")? as u8;
+    let count = js_usize(count, "count")?;
+    self.put_bytes(value, count)
   }
 
   /// Writes a range-checked `width`-byte big-endian unsigned integer.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putUint")]
-  pub fn put_uint(&mut self, value: u64, width: usize) -> Result<(), JsError> {
-    BufMut::try_put_uint_checked(&mut self.inner, value, width).map_err(JsError::from)
+  pub fn put_uint_wasm(&mut self, value: &BigInt, width: f64) -> Result<(), JsError> {
+    let value = js_u64(value, "value")?;
+    let width = js_usize(width, "width")?;
+    self.put_uint(value, width)
   }
 
   /// Writes a range-checked `width`-byte little-endian unsigned integer.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putUintLe")]
-  pub fn put_uint_le(&mut self, value: u64, width: usize) -> Result<(), JsError> {
-    BufMut::try_put_uint_checked_le(&mut self.inner, value, width).map_err(JsError::from)
+  pub fn put_uint_le_wasm(&mut self, value: &BigInt, width: f64) -> Result<(), JsError> {
+    let value = js_u64(value, "value")?;
+    let width = js_usize(width, "width")?;
+    self.put_uint_le(value, width)
   }
 
   /// Writes a range-checked `width`-byte native-endian unsigned integer.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putUintNe")]
-  pub fn put_uint_ne(&mut self, value: u64, width: usize) -> Result<(), JsError> {
-    BufMut::try_put_uint_checked_ne(&mut self.inner, value, width).map_err(JsError::from)
+  pub fn put_uint_ne_wasm(&mut self, value: &BigInt, width: f64) -> Result<(), JsError> {
+    let value = js_u64(value, "value")?;
+    let width = js_usize(width, "width")?;
+    self.put_uint_ne(value, width)
   }
 
   /// Writes a range-checked `width`-byte big-endian signed integer.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putInt")]
-  pub fn put_int(&mut self, value: i64, width: usize) -> Result<(), JsError> {
-    BufMut::try_put_int_checked(&mut self.inner, value, width).map_err(JsError::from)
+  pub fn put_int_wasm(&mut self, value: &BigInt, width: f64) -> Result<(), JsError> {
+    let value = js_i64(value, "value")?;
+    let width = js_usize(width, "width")?;
+    self.put_int(value, width)
   }
 
   /// Writes a range-checked `width`-byte little-endian signed integer.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putIntLe")]
-  pub fn put_int_le(&mut self, value: i64, width: usize) -> Result<(), JsError> {
-    BufMut::try_put_int_checked_le(&mut self.inner, value, width).map_err(JsError::from)
+  pub fn put_int_le_wasm(&mut self, value: &BigInt, width: f64) -> Result<(), JsError> {
+    let value = js_i64(value, "value")?;
+    let width = js_usize(width, "width")?;
+    self.put_int_le(value, width)
   }
 
   /// Writes a range-checked `width`-byte native-endian signed integer.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putIntNe")]
-  pub fn put_int_ne(&mut self, value: i64, width: usize) -> Result<(), JsError> {
-    BufMut::try_put_int_checked_ne(&mut self.inner, value, width).map_err(JsError::from)
+  pub fn put_int_ne_wasm(&mut self, value: &BigInt, width: f64) -> Result<(), JsError> {
+    let value = js_i64(value, "value")?;
+    let width = js_usize(width, "width")?;
+    self.put_int_ne(value, width)
   }
 
   /// Appends an unsigned 8-bit integer.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putU8")]
-  pub fn put_u8(&mut self, val: u8) -> Result<(), JsError> {
-    BufMut::try_put_u8(&mut self.inner, val).map_err(JsError::from)
+  pub fn put_u8_wasm(&mut self, val: f64) -> Result<(), JsError> {
+    let val = js_int_range(val, 0, i64::from(u8::MAX), "val")? as u8;
+    self.put_u8(val)
   }
 
   /// Appends a signed 8-bit integer.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putI8")]
-  pub fn put_i8(&mut self, val: i8) -> Result<(), JsError> {
-    BufMut::try_put_i8(&mut self.inner, val).map_err(JsError::from)
+  pub fn put_i8_wasm(&mut self, val: f64) -> Result<(), JsError> {
+    let val = js_int_range(val, i64::from(i8::MIN), i64::from(i8::MAX), "val")? as i8;
+    self.put_i8(val)
   }
 
   /// Appends a big-endian `u16`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putU16")]
-  pub fn put_u16(&mut self, val: u16) -> Result<(), JsError> {
-    BufMut::try_put_u16(&mut self.inner, val).map_err(JsError::from)
+  pub fn put_u16_wasm(&mut self, val: f64) -> Result<(), JsError> {
+    let val = js_int_range(val, 0, i64::from(u16::MAX), "val")? as u16;
+    self.put_u16(val)
   }
 
   /// Appends a little-endian `u16`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putU16Le")]
-  pub fn put_u16_le(&mut self, val: u16) -> Result<(), JsError> {
-    BufMut::try_put_u16_le(&mut self.inner, val).map_err(JsError::from)
+  pub fn put_u16_le_wasm(&mut self, val: f64) -> Result<(), JsError> {
+    let val = js_int_range(val, 0, i64::from(u16::MAX), "val")? as u16;
+    self.put_u16_le(val)
   }
 
   /// Appends a big-endian `i16`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putI16")]
-  pub fn put_i16(&mut self, val: i16) -> Result<(), JsError> {
-    BufMut::try_put_i16(&mut self.inner, val).map_err(JsError::from)
+  pub fn put_i16_wasm(&mut self, val: f64) -> Result<(), JsError> {
+    let val = js_int_range(val, i64::from(i16::MIN), i64::from(i16::MAX), "val")? as i16;
+    self.put_i16(val)
   }
 
   /// Appends a little-endian `i16`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putI16Le")]
-  pub fn put_i16_le(&mut self, val: i16) -> Result<(), JsError> {
-    BufMut::try_put_i16_le(&mut self.inner, val).map_err(JsError::from)
+  pub fn put_i16_le_wasm(&mut self, val: f64) -> Result<(), JsError> {
+    let val = js_int_range(val, i64::from(i16::MIN), i64::from(i16::MAX), "val")? as i16;
+    self.put_i16_le(val)
   }
 
   /// Appends a big-endian `u32`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putU32")]
-  pub fn put_u32(&mut self, val: u32) -> Result<(), JsError> {
-    BufMut::try_put_u32(&mut self.inner, val).map_err(JsError::from)
+  pub fn put_u32_wasm(&mut self, val: f64) -> Result<(), JsError> {
+    let val = js_int_range(val, 0, i64::from(u32::MAX), "val")? as u32;
+    self.put_u32(val)
   }
 
   /// Appends a little-endian `u32`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putU32Le")]
-  pub fn put_u32_le(&mut self, val: u32) -> Result<(), JsError> {
-    BufMut::try_put_u32_le(&mut self.inner, val).map_err(JsError::from)
+  pub fn put_u32_le_wasm(&mut self, val: f64) -> Result<(), JsError> {
+    let val = js_int_range(val, 0, i64::from(u32::MAX), "val")? as u32;
+    self.put_u32_le(val)
   }
 
   /// Appends a big-endian `i32`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putI32")]
-  pub fn put_i32(&mut self, val: i32) -> Result<(), JsError> {
-    BufMut::try_put_i32(&mut self.inner, val).map_err(JsError::from)
+  pub fn put_i32_wasm(&mut self, val: f64) -> Result<(), JsError> {
+    let val = js_int_range(val, i64::from(i32::MIN), i64::from(i32::MAX), "val")? as i32;
+    self.put_i32(val)
   }
 
   /// Appends a little-endian `i32`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putI32Le")]
-  pub fn put_i32_le(&mut self, val: i32) -> Result<(), JsError> {
-    BufMut::try_put_i32_le(&mut self.inner, val).map_err(JsError::from)
+  pub fn put_i32_le_wasm(&mut self, val: f64) -> Result<(), JsError> {
+    let val = js_int_range(val, i64::from(i32::MIN), i64::from(i32::MAX), "val")? as i32;
+    self.put_i32_le(val)
   }
 
   /// Appends a big-endian `u64`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putU64")]
-  pub fn put_u64(&mut self, val: u64) -> Result<(), JsError> {
-    BufMut::try_put_u64(&mut self.inner, val).map_err(JsError::from)
+  pub fn put_u64_wasm(&mut self, val: &BigInt) -> Result<(), JsError> {
+    let val = js_u64(val, "val")?;
+    self.put_u64(val)
   }
 
   /// Appends a little-endian `u64`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putU64Le")]
-  pub fn put_u64_le(&mut self, val: u64) -> Result<(), JsError> {
-    BufMut::try_put_u64_le(&mut self.inner, val).map_err(JsError::from)
+  pub fn put_u64_le_wasm(&mut self, val: &BigInt) -> Result<(), JsError> {
+    let val = js_u64(val, "val")?;
+    self.put_u64_le(val)
   }
 
   /// Appends a big-endian `i64`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putI64")]
-  pub fn put_i64(&mut self, val: i64) -> Result<(), JsError> {
-    BufMut::try_put_i64(&mut self.inner, val).map_err(JsError::from)
+  pub fn put_i64_wasm(&mut self, val: &BigInt) -> Result<(), JsError> {
+    let val = js_i64(val, "val")?;
+    self.put_i64(val)
   }
 
   /// Appends a little-endian `i64`.
+  #[doc(hidden)]
   #[wasm_bindgen(js_name = "putI64Le")]
-  pub fn put_i64_le(&mut self, val: i64) -> Result<(), JsError> {
-    BufMut::try_put_i64_le(&mut self.inner, val).map_err(JsError::from)
+  pub fn put_i64_le_wasm(&mut self, val: &BigInt) -> Result<(), JsError> {
+    let val = js_i64(val, "val")?;
+    self.put_i64_le(val)
   }
 
   /// Appends a big-endian IEEE754 `f32`.
   #[wasm_bindgen(js_name = "putF32")]
   pub fn put_f32(&mut self, val: f32) -> Result<(), JsError> {
-    BufMut::try_put_f32(&mut self.inner, val).map_err(JsError::from)
+    self.reserve_put(4)?;
+    BufMut::put_f32(&mut self.inner, val);
+    Ok(())
   }
 
   /// Appends a little-endian IEEE754 `f32`.
   #[wasm_bindgen(js_name = "putF32Le")]
   pub fn put_f32_le(&mut self, val: f32) -> Result<(), JsError> {
-    BufMut::try_put_f32_le(&mut self.inner, val).map_err(JsError::from)
+    self.reserve_put(4)?;
+    BufMut::put_f32_le(&mut self.inner, val);
+    Ok(())
   }
 
   /// Appends a big-endian IEEE754 `f64`.
   #[wasm_bindgen(js_name = "putF64")]
   pub fn put_f64(&mut self, val: f64) -> Result<(), JsError> {
-    BufMut::try_put_f64(&mut self.inner, val).map_err(JsError::from)
+    self.reserve_put(8)?;
+    BufMut::put_f64(&mut self.inner, val);
+    Ok(())
   }
 
   /// Appends a little-endian IEEE754 `f64`.
   #[wasm_bindgen(js_name = "putF64Le")]
   pub fn put_f64_le(&mut self, val: f64) -> Result<(), JsError> {
-    BufMut::try_put_f64_le(&mut self.inner, val).map_err(JsError::from)
+    self.reserve_put(8)?;
+    BufMut::put_f64_le(&mut self.inner, val);
+    Ok(())
   }
 
   /// Returns a JavaScript-protocol [`ByteIterator`] over a snapshot of the
