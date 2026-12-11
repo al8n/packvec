@@ -4,6 +4,7 @@ use crate::{
   try_checked_range,
 };
 use core::{
+  fmt,
   marker::PhantomData,
   num::NonZeroU8,
   ops::{Range, RangeBounds},
@@ -36,6 +37,22 @@ pub struct LocalVec<T, S: InlineSize = DefaultSize> {
 
 /// A thread-local shared vector with byte budget `N`.
 pub type LocalVecN<T, const N: usize> = LocalVec<T, <[u8; N] as AssocInlineSize>::Size>;
+
+// The most bytes that an `Rc<[u8]>` holds. Its allocation, as std lays it out,
+// holds its two counts and then the bytes, padded to the counts' alignment,
+// and `Rc::from` panics on a layout past `isize::MAX` bytes. The integrations
+// that make a `LocalVec` of bytes refuse a longer input, and its schema states
+// this limit.
+#[cfg(any(
+  feature = "serde",
+  feature = "borsh",
+  feature = "arbitrary",
+  feature = "quickcheck",
+  feature = "proptest",
+  feature = "schemars"
+))]
+pub(crate) const MAX_RC_BYTES: usize =
+  (isize::MAX as usize & !(align_of::<usize>() - 1)) - 2 * size_of::<usize>();
 
 // Odd owner words encode the hidden prefix and suffix of a directly held
 // Rc<[T]>. Even words are real Rc::into_raw pointers to aligned metadata.
@@ -313,6 +330,13 @@ impl<T, S: InlineSize> Clone for LocalVec<T, S> {
       }
     }
     Self::window(self.layout.data().cast(), self.owner_word(), self.len())
+  }
+}
+
+/// Formats the elements as a list, as `[T]` does and as the `Debug` of [`Vec`](crate::Vec) does.
+impl<T: fmt::Debug, S: InlineSize> fmt::Debug for LocalVec<T, S> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt::Debug::fmt(self.as_slice(), f)
   }
 }
 
