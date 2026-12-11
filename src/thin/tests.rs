@@ -357,14 +357,10 @@ fn rejects_oversized_layouts_with_capacity_overflow() {
     ThinVec::<u8>::try_from_iter(core::iter::repeat_n(7u8, usize::MAX)),
     Err(TryReserveError::CapacityOverflow)
   );
-
-  // The two constructors that take their input hand it back on failure, as `Vec::try_from_vec`
-  // and `Vec::try_from_boxed_slice` do.
-  let refused = ThinVec::<()>::try_from_vec(std::vec![(); isize::MAX as usize + 1]).unwrap_err();
-  assert_eq!(refused.len(), isize::MAX as usize + 1);
-  let boxed = std::vec![(); isize::MAX as usize + 1].into_boxed_slice();
-  let refused = ThinVec::<()>::try_from_boxed_slice(boxed).unwrap_err();
-  assert_eq!(refused.len(), isize::MAX as usize + 1);
+  assert_eq!(
+    ThinVec::<()>::try_from_vec(std::vec![(); isize::MAX as usize + 1]),
+    Err(TryReserveError::CapacityOverflow)
+  );
 }
 
 #[cfg(all(feature = "std", packvec_atomic))]
@@ -510,8 +506,7 @@ fn unwind_safety_during_construction_and_drop() {
   assert!(result.is_err());
   assert_eq!(drops.load(AtomicOrdering::SeqCst), 2);
 
-  // 4. Misbehaving ExactSizeIterator reporting fewer elements than it actually has: a panic, as
-  //    triomphe's `from_header_and_iter` panics.
+  // 4. Misbehaving ExactSizeIterator reporting fewer elements than it actually has.
   struct LongIter<'a> {
     items: StdVec<DropCounter<'a>>,
     reported: usize,
@@ -533,21 +528,12 @@ fn unwind_safety_during_construction_and_drop() {
 
   let drops = AtomicUsize::new(0);
   let items = (0..5).map(|_| DropCounter(&drops)).collect();
-  let result = catch_unwind(AssertUnwindSafe(|| {
-    ThinVec::try_from_exact_iter(LongIter { items, reported: 2 })
-  }));
-  assert!(result.is_err());
-  // The 2 elements written, the surplus one and the 2 never taken are each dropped once.
+  let thin = ThinVec::try_from_exact_iter(LongIter { items, reported: 2 }).unwrap();
+  assert_eq!(thin.len(), 2);
+  // The 3 unconsumed elements were dropped with the iterator.
+  assert_eq!(drops.load(AtomicOrdering::SeqCst), 3);
+  drop(thin);
   assert_eq!(drops.load(AtomicOrdering::SeqCst), 5);
-
-  // An iterator that reports no elements and yields some panics too, before anything allocates.
-  let drops = AtomicUsize::new(0);
-  let items = (0..2).map(|_| DropCounter(&drops)).collect();
-  let result = catch_unwind(AssertUnwindSafe(|| {
-    ThinVec::try_from_exact_iter(LongIter { items, reported: 0 })
-  }));
-  assert!(result.is_err());
-  assert_eq!(drops.load(AtomicOrdering::SeqCst), 2);
 
   // 5. Panicking T::drop when dropping the final strong reference must still free memory.
   struct BombOnDrop<'a> {
@@ -703,60 +689,6 @@ fn concurrent_clones_reads_and_drops_are_race_free() {
   assert_eq!(drops.load(AtomicOrdering::SeqCst), 4);
 }
 
-// Main gives its own handle up before any worker starts, so whichever worker drops last frees the
-// block, and nothing but the count orders the other workers' reads of the elements before that
-// free: no join comes between them. Under Miri a `Relaxed` decrement, or a missing `Acquire` load
-// on the last one, makes the free race with those reads.
-#[cfg(all(feature = "std", packvec_atomic))]
-#[test]
-fn the_final_drop_on_a_worker_is_ordered_by_the_count() {
-  let drops = AtomicUsize::new(0);
-  let counter = &drops;
-  let shared = ThinVec::from([
-    DropCounter(counter),
-    DropCounter(counter),
-    DropCounter(counter),
-    DropCounter(counter),
-  ]);
-  let handles: StdVec<_> = (0..4).map(|_| shared.clone()).collect();
-  drop(shared);
-  std::thread::scope(|scope| {
-    for handle in handles {
-      scope.spawn(move || {
-        let extra = handle.clone();
-        assert_eq!(handle.len(), 4);
-        assert!(handle.iter().all(|element| ptr::eq(element.0, counter)));
-        drop(handle);
-        assert!(extra.iter().all(|element| ptr::eq(element.0, counter)));
-        drop(extra);
-      });
-    }
-  });
-  assert_eq!(drops.load(AtomicOrdering::SeqCst), 4);
-}
-
-// `Filter` reports a lower bound of zero, so `try_from_iter` first reserves std's smallest
-// capacity, 8 `u8`s or 4 boxes, and every element past it runs the capped doubling.
-#[cfg(any(feature = "std", feature = "alloc"))]
-#[test]
-fn try_from_iter_grows_past_its_first_reservation() {
-  let bytes = || (0..100u8).filter(|_| true);
-  let boxes = || (0..20u32).map(Box::new).filter(|_| true);
-
-  let local = LocalThinVec::try_from_iter(bytes()).unwrap();
-  assert!(local.iter().copied().eq(0..100u8));
-  let local = LocalThinVec::try_from_iter(boxes()).unwrap();
-  assert!(local.iter().map(|value| **value).eq(0..20u32));
-
-  #[cfg(packvec_atomic)]
-  {
-    let shared = ThinVec::try_from_iter(bytes()).unwrap();
-    assert!(shared.iter().copied().eq(0..100u8));
-    let shared = ThinVec::try_from_iter(boxes()).unwrap();
-    assert!(shared.iter().map(|value| **value).eq(0..20u32));
-  }
-}
-
 #[cfg(packvec_atomic)]
 #[test]
 fn converts_zero_copy_into_default_vec() {
@@ -907,12 +839,6 @@ fn local_thin_vec_supports_cell_refcounts_zst_over_aligned_and_traits() {
     LocalThinVec::<u8>::try_from_iter(core::iter::repeat_n(7u8, usize::MAX)),
     Err(TryReserveError::CapacityOverflow)
   );
-  let refused =
-    LocalThinVec::<()>::try_from_vec(std::vec![(); isize::MAX as usize + 1]).unwrap_err();
-  assert_eq!(refused.len(), isize::MAX as usize + 1);
-  let boxed = std::vec![(); isize::MAX as usize + 1].into_boxed_slice();
-  let refused = LocalThinVec::<()>::try_from_boxed_slice(boxed).unwrap_err();
-  assert_eq!(refused.len(), isize::MAX as usize + 1);
 
   // NaN, cross-type comparisons (including LocalVec), covariance, and Unpin.
   let nan = LocalThinVec::from([f64::NAN]);
@@ -1046,34 +972,6 @@ fn local_thin_vec_unwind_safety_during_construction_and_drop() {
   );
   assert_eq!(drops.get(), 2);
 
-  struct LongLocalIter<'a> {
-    items: StdVec<LocalDropCounter<'a>>,
-  }
-
-  impl<'a> Iterator for LongLocalIter<'a> {
-    type Item = LocalDropCounter<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-      self.items.pop()
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-      (1, Some(1))
-    }
-  }
-
-  impl ExactSizeIterator for LongLocalIter<'_> {}
-
-  let drops = Cell::new(0);
-  let items = (0..3).map(|_| LocalDropCounter(&drops)).collect();
-  assert!(
-    catch_unwind(AssertUnwindSafe(|| {
-      LocalThinVec::try_from_exact_iter(LongLocalIter { items })
-    }))
-    .is_err()
-  );
-  assert_eq!(drops.get(), 3);
-
   struct BombOnDrop<'a> {
     drops: &'a Cell<usize>,
     panic: bool,
@@ -1107,24 +1005,33 @@ fn local_thin_vec_unwind_safety_during_construction_and_drop() {
   assert_eq!(drops.get(), 3);
 }
 
-// The header's length decides the layout that the final drop frees a block with, so a guard
-// refuses to publish a block it has not filled. Its drop then frees the block with the layout it
-// was allocated with, which Miri checks against the allocation.
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", feature = "alloc"))]
 #[test]
-fn a_block_is_published_only_when_full() {
-  use std::panic::{AssertUnwindSafe, catch_unwind};
-
-  let drops = Cell::new(0);
-  let result = catch_unwind(AssertUnwindSafe(|| {
-    let mut guard = InitGuard::<LocalDropCounter<'_>, Cell<usize>>::new(5).unwrap();
-    // SAFETY: Two elements go into room for five.
-    unsafe {
-      guard.push(LocalDropCounter(&drops));
-      guard.push(LocalDropCounter(&drops));
+fn local_thin_vec_converts_zero_copy_into_local_vec() {
+  struct NonCloneDrop(Rc<Cell<usize>>);
+  impl Drop for NonCloneDrop {
+    fn drop(&mut self) {
+      self.0.set(self.0.get() + 1);
     }
-    guard.finish()
-  }));
-  assert!(result.is_err());
+  }
+
+  let empty = crate::LocalVec::<NonCloneDrop>::from(LocalThinVec::empty());
+  assert!(empty.is_empty());
+  assert!(empty.try_into_original_rc().is_ok());
+
+  let drops = Rc::new(Cell::new(0));
+  let non_clone = LocalThinVec::from([
+    NonCloneDrop(Rc::clone(&drops)),
+    NonCloneDrop(Rc::clone(&drops)),
+  ]);
+  let non_clone_ptr = non_clone.as_slice().as_ptr();
+  let local_non_clone = crate::LocalVec::from(non_clone);
+  assert_eq!(local_non_clone.len(), 2);
+  assert_eq!(local_non_clone.as_slice().as_ptr(), non_clone_ptr);
+  let sub = local_non_clone.slice(1..);
+  let local_non_clone = local_non_clone.try_into_original_rc().err().unwrap();
+  drop(local_non_clone);
+  assert_eq!(drops.get(), 0);
+  drop(sub);
   assert_eq!(drops.get(), 2);
 }

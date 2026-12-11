@@ -6,11 +6,7 @@ set -euo pipefail
 # This script and `ci/miri_sb.sh` are deliberate near-duplicates: they differ in `MIRIFLAGS` and in
 # nothing else, and are two files so that each workflow runs exactly one aliasing model.
 #
-# Usage: ci/miri_tb.sh <TARGET> <PASS>
-#
-# PASS is one of the two `cargo miri test` invocations below, run alone. The workflow runs each as
-# its own matrix cell, so that a target's Miri time is two jobs of about half, and not one job near
-# GitHub's 360-minute ceiling.
+# Usage: ci/miri_tb.sh <TARGET>
 
 if [ -z "${1:-}" ]; then
   echo "Error: TARGET is not provided" >&2
@@ -18,15 +14,6 @@ if [ -z "${1:-}" ]; then
 fi
 
 TARGET="$1"
-
-case "${2:-}" in
-  all-features) features=(--all-features) ;;
-  no-default-features) features=(--no-default-features) ;;
-  *)
-    echo "Error: PASS is not all-features or no-default-features" >&2
-    exit 1
-    ;;
-esac
 
 # A C compiler and libc headers for the target. `cargo miri test` builds the dev-dependencies for
 # TARGET, and a build script among them (criterion's `alloca` compiles C) needs both. Miri itself
@@ -54,12 +41,12 @@ cargo miri setup
 
 export MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-disable-isolation -Zmiri-symbolic-alignment-check -Zmiri-tree-borrows"
 
-# Two passes, each its own matrix cell, the two ends of the feature range: everything on, then
-# nothing on. The second is the core tier, where code gated on `not(feature = "std")` lives and
-# `--all-features` never compiles it. Add a pass for any feature that gates `unsafe` code these two
-# do not cover together.
+# Two passes, the two ends of the feature range: everything on, then nothing on. The second is the
+# core tier, where code gated on `not(feature = "std")` lives and `--all-features` never compiles
+# it. Add a pass for any feature that gates `unsafe` code these two do not cover together.
 #
 # No `--all-targets`: it would interpret the criterion benches, which are measurement code and not
 # code under test. The default selection runs the unit tests, the integration tests and the
 # doctests, and only builds the examples.
-cargo miri test --target "$TARGET" "${features[@]}"
+cargo miri test --target "$TARGET" --all-features
+cargo miri test --target "$TARGET" --no-default-features

@@ -258,9 +258,15 @@ entire original vector allocation, including its spare capacity.
 `try_from_shared_vec` always uses external storage, even for short inputs,
 and accepts any `T: Send + Sync` within the handle's vector limits. Boxed
 slices follow the same limits. `Vec::from_owner` and `try_from_owner`
-keep an `AsRef<[T]> + Send + 'static` owner alive without copying its slice;
-their elements must be `Sync`. Shared ownership and its target requirements
-are described under [Features and targets](#features-and-targets).
+keep an `AsRef<[T]> + Send + 'static` owner alive without copying its slice
+(such as `memmap2::Mmap`);
+their elements must be `Sync`, and its slice is projected once at its final
+heap address. Under the `bytemuck` and `zerocopy` features, `Vec::try_from_bytemuck_owner`
+and `Vec::try_from_zerocopy_owner` reinterpret an `AsRef<[u8]>` owner's bytes
+without copying (including `zerocopy::byteorder` unaligned types), returning
+`ByteOwnerError` with the untouched owner on size, alignment, ZST, or budget
+errors. Shared ownership and its target requirements are described under
+[Features and targets](#features-and-targets).
 
 `Vec::try_from_boxed_slice` and `Vec::try_from_arc` adopt a `Box<[T]>`
 or an already shared `Arc<[T]>` without copying the elements. Both accept
@@ -272,15 +278,22 @@ the descriptor's counts allocates a small owner that retains the original Arc.
 `Vec` also implements `TryFrom` for both input types. A failed conversion
 returns the original owner.
 
-`LocalVec<T>` adopts an already shared `Rc<[T]>` and stays on the same
-thread. It requires only `alloc` or `std`, including on targets without
-pointer-width atomics. Its default handle and its `Option` occupy four machine
-words, the size of `bytes::Bytes`. `LocalVecN<T, N>` selects a byte budget.
-Zero also uses four words. Adoption, clones, and normally sized ranges reuse
-the original Rc without allocating. A range
-whose hidden prefix or suffix exceeds `(1 << (usize::BITS / 2 - 1)) - 1`
+`LocalVec<T>` adopts an already shared `Rc<[T]>` or an arbitrary single-threaded
+`AsRef<[T]> + 'static` owner (`LocalVec::from_owner` and `try_from_owner`) and
+stays on the same thread, without requiring `Send` or `Sync` on either the
+elements or the owner. It requires only `alloc` or `std`, including on targets
+without pointer-width atomics. Under `bytemuck` or `zerocopy`,
+`LocalVec::try_from_bytemuck_owner` and `LocalVec::try_from_zerocopy_owner`
+reinterpret a single-threaded byte owner in place. Its default handle and its
+`Option` occupy four machine words, the size of `bytes::Bytes`.
+`LocalVecN<T, N>` selects a byte budget. Zero also uses four words. Adoption,
+clones, and normally sized `Rc` ranges reuse the original Rc without allocating.
+A range whose hidden prefix or suffix exceeds `(1 << (usize::BITS / 2 - 1)) - 1`
 elements allocates a small owner for that view and its descendants.
-`into_original_rc` returns the complete original allocation from any window.
+`try_into_original_rc` returns the complete original `Rc<[T]>` allocation or
+returns `Err(self)` for custom-owner handles; `into_original_rc` panics on a
+custom owner. `From<LocalThinVec<T>>` converts an empty or non-empty
+`LocalThinVec<T>` into `LocalVec<T>` without copying its elements.
 
 ```rust
 # #[cfg(any(feature = "std", feature = "alloc"))]
@@ -451,9 +464,7 @@ slice handles with null-pointer niche optimization: `size_of` and `Option` size
 are one machine word (`size_of::<usize>()`). Empty handles (`empty()`, `new()`,
 `Default::default()`, and empty conversions) use a tagged sentinel with zero
 heap allocations and zero reference-count writes; `ThinVec` empty handles work
-with only `core`. Unlike `thin_vec::ThinVec`, which grows and has one owner, both
-are immutable and shared: their elements are fixed when they are built, and
-`clone` adds a reference to the same allocation.
+with only `core`.
 
 With shared ownership (`alloc` or `std` on targets with pointer-width atomics, or
 `extra-platforms`), non-empty `ThinVec<T>` handles store an atomic reference count,
@@ -548,7 +559,10 @@ the standard library whatever the tier, and `quickcheck` and `proptest` seed fro
 which on wasm32-unknown-unknown needs a backend that the application selects. `borsh` and
 `schemars` link `alloc` in every build, so a binary that uses them needs a global allocator,
 whatever the tier, and `schemars` implements its trait for `alloc::sync::Arc`, so it needs a target
-with pointer-width atomics, which thumbv6m-none-eabi lacks. The `proptest`
+with pointer-width atomics, which thumbv6m-none-eabi lacks. `bytemuck` and `zerocopy` use only
+`core` (without `derive` or `alloc` enabled by default) and enable typed byte-owner constructors
+(`try_from_bytemuck_owner`, `try_from_zerocopy_owner`) returning `ByteOwnerError` /
+`ByteOwnerErrorKind` when heap ownership is enabled. The `proptest`
 feature needs Rust 1.88 under a resolution that ignores `rust-version`, which can take proptest
 1.12; proptest 1.11 builds at this crate's 1.85, and an MSRV-aware resolver takes it there.
 

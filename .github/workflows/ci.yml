@@ -107,7 +107,7 @@ jobs:
   # switch on. `--feature-powerset --depth 2` builds every feature alone and every pair, the empty
   # set included: `no features`, `alloc`, `std` and `std + alloc`, the four builds the house tier
   # rules ask for, and each integration alone, with each tier and beside each other integration.
-  # The whole powerset of the nine features would be 512 builds.
+  # The whole powerset of the eleven features would be 2048 builds.
   build:
     name: build
     strategy:
@@ -162,10 +162,10 @@ jobs:
         with:
           tool: cargo-hack
       # The integrations are one feature here: every combination of the tiers, with all of them on
-      # and with none, 16 runs where the whole powerset would be 512. Each integration's tests are
+      # and with none, 16 runs where the whole powerset would be 2048. Each integration's tests are
       # gated on its own feature, and `build` and `clippy` take each integration alone.
       - name: cargo hack test --feature-powerset --group-features <the integrations>
-        run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest --keep-going
+        run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy --keep-going
       # The profile users ship. `debug_assertions` and overflow checks are what separate the two
       # profiles, and a suite that only runs in debug cannot see a divergence between them.
       - name: cargo test --release --all-features
@@ -357,22 +357,17 @@ jobs:
             ${{ runner.os }}-cross-${{ matrix.target }}-
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable
-      # `quickcheck` and `proptest` seed from `getrandom`. It builds for wasm32-unknown-unknown
-      # only with a backend that the application chooses, and for the two `*-pc-windows-gnu`
-      # targets it links through the `<arch>-w64-mingw32-dlltool` binary, which this runner does not
-      # have ("error calling dlltool"). Those three targets build every other feature.
+      # `quickcheck` and `proptest` seed from `getrandom`, which builds for wasm32-unknown-unknown
+      # only with a backend that the application chooses. That target builds every other feature.
       - name: cargo build --all-features --target ${{ matrix.target }}
         run: |
           rustup target add ${{ matrix.target }}
-          case "${{ matrix.target }}" in
-            wasm32-unknown-unknown | i686-pc-windows-gnu | x86_64-pc-windows-gnu)
-              features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "quickcheck", "proptest"] | join(",")')
-              cargo build --no-default-features --features "$features" --target ${{ matrix.target }}
-              ;;
-            *)
-              cargo build --all-features --target ${{ matrix.target }}
-              ;;
-          esac
+          if [ "${{ matrix.target }}" = wasm32-unknown-unknown ]; then
+            features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "quickcheck", "proptest"] | join(",")')
+            cargo build --no-default-features --features "$features" --target ${{ matrix.target }}
+          else
+            cargo build --all-features --target ${{ matrix.target }}
+          fi
 
   # Nightly, and only here. `address` is the one sanitizer in the matrix; `ci/sanitizer.sh` says
   # why the other three are not, and how to add them.

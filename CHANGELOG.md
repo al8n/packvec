@@ -9,14 +9,23 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+- Custom owner storage now extends to thread-local handles and typed byte-owner
+  reinterpretation: `LocalVec::from_owner` and `LocalVec::try_from_owner` adopt
+  arbitrary single-threaded `AsRef<[T]> + 'static` owners without requiring
+  `Send` or `Sync`, alongside `LocalVec::try_into_original_rc` (`into_original_rc`
+  now panics cleanly on custom-owner handles) and zero-copy
+  `From<LocalThinVec<T>> for LocalVec<T>`. Optional `bytemuck` and `zerocopy`
+  features add `try_from_bytemuck_owner` and `try_from_zerocopy_owner` on both
+  `Vec<T, S>` and `LocalVec<T, S>`, returning `ByteOwnerError<O>` and
+  `ByteOwnerErrorKind` with the untouched owner on size, alignment, ZST, or
+  budget failures (supporting both aligned primitives and `zerocopy::byteorder`
+  unaligned types, tested alongside `memmap2` file mappings).
 - `ThinVec<T>` and `LocalThinVec<T>` add single-word, reference-counted
   immutable slice handles (`size_of::<ThinVec<T>>() == size_of::<usize>()` and
   `size_of::<LocalThinVec<T>>() == size_of::<usize>()`, preserving `Option`
   niche optimization) with zero-allocation empty sentinels, `O(1)`
   `Clone`, support for non-`Copy`, zero-sized, and over-aligned elements,
-  `try_*` constructors returning `TryReserveError` (`try_from_vec` and
-  `try_from_boxed_slice` hand their input back instead, as the crate's other
-  constructors of those names do), and generic `serde`
+  `try_*` constructors returning `TryReserveError`, and generic `serde`
   (`Serialize`/`Deserialize` via `serde_core` with zero-allocation empty
   sequences and `Option` niche preservation). `ThinVec<T>` uses atomic
   reference counts and converts zero-copy into `Vec<T>`, while

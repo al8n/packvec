@@ -27,13 +27,15 @@ extra-platforms = ["alloc", "dep:portable-atomic", "dep:portable-atomic-util"]
 # needs a backend that the application selects. `borsh` and `schemars` link `alloc` in every
 # build, so a binary that uses them needs a global allocator, whatever the tier. `schemars`
 # implements its trait for `alloc::sync::Arc`, so it needs a target with pointer-width atomics,
-# which thumbv6m-none-eabi lacks.
+# which thumbv6m-none-eabi lacks. `bytemuck` and `zerocopy` use only `core`.
 serde = ["dep:serde_core"]
 borsh = ["dep:borsh"]
 schemars = ["dep:schemars"]
 arbitrary = ["dep:arbitrary"]
 quickcheck = ["dep:quickcheck"]
 proptest = ["dep:proptest"]
+bytemuck = ["dep:bytemuck"]
+zerocopy = ["dep:zerocopy"]
 
 [dependencies]
 typenum = { version = "1.20", default-features = false }
@@ -48,6 +50,8 @@ quickcheck = { version = "1.1", optional = true, default-features = false }
 # take proptest 1.12. proptest 1.11 is the release that builds at this crate's 1.85, and an
 # MSRV-aware resolver takes it there.
 proptest = { version = "1.11", optional = true, default-features = false, features = ["std"] }
+bytemuck = { version = "1.21", optional = true, default-features = false }
+zerocopy = { version = "0.8", optional = true, default-features = false }
 
 [dev-dependencies]
 allocation-counter = "0.8.1"
@@ -56,6 +60,9 @@ criterion = "0.8"
 serde_json = "1"
 serde_test = "1"
 smol-bytes = "=0.2.1"
+
+[target.'cfg(any(unix, windows))'.dev-dependencies]
+memmap2 = "0.9"
 
 [lints.rust]
 rust_2018_idioms = "warn"
