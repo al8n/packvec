@@ -27,13 +27,15 @@ mod schemars;
 mod serde;
 mod thin;
 mod traits;
+mod utf8;
 mod vector;
 pub use buf::{Buf, BufMut};
 use core::ops::{Bound, Range, RangeBounds};
 pub use error::{
-  ByteEditError, InvalidIntegerLength, LengthMismatch, OutOfBounds, RangeOutOfBounds,
-  TryCopyToBytesError, TryGetError, TryGetIntegerError, TryPutError, TryPutIntegerCheckedError,
-  TryPutIntegerError, TryReserveError,
+  ByteEditError, FromBytesError, FromUtf8Error, InvalidCharBoundary, InvalidIntegerLength,
+  LengthMismatch, OutOfBounds, RangeOutOfBounds, TryCopyToBytesError, TryGetError,
+  TryGetIntegerError, TryPutError, TryPutIntegerCheckedError, TryPutIntegerError, TryReserveError,
+  Utf8EditError, Utf8FormatError, Utf8IndexError,
 };
 #[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "bytemuck", feature = "zerocopy"))))]
@@ -47,6 +49,13 @@ pub use layout::{AssocInlineSize, InlineSize, MAX_HANDLE_BYTES};
 pub use thin::LocalThinVec;
 pub use thin::ThinVec;
 pub use typenum;
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+pub use utf8::StrExt;
+pub use utf8::{
+  ToUtf8Bytes, Utf8Buf, Utf8BufMut, Utf8Bytes, Utf8BytesMut, Utf8BytesMutN, Utf8BytesN, Utf8Drain,
+  Utf8Vec, Utf8VecMut,
+};
 
 /// The default budget of the handles: four machine words, the size of `bytes::Bytes`.
 ///

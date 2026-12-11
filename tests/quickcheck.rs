@@ -4,7 +4,9 @@
 
 #![cfg(feature = "quickcheck")]
 
-use packvec::{Bytes, BytesMut, BytesMutN, BytesN};
+use packvec::{
+  Bytes, BytesMut, BytesMutN, BytesN, Utf8Bytes, Utf8BytesMut, Utf8BytesMutN, Utf8BytesN,
+};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use packvec::{InlineSize, LocalVec};
 use quickcheck::{Arbitrary, Gen, QuickCheck};
@@ -172,4 +174,98 @@ fn local_vectors() {
   local::<packvec::DefaultSize>();
   local::<packvec::typenum::U0>();
   local::<packvec::typenum::U64>();
+}
+
+fn generates_utf8<T: Arbitrary>(inline: usize, limit: usize, as_str: fn(&T) -> &str) {
+  let mut g = seeded();
+  let (mut inline_windows, mut heap_windows) = (0, 0);
+  for draw in 0..DRAWS {
+    let value = T::arbitrary(&mut g);
+    let text = as_str(&value);
+    assert!(core::str::from_utf8(text.as_bytes()).is_ok());
+    assert!(text.len() <= limit);
+    if text.len() <= inline {
+      inline_windows += 1;
+    } else {
+      heap_windows += 1;
+    }
+    if draw < 8 {
+      for shrunk in value.shrink().take(16) {
+        let s = as_str(&shrunk);
+        assert!(core::str::from_utf8(s.as_bytes()).is_ok());
+        assert!(s.len() <= limit);
+      }
+    }
+  }
+  assert!(inline_windows > 0 || inline == 0);
+  assert_eq!(heap_windows > 0, limit > inline);
+}
+
+macro_rules! utf8_budget {
+  ($name:ident, $bytes:expr) => {
+    mod $name {
+      use super::*;
+
+      #[test]
+      fn vectors() {
+        type Vector = Utf8BytesN<{ $bytes }>;
+        let inline = Vector::INLINE_CAPACITY;
+        let limit = match Vector::try_copy_from_str(&"a".repeat(1024)) {
+          Ok(_) => 1024,
+          Err(error) => error.available,
+        };
+        generates_utf8::<Vector>(inline, limit, Vector::as_str);
+      }
+
+      #[test]
+      fn buffers() {
+        type Buffer = Utf8BytesMutN<{ $bytes }>;
+        let inline = Buffer::INLINE_CAPACITY;
+        let limit = if Buffer::try_copy_from_str(&"a".repeat(1024)).is_ok() {
+          1024
+        } else {
+          inline
+        };
+        generates_utf8::<Buffer>(inline, limit, Buffer::as_str);
+      }
+    }
+  };
+}
+
+utf8_budget!(utf8_default_budget, 4 * WORD);
+utf8_budget!(utf8_one_word, WORD);
+utf8_budget!(utf8_two_words, 2 * WORD);
+utf8_budget!(utf8_zero, 0);
+utf8_budget!(utf8_wide, 64);
+
+#[test]
+fn utf8_static_window_shrinks_along_char_boundaries() {
+  let value = Utf8BytesN::<0>::try_from_static("aé🦀").unwrap();
+  let shrunk: Vec<String> = value.shrink().map(|v| v.as_str().to_owned()).collect();
+  assert!(
+    shrunk
+      .iter()
+      .all(|s| core::str::from_utf8(s.as_bytes()).is_ok())
+  );
+  assert!(shrunk.iter().any(|s| s == "a" || s == "aé"));
+  assert!(shrunk.iter().any(|s| s == "é🦀" || s == "🦀"));
+}
+
+#[test]
+fn utf8_properties_take_the_handles() {
+  fn copies(value: Utf8Bytes) -> bool {
+    Utf8Bytes::try_copy_from_str(&value).is_ok_and(|copy| copy == value)
+  }
+  fn shrinks(value: Utf8BytesMut) -> bool {
+    value.shrink().all(|shrunk| shrunk.len() <= value.len())
+  }
+  let tests = if cfg!(miri) { 8 } else { 100 };
+  QuickCheck::new()
+    .rng(seeded())
+    .tests(tests)
+    .quickcheck(copies as fn(Utf8Bytes) -> bool);
+  QuickCheck::new()
+    .rng(seeded())
+    .tests(tests)
+    .quickcheck(shrinks as fn(Utf8BytesMut) -> bool);
 }

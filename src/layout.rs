@@ -85,7 +85,7 @@ pub trait AssocInlineSize {
 // those on which a `LocalVec` has values. `class!` implements them for each
 // budget by the class of its handle, and the impls that need a class take its
 // trait as a bound.
-pub(super) mod class {
+pub(crate) mod class {
   /// A budget whose `VecMut::freeze` cannot fail, so that its byte buffer
   /// converts into a `Vec` with `From`.
   pub trait InfallibleFreeze {}

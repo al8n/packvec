@@ -5,7 +5,7 @@
 //! or from a sequence of numbers, and refuses input longer than the handle holds with the
 //! deserializer's custom error. A refused allocation aborts, as the collections of std do.
 
-use crate::{InlineSize, ThinVec, TryPutError, Vec, VecMut, WritableSize};
+use crate::{InlineSize, ThinVec, TryPutError, Utf8Vec, Utf8VecMut, Vec, VecMut, WritableSize};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use crate::{
   LocalThinVec, LocalVec, TryReserveError,
@@ -14,7 +14,7 @@ use crate::{
 use core::{fmt, marker::PhantomData};
 use serde_core::{
   Deserialize, Deserializer, Serialize, Serializer,
-  de::{Error, SeqAccess, Visitor},
+  de::{Error, SeqAccess, Unexpected, Visitor},
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::{rc::Rc, string::String, vec::Vec as StdVec};
@@ -429,4 +429,132 @@ where
     vec.push(elem);
   }
   build(vec).map_err(A::Error::custom)
+}
+
+/// Serializes the UTF-8 contents as a string with `serialize_str`.
+impl<S: InlineSize> Serialize for Utf8Vec<S> {
+  #[inline]
+  fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
+    serializer.serialize_str(self.as_str())
+  }
+}
+
+/// Serializes the UTF-8 contents as a string with `serialize_str`.
+impl<S: InlineSize> Serialize for Utf8VecMut<S> {
+  #[inline]
+  fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
+    serializer.serialize_str(self.as_str())
+  }
+}
+
+/// Deserializes a UTF-8 string into [`Utf8Vec`].
+///
+/// Strings that fit inline are copied there, and longer strings are adopted or copied into shared
+/// storage where supported. Input longer than [`Vec::try_copy_from_slice`] allows fails with
+/// [`TryPutError`]; invalid UTF-8 byte inputs fail with `Unexpected::Bytes`.
+impl<'de, S: InlineSize> Deserialize<'de> for Utf8Vec<S> {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    deserializer.deserialize_string(Utf8BytesVisitor(PhantomData))
+  }
+}
+
+/// Deserializes a UTF-8 string into [`Utf8VecMut`].
+///
+/// Strings that fit inline are copied there, and longer strings are placed into a heap window
+/// where the budget can grow. Input longer than the buffer holds fails with [`TryPutError`];
+/// invalid UTF-8 byte inputs fail with `Unexpected::Bytes`.
+impl<'de, S: WritableSize<u8>> Deserialize<'de> for Utf8VecMut<S> {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    deserializer.deserialize_string(Utf8BytesMutVisitor(PhantomData))
+  }
+}
+
+struct Utf8BytesVisitor<S>(PhantomData<S>);
+
+impl<S: InlineSize> Visitor<'_> for Utf8BytesVisitor<S> {
+  type Value = Utf8Vec<S>;
+
+  fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("a string")
+  }
+
+  fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
+    Utf8Vec::<S>::try_copy_from_str(text).map_err(E::custom)
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  fn visit_string<E: Error>(self, text: String) -> Result<Self::Value, E> {
+    if text.len() <= Utf8Vec::<S>::INLINE_CAPACITY {
+      return Utf8Vec::<S>::try_copy_from_str(&text).map_err(E::custom);
+    }
+    let requested = text.len();
+    #[cfg(packvec_atomic)]
+    if let Ok(utf8) = Utf8Vec::<S>::try_from_string(text) {
+      return Ok(utf8);
+    }
+    #[cfg(not(packvec_atomic))]
+    let _ = text;
+    Err(E::custom(TryPutError {
+      requested,
+      available: Utf8Vec::<S>::copy_limit(),
+    }))
+  }
+
+  fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+    let text =
+      core::str::from_utf8(bytes).map_err(|_| E::invalid_value(Unexpected::Bytes(bytes), &self))?;
+    self.visit_str(text)
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  fn visit_byte_buf<E: Error>(self, bytes: StdVec<u8>) -> Result<Self::Value, E> {
+    match String::from_utf8(bytes) {
+      Ok(text) => self.visit_string(text),
+      Err(error) => Err(E::invalid_value(Unexpected::Bytes(error.as_bytes()), &self)),
+    }
+  }
+}
+
+struct Utf8BytesMutVisitor<S>(PhantomData<S>);
+
+impl<S: WritableSize<u8>> Visitor<'_> for Utf8BytesMutVisitor<S> {
+  type Value = Utf8VecMut<S>;
+
+  fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("a string")
+  }
+
+  fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
+    let bytes = buffer::<S>(text.as_bytes()).map_err(E::custom)?;
+    // SAFETY: `bytes` contains the exact bytes of `text: &str`.
+    Ok(unsafe { Utf8VecMut::from_utf8_unchecked(bytes) })
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  fn visit_string<E: Error>(self, text: String) -> Result<Self::Value, E> {
+    if text.len() <= Utf8VecMut::<S>::INLINE_CAPACITY {
+      return Utf8VecMut::<S>::try_copy_from_str(&text).map_err(E::custom);
+    }
+    let requested = text.len();
+    Utf8VecMut::<S>::try_from_string(text).map_err(|_| {
+      E::custom(TryPutError {
+        requested,
+        available: Utf8VecMut::<S>::INLINE_CAPACITY,
+      })
+    })
+  }
+
+  fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+    let text =
+      core::str::from_utf8(bytes).map_err(|_| E::invalid_value(Unexpected::Bytes(bytes), &self))?;
+    self.visit_str(text)
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  fn visit_byte_buf<E: Error>(self, bytes: StdVec<u8>) -> Result<Self::Value, E> {
+    match String::from_utf8(bytes) {
+      Ok(text) => self.visit_string(text),
+      Err(error) => Err(E::invalid_value(Unexpected::Bytes(error.as_bytes()), &self)),
+    }
+  }
 }

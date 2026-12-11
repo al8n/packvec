@@ -5,7 +5,9 @@
 #![cfg(feature = "arbitrary")]
 
 use arbitrary::{Arbitrary, Unstructured};
-use packvec::{Bytes, BytesMut, BytesMutN, BytesN};
+use packvec::{
+  Bytes, BytesMut, BytesMutN, BytesN, Utf8Bytes, Utf8BytesMut, Utf8BytesMutN, Utf8BytesN,
+};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use packvec::{InlineSize, LocalVec};
 
@@ -133,4 +135,92 @@ fn local_vectors() {
   local::<packvec::DefaultSize>();
   local::<packvec::typenum::U0>();
   local::<packvec::typenum::U64>();
+}
+
+// Valid UTF-8 byte sequences of lengths `0..=198`, each ending with a selector byte that makes
+// `arbitrary_len` request that full prefix so both inline and heap UTF-8 strings are exercised.
+fn utf8_inputs() -> impl Iterator<Item = Vec<u8>> {
+  let step = if cfg!(miri) { 9 } else { 3 };
+  (0..=198).step_by(step).map(|len| {
+    let mut bytes: Vec<u8> = "aéb🦀"
+      .as_bytes()
+      .iter()
+      .copied()
+      .cycle()
+      .take(len)
+      .collect();
+    bytes.push(len as u8);
+    bytes
+  })
+}
+
+fn checks_utf8<T: for<'a> Arbitrary<'a>>(inline: usize, limit: usize, as_str: fn(&T) -> &str) {
+  let (mut inline_windows, mut heap_windows) = (0, 0);
+  for data in inputs().chain(utf8_inputs()) {
+    let value = T::arbitrary(&mut Unstructured::new(&data)).unwrap();
+    let s = as_str(&value);
+    assert!(core::str::from_utf8(s.as_bytes()).is_ok());
+    assert!(s.len() <= limit);
+    if s.len() <= inline {
+      inline_windows += 1;
+    } else {
+      heap_windows += 1;
+    }
+  }
+  assert!(inline_windows > 0);
+  assert_eq!(heap_windows > 0, limit > inline);
+
+  let empty = T::arbitrary(&mut Unstructured::new(&[])).unwrap();
+  assert!(as_str(&empty).is_empty());
+}
+
+macro_rules! utf8_budget {
+  ($name:ident, $bytes:expr) => {
+    mod $name {
+      use super::*;
+
+      #[test]
+      fn vectors() {
+        type Vector = Utf8BytesN<{ $bytes }>;
+        let inline = Vector::INLINE_CAPACITY;
+        let limit = match Vector::try_copy_from_str(&"a".repeat(1024)) {
+          Ok(_) => 1024,
+          Err(error) => error.available,
+        };
+        checks_utf8::<Vector>(inline, limit, Vector::as_str);
+      }
+
+      #[test]
+      fn buffers() {
+        type Buffer = Utf8BytesMutN<{ $bytes }>;
+        let inline = Buffer::INLINE_CAPACITY;
+        let limit = if Buffer::try_copy_from_str(&"a".repeat(1024)).is_ok() {
+          1024
+        } else {
+          inline
+        };
+        checks_utf8::<Buffer>(inline, limit, Buffer::as_str);
+      }
+    }
+  };
+}
+
+utf8_budget!(utf8_default_budget, 4 * WORD);
+utf8_budget!(utf8_one_word, WORD);
+utf8_budget!(utf8_two_words, 2 * WORD);
+utf8_budget!(utf8_zero, 0);
+utf8_budget!(utf8_wide, 64);
+
+#[test]
+fn utf8_heap_windows_take_shared_ownership_or_growth() {
+  let mut data = [b'a'; 200];
+  data[199] = 199;
+  let shared = cfg!(packvec_atomic);
+  let grows = cfg!(any(feature = "std", feature = "alloc"));
+  let vector = Utf8Bytes::arbitrary(&mut Unstructured::new(&data)).unwrap();
+  let buffer = Utf8BytesMut::arbitrary(&mut Unstructured::new(&data)).unwrap();
+  assert_eq!(vector.len() > Utf8Bytes::INLINE_CAPACITY, shared);
+  assert_eq!(buffer.len() > Utf8BytesMut::INLINE_CAPACITY, grows);
+  let one_word = Utf8BytesN::<WORD>::arbitrary(&mut Unstructured::new(&data)).unwrap();
+  assert!(one_word.len() < WORD);
 }

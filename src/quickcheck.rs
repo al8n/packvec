@@ -5,7 +5,7 @@
 #[cfg(not(feature = "std"))]
 extern crate std;
 
-use crate::{InlineSize, Vec, VecMut, WritableSize};
+use crate::{InlineSize, Utf8Vec, Utf8VecMut, Vec, VecMut, WritableSize};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use crate::{
   LocalVec,
@@ -14,7 +14,11 @@ use crate::{
 use quickcheck::{Arbitrary, Gen};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::rc::Rc;
-use std::{boxed::Box, vec::Vec as StdVec};
+use std::{
+  boxed::Box,
+  string::{String, ToString},
+  vec::Vec as StdVec,
+};
 
 /// Generates bytes as smol-bytes does, at a length below a bound that the generator's size scales
 /// by the budget, `size * max(100, 2 * (inline + 1)) / 100` with `inline` the inline capacity. At
@@ -116,6 +120,100 @@ fn span(size: usize, inline: usize, limit: usize) -> usize {
   let bound = (size as u128 * scale / 100).clamp(1, limit as u128 + 1);
   // The clamp keeps it at most `limit + 1`, which `limit`, at most `isize::MAX`, leaves a `usize`.
   bound as usize
+}
+
+/// Generates valid UTF-8 strings bounded by the budget's copy limit and scaled by `g.size()`.
+///
+/// Shrinks via `String::shrink()` while staying within `copy_limit()`. Values exceeding
+/// `copy_limit()` (such as static strings on narrow budgets) shrink first along character
+/// boundaries to shorter prefixes and suffixes of their own storage.
+impl<S: InlineSize> Arbitrary for Utf8Vec<S> {
+  fn arbitrary(g: &mut Gen) -> Self {
+    let text = draw_str(g, Self::INLINE_CAPACITY, Self::copy_limit());
+    Self::try_copy_from_str(&text).expect("the UTF-8 string length is within the vector copy limit")
+  }
+
+  fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+    let s = self.as_str().to_string();
+    let copies = s
+      .shrink()
+      .filter_map(|shrunk| Self::try_copy_from_str(&shrunk).ok());
+    let len = self.len();
+    if len <= Self::copy_limit() {
+      return Box::new(copies);
+    }
+    let mut windows: StdVec<Self> = StdVec::new();
+    let text = self.as_str();
+    for keep in [len / 2, len - 1] {
+      if keep == 0 {
+        continue;
+      }
+      let prefix_end = floor_char_boundary(text, keep);
+      if prefix_end != 0 && windows.iter().all(|window| window.len() != prefix_end) {
+        windows.push(self.slice(..prefix_end));
+      }
+      let suffix_start = ceil_char_boundary(text, len - keep);
+      let suffix_len = len - suffix_start;
+      if suffix_start < len && windows.iter().all(|window| window.len() != suffix_len) {
+        windows.push(self.slice(suffix_start..));
+      }
+    }
+    Box::new(windows.into_iter().chain(copies))
+  }
+}
+
+/// Generates valid UTF-8 mutable buffers scaled by `g.size()` and bounded by capacity.
+///
+/// Shrinks via `String::shrink()` while respecting the buffer's storage limit.
+impl<S: WritableSize<u8>> Arbitrary for Utf8VecMut<S> {
+  fn arbitrary(g: &mut Gen) -> Self {
+    let limit = if VecMut::<u8, S>::GROWS {
+      isize::MAX as usize
+    } else {
+      Self::INLINE_CAPACITY
+    };
+    utf8_buffer::<S>(&draw_str(g, Self::INLINE_CAPACITY, limit))
+  }
+
+  fn shrink(&self) -> Box<dyn Iterator<Item = Self>> {
+    let shrunk = self.as_str().to_string().shrink();
+    Box::new(shrunk.filter_map(|text| Self::try_copy_from_str(&text).ok()))
+  }
+}
+
+fn utf8_buffer<S: WritableSize<u8>>(text: &str) -> Utf8VecMut<S> {
+  let mut copy = Utf8VecMut::<S>::with_capacity(text.len());
+  copy.push_str(text);
+  copy
+}
+
+fn draw_str(g: &mut Gen, inline: usize, limit: usize) -> String {
+  let max_bytes = usize::arbitrary(g) % span(g.size(), inline, limit);
+  let mut out = String::new();
+  while out.len() < max_bytes {
+    let ch = char::arbitrary(g);
+    if out.len() + ch.len_utf8() > max_bytes {
+      break;
+    }
+    out.push(ch);
+  }
+  out
+}
+
+fn floor_char_boundary(s: &str, index: usize) -> usize {
+  let mut idx = index.min(s.len());
+  while !s.is_char_boundary(idx) {
+    idx -= 1;
+  }
+  idx
+}
+
+fn ceil_char_boundary(s: &str, index: usize) -> usize {
+  let mut idx = index.min(s.len());
+  while !s.is_char_boundary(idx) {
+    idx += 1;
+  }
+  idx
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 use super::{InlineSize, Layout};
 use crate::{
   Vec, VecMut,
-  error::{ByteEditError, OutOfBounds, TryPutError, TryReserveError},
+  error::{ByteEditError, OutOfBounds, TryPutError, TryReserveError, Utf8FormatError},
   try_checked_range,
 };
 use core::{
@@ -1355,6 +1355,69 @@ impl<S: InlineSize> VecMut<u8, S> {
       requested: len,
       available: Self::INLINE_CAPACITY,
     }))
+  }
+
+  /// Formats `args` into this buffer without changing its visible bytes on failure.
+  ///
+  /// Each piece passed to `write_str` is appended through [`Self::try_extend_from_slice`].
+  /// If a capacity or allocation error occurs, or if the formatter returns an error, any
+  /// bytes written by earlier pieces of this call are truncated back to the original length.
+  /// If a formatter ignores a writer failure and still returns `Ok(())`, the capacity error
+  /// takes precedence.
+  pub fn try_write_fmt(&mut self, args: core::fmt::Arguments<'_>) -> Result<(), Utf8FormatError> {
+    struct FormatTruncateGuard<'a, S: InlineSize> {
+      buffer: &'a mut VecMut<u8, S>,
+      original_len: usize,
+    }
+
+    impl<S: InlineSize> Drop for FormatTruncateGuard<'_, S> {
+      fn drop(&mut self) {
+        self.buffer.truncate(self.original_len);
+      }
+    }
+
+    struct FormatWriteAdapter<'a, S: InlineSize> {
+      buffer: &'a mut VecMut<u8, S>,
+      capacity_error: Option<TryReserveError>,
+    }
+
+    impl<S: InlineSize> core::fmt::Write for FormatWriteAdapter<'_, S> {
+      #[inline]
+      fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        if self.capacity_error.is_some() {
+          return Err(core::fmt::Error);
+        }
+        match self.buffer.try_extend_from_slice(text.as_bytes()) {
+          Ok(()) => Ok(()),
+          Err(error) => {
+            self.capacity_error = Some(error);
+            Err(core::fmt::Error)
+          }
+        }
+      }
+    }
+
+    let original_len = self.len();
+    let guard = FormatTruncateGuard {
+      buffer: self,
+      original_len,
+    };
+    let (format_result, capacity_error) = {
+      let mut writer = FormatWriteAdapter {
+        buffer: guard.buffer,
+        capacity_error: None,
+      };
+      let result = core::fmt::write(&mut writer, args);
+      (result, writer.capacity_error)
+    };
+    if let Some(error) = capacity_error {
+      return Err(error.into());
+    }
+    if let Err(error) = format_result {
+      return Err(error.into());
+    }
+    mem::forget(guard);
+    Ok(())
   }
 }
 

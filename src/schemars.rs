@@ -5,7 +5,7 @@
 #[cfg(not(any(feature = "std", feature = "alloc")))]
 extern crate alloc as std;
 
-use crate::{DefaultSize, InlineSize, Vec, VecMut};
+use crate::{DefaultSize, InlineSize, Utf8Vec, Utf8VecMut, Vec, VecMut};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use crate::{
   LocalVec,
@@ -137,4 +137,69 @@ fn name<S: InlineSize>(base: &'static str) -> Cow<'static, str> {
 // is its name's.
 fn id<S: InlineSize>(base: &'static str) -> Cow<'static, str> {
   Cow::Owned(std::format!("packvec::{}", name::<S>(base)))
+}
+
+/// The JSON schema of [`Utf8Vec`]: a string, with `maxLength` where bounded.
+///
+/// The default budget's schema is named `Utf8Bytes`, and each other budget's after its bytes, such
+/// as `Utf8BytesN8` for [`Utf8BytesN<8>`](crate::Utf8BytesN). Because each UTF-8 character is at
+/// least one byte, a string within `limit` bytes has at most `limit` characters, so `maxLength`
+/// holds whenever the budget's byte limit is below `isize::MAX`.
+impl<S: InlineSize> JsonSchema for Utf8Vec<S> {
+  fn schema_name() -> Cow<'static, str> {
+    name::<S>("Utf8Bytes")
+  }
+
+  fn schema_id() -> Cow<'static, str> {
+    id::<S>("Utf8Bytes")
+  }
+
+  fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+    let read = Self::copy_limit();
+    let written = if S::HANDLE_BYTES >= 3 * size_of::<usize>() {
+      UNBOUNDED
+    } else {
+      read
+    };
+    utf8_schema(generator, written, read)
+  }
+}
+
+/// The JSON schema of [`Utf8VecMut`]: a string, with `maxLength` where bounded.
+///
+/// The default budget's schema is named `Utf8BytesMut`, and each other budget's after its bytes,
+/// such as `Utf8BytesMutN8` for [`Utf8BytesMutN<8>`](crate::Utf8BytesMutN). A buffer that cannot
+/// grow states its inline capacity as `maxLength`.
+impl<S: InlineSize> JsonSchema for Utf8VecMut<S> {
+  fn schema_name() -> Cow<'static, str> {
+    name::<S>("Utf8BytesMut")
+  }
+
+  fn schema_id() -> Cow<'static, str> {
+    id::<S>("Utf8BytesMut")
+  }
+
+  fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+    let limit = if VecMut::<u8, S>::GROWS {
+      UNBOUNDED
+    } else {
+      Self::INLINE_CAPACITY
+    };
+    utf8_schema(generator, limit, limit)
+  }
+}
+
+fn utf8_schema(generator: &mut SchemaGenerator, written: usize, read: usize) -> Schema {
+  let limit = if generator.contract().is_deserialize() {
+    read
+  } else {
+    written
+  };
+  let mut schema = json_schema!({
+    "type": "string",
+  });
+  if limit < UNBOUNDED {
+    schema.insert("maxLength".into(), (limit as u64).into());
+  }
+  schema
 }
