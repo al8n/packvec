@@ -478,6 +478,19 @@ impl<T, S: InlineSize> VecMut<T, S> {
     }
   }
 
+  #[cfg(feature = "wasm")]
+  #[inline]
+  pub(crate) fn is_inline_storage(&self) -> bool {
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    {
+      self.window().is_none()
+    }
+    #[cfg(not(any(feature = "std", feature = "alloc")))]
+    {
+      true
+    }
+  }
+
   /// Skips the first `count` elements in constant time. Heap storage keeps
   /// skipped elements until their prefix is reclaimed or the view drops.
   ///

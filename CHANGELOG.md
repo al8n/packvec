@@ -9,6 +9,20 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+- Optional `wasm` feature (integrating with `wasm-bindgen` and `js-sys`, forwarding `std` weakly
+  without pulling `std` or `alloc` into core-only feature combinations):
+  - Strict UTF-16 validation and single-scalar decoding (`wasm::validate_utf16`,
+    `wasm::decode_utf16_scalar`, `wasm::js_string_to_string`, and `wasm::js_string_to_char`)
+    returning `InvalidUtf16`, `InvalidUtf16Scalar`, and `FromJsStringError` on unpaired high or
+    low surrogates instead of silently substituting `U+FFFD`.
+  - Inherent and `From` / `TryFrom` conversions between `js_sys::Uint8Array`, `js_sys::JsString`,
+    and `wasm_bindgen::JsValue` and `Vec<u8, S>`, `VecMut<u8, S>`, `Utf8Vec<S>`, `Utf8VecMut<S>`,
+    `ThinVec<u8>`, `LocalVec<u8, S>`, and `LocalThinVec<u8>` across handle budgets, decoding short
+    inputs directly into inline storage with zero Rust heap allocations.
+  - Concrete `#[wasm_bindgen]` wrapper classes in `packvec::wasm` (`WasmBytes`, `WasmBytesMut`,
+    `WasmUtf8Bytes`, `WasmUtf8BytesMut`, `ByteIterator`, and `CharIterator`) exposing
+    `Bytes`, `BytesMut`, `Utf8Bytes`, and `Utf8BytesMut` to JavaScript with non-panicking
+    `Result<_, JsError>` operations.
 - Optional `pyo3` feature (integrating with `pyo3` 0.30 via `abi3-py311`,
   preserving the crate's Rust 1.85 MSRV):
   - `FromPyObject` and `IntoPyObject` on `Vec<u8, S>`, `VecMut<u8, S>`,

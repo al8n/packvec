@@ -554,13 +554,14 @@ both sides of the inline capacity, so that inline and heap windows both occur, a
 the `packvec::proptest` module, with a strategy for each handle at lengths in a range. A `LocalVec`
 holds nothing but an `Rc`, which only a handle of three machine words or more holds, so a
 `LocalVec` of one or two words has no value to deserialize or generate, and no schema. A refused
-allocation aborts, as the collections of std do. `arbitrary`, `quickcheck` and `proptest` link
-the standard library whatever the tier, and `quickcheck` and `proptest` seed from `getrandom`,
-which on wasm32-unknown-unknown needs a backend that the application selects. `borsh`, `schemars`
-and `bytes` link `alloc` in every build, so a binary that uses them needs a global allocator,
+allocation aborts, as the collections of std do. `arbitrary`, `quickcheck`, `proptest` and `pyo3`
+link the standard library whatever the tier (`pyo3` also links a host CPython shared library), and
+`quickcheck` and `proptest` seed from `getrandom`,
+which on wasm32-unknown-unknown needs a backend that the application selects. `borsh`, `schemars`,
+`bytes` and `wasm` link `alloc` in every build, so a binary that uses them needs a global allocator,
 whatever the tier; `schemars` implements its trait for `alloc::sync::Arc`, so it needs a target
 with pointer-width atomics, which thumbv6m-none-eabi lacks, whereas `bytes` forwards `std` and
-`extra-platforms` when enabled. `bytemuck` and `zerocopy` use only
+`extra-platforms` when enabled and `wasm` forwards `std` to `wasm-bindgen` and `js-sys`. `bytemuck` and `zerocopy` use only
 `core` (without `derive` or `alloc` enabled by default) and enable typed byte-owner constructors
 (`try_from_bytemuck_owner`, `try_from_zerocopy_owner`) returning `ByteOwnerError` /
 `ByteOwnerErrorKind` when heap ownership is enabled. Under the optional `bytes` feature:
@@ -595,6 +596,23 @@ links the standard library and a host CPython shared library when building binar
   `Utf8Bytes`, `Utf8BytesMut`) supporting Python indexing, extended-step slice assignment, rich
   comparisons, `pickle`, `Buf` / `BufMut` reads and writes, and read-only PEP 3118 `memoryview`
   exports.
+
+Under the optional `wasm` feature (`wasm-bindgen` + `js-sys`, building on both `wasm32` and host
+targets):
+
+- Strict UTF-16 validation (`packvec::wasm::validate_utf16`, `decode_utf16_scalar`,
+  `js_string_to_string`, and `js_string_to_char`) rejects isolated UTF-16 high or low surrogates
+  with `InvalidUtf16`, `InvalidUtf16Scalar`, and `FromJsStringError` instead of silently replacing
+  them with `U+FFFD`.
+- `Vec<u8, S>`, `VecMut<u8, S>`, `Utf8Vec<S>`, and `Utf8VecMut<S>` provide `to_uint8_array`,
+  `try_from_uint8_array`, and `try_from_js_string` (plus `to_js_string` on `Utf8Vec<S>` and
+  `Utf8VecMut<S>`), decoding short inputs directly into inline storage with zero Rust heap
+  allocations, alongside `From` and `TryFrom` conversions with `js_sys::Uint8Array`,
+  `js_sys::JsString`, and `wasm_bindgen::JsValue` (including outgoing `Uint8Array` and `JsValue`
+  conversions for `ThinVec<u8>`, `LocalVec<u8, S>`, and `LocalThinVec<u8>`).
+- `packvec::wasm` exports concrete `#[wasm_bindgen]` wrapper classes (`WasmBytes`, `WasmBytesMut`,
+  `WasmUtf8Bytes`, `WasmUtf8BytesMut`, `ByteIterator`, and `CharIterator`) with non-panicking
+  fallible `Result<_, JsError>` operations.
 
 The `proptest` feature needs Rust 1.88 under a resolution that ignores `rust-version`, which can
 take proptest 1.12; proptest 1.11 builds at this crate's 1.85, and an MSRV-aware resolver takes it there.

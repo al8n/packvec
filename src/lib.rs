@@ -37,6 +37,9 @@ mod thin;
 mod traits;
 mod utf8;
 mod vector;
+#[cfg(feature = "wasm")]
+#[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
+pub mod wasm;
 pub use buf::{Buf, BufMut};
 use core::ops::{Bound, Range, RangeBounds};
 pub use error::{
@@ -161,6 +164,12 @@ impl<T, S: InlineSize> Vec<T, S> {
       return self.shared_slice();
     }
     self.layout.as_slice()
+  }
+
+  #[cfg(feature = "wasm")]
+  #[inline]
+  pub(crate) const fn is_inline_storage(&self) -> bool {
+    self.layout.is_inline()
   }
 
   /// Returns an independent view of a range of the remaining elements.
