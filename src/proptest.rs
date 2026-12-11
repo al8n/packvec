@@ -1,6 +1,6 @@
 //! Strategies for the byte and UTF-8 handles, and their `proptest::arbitrary::Arbitrary`.
 //!
-//! [`bytes`], [`bytes_mut`], [`utf8_bytes`], and [`utf8_bytes_mut`], plus `local_bytes` with
+//! [`fn@bytes`], [`bytes_mut`], [`utf8_bytes`], and [`utf8_bytes_mut`], plus `local_bytes` with
 //! `alloc` or `std`, make handles with lengths in a range, each end of which they cut at the most
 //! that the handle holds, and at the generator's own limit: `collection::vec` reserves a shrink
 //! tree for each byte or char of the length that it draws, so a length is at most `isize::MAX`
@@ -36,7 +36,7 @@ use proptest::{
 use std::rc::Rc;
 use std::{string::String, vec::Vec as StdVec};
 
-/// The strategy of [`bytes`], which `any::<Vec<u8, S>>()` returns too.
+/// The strategy of [`fn@bytes`], which `any::<Vec<u8, S>>()` returns too.
 pub type BytesStrategy<S> = Map<VecStrategy<StrategyFor<u8>>, fn(StdVec<u8>) -> Vec<u8, S>>;
 
 /// The strategy of [`bytes_mut`], which `any::<VecMut<u8, S>>()` returns too.
@@ -142,7 +142,7 @@ pub fn local_bytes<S: InlineSize + class::External>(
   collection::vec(any::<u8>(), size).prop_map(local::<S> as fn(StdVec<u8>) -> LocalVec<u8, S>)
 }
 
-/// The values of [`bytes`], at lengths in proptest's default size range for collections widened to
+/// The values of [`fn@bytes`], at lengths in proptest's default size range for collections widened to
 /// twice [`Vec::INLINE_CAPACITY`], so that both inline and heap windows occur, and cut at the most
 /// that the vector takes.
 impl<S: InlineSize> Arbitrary for Vec<u8, S> {

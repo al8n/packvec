@@ -575,51 +575,11 @@ pub unsafe trait BufMut {
   /// This is the method to override: the default of `put` calls it. The default copies chunk by
   /// chunk, through `chunk_mut` and `advance_mut`.
   #[inline]
-  fn try_put<T: Buf>(&mut self, mut src: T) -> Result<(), TryPutError>
+  fn try_put<T: Buf>(&mut self, src: T) -> Result<(), TryPutError>
   where
     Self: Sized,
   {
-    let requested = src.remaining();
-    let available = self.remaining_mut();
-    if requested > available || requested == usize::MAX {
-      return Err(TryPutError {
-        requested,
-        available,
-      });
-    }
-
-    let mut left = requested;
-    while left != 0 {
-      // An empty source chunk is refused before `chunk_mut`, which can grow `self`, and an
-      // empty chunk of `self` after it.
-      let s = src.chunk();
-      let cnt = if s.is_empty() {
-        0
-      } else {
-        let d = self.chunk_mut();
-        let cnt = usize::min(usize::min(s.len(), d.len()), left);
-        d[..cnt].copy_from_slice(&s[..cnt]);
-        cnt
-      };
-      if cnt == 0 {
-        return Err(TryPutError {
-          requested: src.remaining(),
-          available: self.remaining_mut(),
-        });
-      }
-
-      // SAFETY: We just initialized `cnt` bytes in `self`.
-      unsafe { self.advance_mut(cnt) };
-      src.advance(cnt);
-      left -= cnt;
-      if src.remaining() != left {
-        return Err(TryPutError {
-          requested: src.remaining(),
-          available: self.remaining_mut(),
-        });
-      }
-    }
-    Ok(())
+    copy_buf_checked(self, src)
   }
 
   /// Transfer bytes into `self` from `src` and advance the cursor by the
@@ -1552,6 +1512,56 @@ fn put_std_vec<T: Buf>(vec: &mut StdVec<u8>, mut src: T) -> Result<(), TryPutErr
       return Err(TryPutError {
         requested: src.remaining(),
         available: vec.remaining_mut(),
+      });
+    }
+  }
+  Ok(())
+}
+
+// The validated transfer loop shared by `BufMut::try_put` and compatibility adapters:
+// refuses requests past `remaining_mut` or `usize::MAX`, checks for stalled chunks and mismatched
+// cursor drops, and returns an error instead of panicking or looping.
+pub(crate) fn copy_buf_checked<D: BufMut + ?Sized, S: Buf>(
+  dst: &mut D,
+  mut src: S,
+) -> Result<(), TryPutError> {
+  let requested = src.remaining();
+  let available = dst.remaining_mut();
+  if requested > available || requested == usize::MAX {
+    return Err(TryPutError {
+      requested,
+      available,
+    });
+  }
+
+  let mut left = requested;
+  while left != 0 {
+    // An empty source chunk is refused before `chunk_mut`, which can grow `dst`, and an
+    // empty chunk of `dst` after it.
+    let s = src.chunk();
+    let cnt = if s.is_empty() {
+      0
+    } else {
+      let d = dst.chunk_mut();
+      let cnt = usize::min(usize::min(s.len(), d.len()), left);
+      d[..cnt].copy_from_slice(&s[..cnt]);
+      cnt
+    };
+    if cnt == 0 {
+      return Err(TryPutError {
+        requested: src.remaining(),
+        available: dst.remaining_mut(),
+      });
+    }
+
+    // SAFETY: We just initialized `cnt` bytes in `dst`.
+    unsafe { dst.advance_mut(cnt) };
+    src.advance(cnt);
+    left -= cnt;
+    if src.remaining() != left {
+      return Err(TryPutError {
+        requested: src.remaining(),
+        available: dst.remaining_mut(),
       });
     }
   }
