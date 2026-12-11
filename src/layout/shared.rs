@@ -645,6 +645,10 @@ impl<T, S: InlineSize> Vec<T, S> {
       .unwrap_or_else(|shared| shared.as_slice().to_vec())
   }
 
+  pub(crate) const fn fits_static(len: usize) -> bool {
+    Layout::<T, S>::FITS_EXTERNAL && len <= isize::MAX as usize
+  }
+
   /// Borrows a static slice without copying, including when its elements would
   /// fit inline. Returns `None` if the handle is smaller than three machine
   /// words or the slice has more than `isize::MAX` elements.

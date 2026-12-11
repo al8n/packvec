@@ -9,7 +9,10 @@ use borsh::{
   io::{ErrorKind, Read, Result},
 };
 use core::fmt;
-use packvec::{Bytes, BytesMut, BytesMutN, BytesN, TryReserveError};
+use packvec::{
+  Bytes, BytesMut, BytesMutN, BytesN, TryReserveError, Utf8Bytes, Utf8BytesMut, Utf8BytesMutN,
+  Utf8BytesN,
+};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use packvec::{InlineSize, LocalVec};
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -234,4 +237,95 @@ fn local_vectors() {
   local_round_trip::<packvec::DefaultSize>();
   local_round_trip::<packvec::typenum::U0>();
   local_round_trip::<packvec::typenum::U64>();
+}
+
+fn utf8_inputs() -> [String; 4] {
+  [
+    String::new(),
+    String::from("aéb"),
+    "é".repeat(60),
+    "🦀".repeat(1200),
+  ]
+}
+
+macro_rules! utf8_budget {
+  ($name:ident, $bytes:expr) => {
+    mod $name {
+      use super::*;
+
+      #[test]
+      fn vectors() {
+        for text in utf8_inputs() {
+          let encoded = borsh::to_vec(text.as_str()).unwrap();
+          match Utf8BytesN::<{ $bytes }>::try_copy_from_str(&text) {
+            Ok(value) => {
+              assert_eq!(borsh::to_vec(&value).unwrap(), encoded);
+              assert_eq!(
+                borsh::from_slice::<Utf8BytesN<{ $bytes }>>(&encoded).unwrap(),
+                value
+              );
+            }
+            Err(_) => {
+              let error = borsh::from_slice::<Utf8BytesN<{ $bytes }>>(&encoded[..4]).unwrap_err();
+              assert_eq!(error.kind(), ErrorKind::InvalidData);
+            }
+          }
+        }
+        let invalid = encoding(&[0xff, 0xfe]);
+        assert_eq!(
+          borsh::from_slice::<Utf8BytesN<{ $bytes }>>(&invalid)
+            .unwrap_err()
+            .kind(),
+          ErrorKind::InvalidData
+        );
+      }
+
+      #[test]
+      fn buffers() {
+        for text in utf8_inputs() {
+          let encoded = borsh::to_vec(text.as_str()).unwrap();
+          match Utf8BytesMutN::<{ $bytes }>::try_copy_from_str(&text) {
+            Ok(value) => {
+              assert_eq!(borsh::to_vec(&value).unwrap(), encoded);
+              assert_eq!(
+                borsh::from_slice::<Utf8BytesMutN<{ $bytes }>>(&encoded).unwrap(),
+                value
+              );
+            }
+            Err(TryReserveError::Bounded(_)) => {
+              let error =
+                borsh::from_slice::<Utf8BytesMutN<{ $bytes }>>(&encoded[..4]).unwrap_err();
+              assert_eq!(error.kind(), ErrorKind::InvalidData);
+            }
+            Err(error) => panic!("{error}"),
+          }
+        }
+        let invalid = encoding(&[0xf0, 0x9f, 0xa6]);
+        assert_eq!(
+          borsh::from_slice::<Utf8BytesMutN<{ $bytes }>>(&invalid)
+            .unwrap_err()
+            .kind(),
+          ErrorKind::InvalidData
+        );
+      }
+    }
+  };
+}
+
+utf8_budget!(utf8_default_budget, 4 * WORD);
+utf8_budget!(utf8_one_word, WORD);
+utf8_budget!(utf8_two_words, 2 * WORD);
+utf8_budget!(utf8_zero, 0);
+utf8_budget!(utf8_wide, 64);
+
+#[test]
+fn utf8_lengths_are_checked_before_polling_bytes() {
+  refused_at_the_length::<Utf8BytesN<WORD>>(WORD as u32);
+  refused_at_the_length::<Utf8BytesMutN<WORD>>(WORD as u32);
+  if !cfg!(packvec_atomic) {
+    refused_at_the_length::<Utf8Bytes>(Utf8Bytes::INLINE_CAPACITY as u32 + 1);
+  }
+  if !cfg!(any(feature = "std", feature = "alloc")) {
+    refused_at_the_length::<Utf8BytesMut>(Utf8BytesMut::INLINE_CAPACITY as u32 + 1);
+  }
 }

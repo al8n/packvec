@@ -1,6 +1,6 @@
 //! `arbitrary::Arbitrary` for the byte handles, as smol-bytes implements it.
 
-use crate::{InlineSize, Vec, VecMut, WritableSize};
+use crate::{InlineSize, Utf8Vec, Utf8VecMut, Vec, VecMut, WritableSize};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use crate::{
   LocalVec,
@@ -68,4 +68,54 @@ fn draw<'a>(u: &mut Unstructured<'a>, inline: usize, limit: usize) -> Result<&'a
   }
   let len = u.int_in_range(0..=limit)?;
   u.bytes(len.min(u.len()))
+}
+
+/// Builds an immutable UTF-8 handle from arbitrary bytes: valid UTF-8 up to `copy_limit()`.
+impl<'a, S: InlineSize> Arbitrary<'a> for Utf8Vec<S> {
+  fn arbitrary(u: &mut Unstructured<'a>) -> Result<Self> {
+    let text = draw_str(u, Self::INLINE_CAPACITY, Self::copy_limit())?;
+    Self::try_copy_from_str(text).map_err(|_| Error::IncorrectFormat)
+  }
+}
+
+/// Builds a mutable UTF-8 buffer from arbitrary bytes, inline when bounded and growable otherwise.
+impl<'a, S: WritableSize<u8>> Arbitrary<'a> for Utf8VecMut<S> {
+  fn arbitrary(u: &mut Unstructured<'a>) -> Result<Self> {
+    let limit = if VecMut::<u8, S>::GROWS {
+      isize::MAX as usize
+    } else {
+      Self::INLINE_CAPACITY
+    };
+    let text = draw_str(u, Self::INLINE_CAPACITY, limit)?;
+    let mut buffer = Self::with_capacity(text.len());
+    buffer.push_str(text);
+    Ok(buffer)
+  }
+}
+
+fn truncate_str(s: &str, max_bytes: usize) -> &str {
+  if s.len() <= max_bytes {
+    return s;
+  }
+  let mut end = max_bytes;
+  while !s.is_char_boundary(end) {
+    end -= 1;
+  }
+  &s[..end]
+}
+
+fn draw_str<'a>(u: &mut Unstructured<'a>, inline: usize, limit: usize) -> Result<&'a str> {
+  if limit > inline {
+    let text = <&str>::arbitrary(u)?;
+    return Ok(truncate_str(text, limit));
+  }
+  let len = u.int_in_range(0..=limit)?;
+  let peek = u.peek_bytes(len.min(u.len())).unwrap_or(&[]);
+  let valid_len = match core::str::from_utf8(peek) {
+    Ok(_) => peek.len(),
+    Err(error) => error.valid_up_to(),
+  };
+  let valid = u.bytes(valid_len)?;
+  // SAFETY: `valid` is either whole-slice UTF-8 or the `valid_up_to()` prefix.
+  Ok(unsafe { core::str::from_utf8_unchecked(valid) })
 }

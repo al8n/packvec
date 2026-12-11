@@ -1,0 +1,969 @@
+use core::{
+  borrow::Borrow,
+  cmp::Ordering,
+  fmt,
+  hash::{Hash, Hasher},
+  ops::{Deref, Index, RangeBounds},
+  slice::SliceIndex,
+  str::FromStr,
+};
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+use std::{borrow::Cow, boxed::Box, rc::Rc, string::String, vec::Vec as StdVec};
+
+use super::{
+  bytes_mut::Utf8VecMut,
+  traits::{Utf8Buf, sealed},
+};
+use crate::{
+  AssocInlineSize, DefaultSize, InlineSize, TryPutError, Vec, WritableSize,
+  error::{FromBytesError, FromUtf8Error, InvalidCharBoundary, Utf8IndexError},
+  layout::class,
+};
+
+/// An immutable UTF-8 validated string handle backed by inline storage, static
+/// borrows, or shared heap allocations.
+///
+/// A positive `S` is the exact size in bytes of the handle and its `Option`,
+/// defaulting to [`DefaultSize`]. [`typenum::U0`] disables inline bytes and uses
+/// a four-word handle. Use [`Utf8Bytes`] for the unparameterized default alias
+/// and [`Utf8BytesN`] for a numeric byte budget.
+///
+/// The inner [`Vec`] is private to this module so every safe constructor and
+/// mutator preserves valid UTF-8. The only unchecked entry point is
+/// [`Utf8Vec::from_utf8_unchecked`].
+#[repr(transparent)]
+pub struct Utf8Vec<S: InlineSize = DefaultSize> {
+  inner: Vec<u8, S>,
+}
+
+/// An immutable UTF-8 string handle with the [`DefaultSize`] budget.
+///
+/// This alias has no budget parameter, so `Utf8Bytes::new()` and
+/// `Utf8Bytes::from("hello")` need no type annotation. [`Utf8BytesN`] names
+/// other budgets.
+pub type Utf8Bytes = Utf8Vec;
+
+/// A [`Utf8Vec`] with byte budget `N`. Zero disables inline bytes.
+pub type Utf8BytesN<const N: usize> = Utf8Vec<<[u8; N] as AssocInlineSize>::Size>;
+
+#[cfg(packvec_atomic)]
+struct StrOwner<O>(O);
+
+#[cfg(packvec_atomic)]
+impl<O: AsRef<str>> AsRef<[u8]> for StrOwner<O> {
+  #[inline]
+  fn as_ref(&self) -> &[u8] {
+    self.0.as_ref().as_bytes()
+  }
+}
+
+impl Utf8Vec<typenum::U0> {
+  /// Creates an empty four-word UTF-8 handle with zero inline capacity.
+  ///
+  /// Works in `core`-only environments without allocation.
+  pub const fn empty() -> Self {
+    Self {
+      inner: Vec::empty(),
+    }
+  }
+}
+
+impl Utf8Vec<DefaultSize> {
+  /// Borrows a static string slice in the default four-word handle without
+  /// copying or allocating.
+  ///
+  /// # Panics
+  ///
+  /// Never panics on 32-bit or 64-bit targets because `&'static str` lengths
+  /// are bounded by `isize::MAX`.
+  #[track_caller]
+  pub const fn from_static(s: &'static str) -> Self {
+    Self {
+      inner: Vec::from_static(s.as_bytes()),
+    }
+  }
+
+  /// Borrows an owner's string slice without copying, keeping the owner pinned
+  /// on the heap until the final clone and subslice drop.
+  ///
+  /// Available with `alloc` or `std` when shared ownership is enabled (targets
+  /// with pointer-width atomics or the `extra-platforms` feature). For budgets
+  /// other than [`DefaultSize`], use [`Self::try_from_owner`].
+  ///
+  /// # Panics
+  ///
+  /// Panics if the owner's byte length exceeds `isize::MAX`.
+  #[cfg(packvec_atomic)]
+  #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
+  #[track_caller]
+  pub fn from_owner<O>(owner: O) -> Self
+  where
+    O: AsRef<str> + Send + 'static,
+  {
+    Self::try_from_owner(owner).unwrap_or_else(|_| panic!("owner string length exceeds isize::MAX"))
+  }
+}
+
+impl<S: InlineSize> Utf8Vec<S> {
+  /// The maximum number of inline UTF-8 bytes stored directly in this handle.
+  pub const INLINE_CAPACITY: usize = Vec::<u8, S>::INLINE_CAPACITY;
+
+  /// Creates an empty handle without allocating.
+  pub const fn new() -> Self {
+    Self { inner: Vec::new() }
+  }
+
+  /// Borrows a static string slice without copying, including short strings.
+  ///
+  /// Returns `None` if `S` is smaller than three machine words or the byte
+  /// length exceeds `isize::MAX`. Works in `core`-only environments.
+  pub const fn try_from_static(s: &'static str) -> Option<Self> {
+    if !Vec::<u8, S>::fits_static(s.len()) {
+      return None;
+    }
+    Some(Self {
+      inner: Vec::try_from_static(s.as_bytes()).expect("checked static capacity"),
+    })
+  }
+
+  /// Copies `s` inline if its byte length fits in [`Self::INLINE_CAPACITY`].
+  #[inline]
+  pub fn try_from_str(s: &str) -> Option<Self> {
+    Vec::try_from_slice(s.as_bytes()).map(|inner| Self { inner })
+  }
+
+  /// Copies `s` into a new handle, using inline storage when it fits and
+  /// shared heap storage when supported.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `s` exceeds [`Self::INLINE_CAPACITY`] when shared storage is
+  /// unavailable or unsupported by this budget. [`Self::try_copy_from_str`]
+  /// returns an error instead.
+  #[track_caller]
+  #[inline]
+  pub fn copy_from_str(s: &str) -> Self {
+    Self {
+      inner: Vec::copy_from_slice(s.as_bytes()),
+    }
+  }
+
+  /// Copies `s` into a new handle, or returns [`TryPutError`] if it cannot fit.
+  ///
+  /// `available` reports the longest string in bytes that this handle budget
+  /// accepts on the active feature set.
+  #[inline]
+  pub fn try_copy_from_str(s: &str) -> Result<Self, TryPutError> {
+    Vec::try_copy_from_slice(s.as_bytes()).map(|inner| Self { inner })
+  }
+
+  /// Validates an owned byte handle as UTF-8 without copying or losing its
+  /// storage backing.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`FromUtf8Error`] containing the untouched `bytes` and the
+  /// underlying [`core::str::Utf8Error`] if validation fails.
+  #[inline]
+  pub fn from_utf8(bytes: Vec<u8, S>) -> Result<Self, FromUtf8Error<Vec<u8, S>>> {
+    match core::str::from_utf8(bytes.as_slice()) {
+      Ok(_) => Ok(Self { inner: bytes }),
+      Err(error) => Err(FromUtf8Error::new(bytes, error)),
+    }
+  }
+
+  /// Decodes `bytes` as UTF-8, replacing invalid sequences with `U+FFFD`.
+  ///
+  /// Valid UTF-8 keeps its original storage and view without copying. Invalid
+  /// sequences allocate the replacement string and copy or adopt it into this
+  /// handle budget if it fits.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`TryPutError`] if malformed bytes produce a replacement string
+  /// that exceeds this handle's storage capacity.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  pub fn try_from_utf8_lossy(bytes: Vec<u8, S>) -> Result<Self, TryPutError> {
+    match Self::from_utf8(bytes) {
+      Ok(valid) => Ok(valid),
+      Err(err) => match String::from_utf8_lossy(err.as_bytes()) {
+        Cow::Borrowed(text) => Self::try_copy_from_str(text),
+        Cow::Owned(text) => Self::try_owned_lossy(text),
+      },
+    }
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  fn try_owned_lossy(text: String) -> Result<Self, TryPutError> {
+    if text.len() <= Self::INLINE_CAPACITY {
+      return Self::try_copy_from_str(&text);
+    }
+    #[cfg(packvec_atomic)]
+    {
+      Self::try_from_string(text).map_err(|left| TryPutError {
+        requested: left.len(),
+        available: Self::copy_limit(),
+      })
+    }
+    #[cfg(not(packvec_atomic))]
+    {
+      Err(TryPutError {
+        requested: text.len(),
+        available: Self::copy_limit(),
+      })
+    }
+  }
+
+  /// Decodes `bytes` as UTF-8, replacing invalid sequences with `U+FFFD`.
+  ///
+  /// Valid UTF-8 keeps its original storage and view without copying.
+  ///
+  /// # Panics
+  ///
+  /// Panics if malformed bytes produce a replacement string that does not fit
+  /// in this handle on the active feature set. [`Self::try_from_utf8_lossy`]
+  /// returns an error instead.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  #[track_caller]
+  pub fn from_utf8_lossy(bytes: Vec<u8, S>) -> Self {
+    match Self::try_from_utf8_lossy(bytes) {
+      Ok(valid) => valid,
+      Err(_) => super::panic_lossy_does_not_fit(),
+    }
+  }
+
+  /// Wraps a byte handle as UTF-8 without validating its contents.
+  ///
+  /// # Safety
+  ///
+  /// The visible bytes of `bytes` must be valid UTF-8.
+  #[inline]
+  pub const unsafe fn from_utf8_unchecked(bytes: Vec<u8, S>) -> Self {
+    Self { inner: bytes }
+  }
+
+  /// Wraps a custom string owner in shared storage without copying.
+  ///
+  /// The owner is moved into its heap allocation before calling `AsRef<str>`,
+  /// keeping address-sensitive owners pinned at their final address until drop.
+  /// Returns `Err(owner)` if `S` is smaller than three machine words or the
+  /// byte length exceeds `isize::MAX`.
+  #[cfg(packvec_atomic)]
+  #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
+  pub fn try_from_owner<O>(owner: O) -> Result<Self, O>
+  where
+    O: AsRef<str> + Send + 'static,
+  {
+    Vec::try_from_owner(StrOwner(owner))
+      .map(|inner| Self { inner })
+      .map_err(|wrapped| wrapped.0)
+  }
+
+  /// Adopts a `String` into shared storage (or copies inline when required)
+  /// without revalidating UTF-8.
+  ///
+  /// Returns `Err(s)` untouched if this budget cannot represent the string.
+  #[cfg(packvec_atomic)]
+  #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
+  #[inline]
+  pub fn try_from_string(s: String) -> Result<Self, String> {
+    Vec::try_from_vec(s.into_bytes())
+      .map(|inner| Self { inner })
+      .map_err(|bytes| {
+        // SAFETY: `bytes` came from `String::into_bytes` without modification.
+        unsafe { String::from_utf8_unchecked(bytes) }
+      })
+  }
+
+  /// Returns the contents as a string slice.
+  #[inline]
+  pub fn as_str(&self) -> &str {
+    let bytes = self.inner.as_slice();
+    debug_assert!(core::str::from_utf8(bytes).is_ok());
+    // SAFETY: The module invariant guarantees valid UTF-8 across all safe constructors.
+    unsafe { core::str::from_utf8_unchecked(bytes) }
+  }
+
+  /// Returns the contents as a byte slice.
+  #[inline]
+  pub fn as_bytes(&self) -> &[u8] {
+    self.inner.as_slice()
+  }
+
+  /// Returns a shared reference to the underlying [`Vec<u8, S>`](Vec).
+  #[inline]
+  pub const fn as_inner(&self) -> &Vec<u8, S> {
+    &self.inner
+  }
+
+  /// Unwraps `self` into the underlying [`Vec<u8, S>`](Vec) without copying.
+  #[inline]
+  pub fn into_bytes(self) -> Vec<u8, S> {
+    self.inner
+  }
+
+  /// Converts into a mutable UTF-8 handle without copying when uniquely owned
+  /// or inline, returning `Err(self)` otherwise.
+  #[inline]
+  pub fn try_into_mut(self) -> Result<Utf8VecMut<S>, Self> {
+    match self.inner.try_into_mut() {
+      Ok(inner) => {
+        debug_assert!(core::str::from_utf8(inner.as_slice()).is_ok());
+        // SAFETY: `self.inner` held valid UTF-8 and thawing preserves those bytes.
+        Ok(unsafe { Utf8VecMut::from_utf8_unchecked(inner) })
+      }
+      Err(inner) => Err(Self { inner }),
+    }
+  }
+
+  /// Converts into a mutable UTF-8 handle, cloning only when shared or static.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  #[inline]
+  pub fn into_mut(self) -> Utf8VecMut<S> {
+    let inner = self.inner.into_mut();
+    debug_assert!(core::str::from_utf8(inner.as_slice()).is_ok());
+    // SAFETY: `self.inner` held valid UTF-8 and thawing or cloning preserves those bytes.
+    unsafe { Utf8VecMut::from_utf8_unchecked(inner) }
+  }
+
+  /// Attempts to move the contents into a `String` without cloning bytes when
+  /// uniquely owned, returning `Err(self)` if shared or static.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  #[inline]
+  pub fn try_into_string(self) -> Result<String, Self> {
+    match self.inner.try_into_vec() {
+      Ok(bytes) => {
+        debug_assert!(core::str::from_utf8(&bytes).is_ok());
+        // SAFETY: `self.inner` holds valid UTF-8 bytes.
+        Ok(unsafe { String::from_utf8_unchecked(bytes) })
+      }
+      Err(inner) => Err(Self { inner }),
+    }
+  }
+
+  /// Converts into a `String`, reusing uniquely owned allocations when possible.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  #[inline]
+  pub fn into_string(self) -> String {
+    let bytes = self.inner.into_vec();
+    debug_assert!(core::str::from_utf8(&bytes).is_ok());
+    // SAFETY: `self.inner` holds valid UTF-8 bytes.
+    unsafe { String::from_utf8_unchecked(bytes) }
+  }
+
+  /// Returns the byte length of the visible string.
+  #[inline]
+  pub const fn len(&self) -> usize {
+    self.inner.len()
+  }
+
+  /// Returns `true` if the visible string has a byte length of zero.
+  #[inline]
+  pub const fn is_empty(&self) -> bool {
+    self.inner.is_empty()
+  }
+
+  /// Returns whether this handle can convert into a mutable handle without
+  /// copying.
+  #[inline]
+  pub fn is_unique(&self) -> bool {
+    self.inner.is_unique()
+  }
+
+  /// Empties the visible view, releasing any shared backing storage.
+  #[inline]
+  pub fn clear(&mut self) {
+    self.inner.clear();
+  }
+
+  /// Shortens the visible string to `new_len` bytes if `new_len < self.len()`.
+  ///
+  /// A length at or beyond [`Self::len`] is a no-op.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `new_len < self.len()` and does not lie on a UTF-8 character
+  /// boundary. [`Self::try_truncate`] returns an error instead.
+  #[track_caller]
+  pub fn truncate(&mut self, new_len: usize) {
+    if let Err(error) = self.try_truncate(new_len) {
+      super::panic_utf8_index(error);
+    }
+  }
+
+  /// Shortens the visible string at a UTF-8 character boundary.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`Utf8IndexError::InvalidCharBoundary`] if `new_len < self.len()`
+  /// and `new_len` is not on a UTF-8 character boundary, leaving `self`
+  /// unchanged.
+  pub fn try_truncate(&mut self, new_len: usize) -> Result<(), Utf8IndexError> {
+    if new_len >= self.len() {
+      return Ok(());
+    }
+    if !self.as_str().is_char_boundary(new_len) {
+      return Err(InvalidCharBoundary::new(new_len).into());
+    }
+    self.inner.truncate(new_len);
+    Ok(())
+  }
+
+  /// Removes and returns the last Unicode scalar value, or `None` if empty.
+  #[inline]
+  pub fn pop(&mut self) -> Option<char> {
+    let ch = self.as_str().chars().next_back()?;
+    self.inner.truncate(self.len() - ch.len_utf8());
+    Some(ch)
+  }
+
+  /// Advances the visible start forward by `count` bytes.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `count` exceeds [`Self::len`] or does not lie on a UTF-8
+  /// character boundary. [`Self::try_advance`] returns an error instead.
+  #[track_caller]
+  pub fn advance(&mut self, count: usize) {
+    if let Err(error) = self.try_advance(count) {
+      super::panic_utf8_index(error);
+    }
+  }
+
+  /// Advances the visible start forward by `count` bytes, or returns an error.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`Utf8IndexError`] if `count` exceeds [`Self::len`] or is not on a
+  /// UTF-8 character boundary, leaving `self` unchanged.
+  pub fn try_advance(&mut self, count: usize) -> Result<(), Utf8IndexError> {
+    super::checked_char_boundary(self.as_str(), count)?;
+    self.inner.advance(count);
+    Ok(())
+  }
+
+  /// Returns an independent view of `range`.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `range` is out of bounds or its endpoints do not lie on UTF-8
+  /// character boundaries. [`Self::try_slice`] returns an error instead.
+  #[track_caller]
+  pub fn slice(&self, range: impl RangeBounds<usize>) -> Self {
+    <Self as Utf8Buf>::slice(self, range)
+  }
+
+  /// Returns an independent view of `range`, or an error where
+  /// [`Self::slice`] panics.
+  pub fn try_slice(&self, range: impl RangeBounds<usize>) -> Result<Self, Utf8IndexError> {
+    <Self as Utf8Buf>::try_slice(self, range)
+  }
+
+  /// Returns an independent view matching a sub-slice `subset` contained within
+  /// `self`.
+  ///
+  /// Empty `subset`s return [`Self::new`] regardless of pointer origin.
+  ///
+  /// # Panics
+  ///
+  /// Panics if a nonempty `subset` lies outside this handle's current visible
+  /// range. [`Self::try_slice_ref`] returns `None` instead.
+  #[track_caller]
+  pub fn slice_ref(&self, subset: &str) -> Self {
+    match self.try_slice_ref(subset) {
+      Some(slice) => slice,
+      None => super::panic_subset_outside(),
+    }
+  }
+
+  /// Returns an independent view matching a sub-slice `subset` contained within
+  /// `self`, or `None` if `subset` lies outside the visible view.
+  pub fn try_slice_ref(&self, subset: &str) -> Option<Self> {
+    if subset.is_empty() {
+      return Some(Self::new());
+    }
+    let start = subset
+      .as_ptr()
+      .addr()
+      .checked_sub(self.as_str().as_ptr().addr())?;
+    let len = self.len();
+    if start > len || subset.len() > len - start {
+      return None;
+    }
+    self.try_slice(start..start + subset.len()).ok()
+  }
+
+  /// Splits at `at`, returning the prefix `[0..at)` and retaining `[at..)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `at` exceeds [`Self::len`] or is not on a UTF-8 character
+  /// boundary. [`Self::try_split_to`] returns an error instead.
+  #[must_use = "consider advancing or slicing if the prefix is not needed"]
+  #[track_caller]
+  pub fn split_to(&mut self, at: usize) -> Self {
+    <Self as Utf8Buf>::split_to(self, at)
+  }
+
+  /// Splits at `at`, returning `[0..at)` or an error where [`Self::split_to`]
+  /// panics.
+  pub fn try_split_to(&mut self, at: usize) -> Result<Self, Utf8IndexError> {
+    <Self as Utf8Buf>::try_split_to(self, at)
+  }
+
+  /// Splits at `at`, returning the suffix `[at..)` and retaining `[0..at)`.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `at` exceeds [`Self::len`] or is not on a UTF-8 character
+  /// boundary. [`Self::try_split_off`] returns an error instead.
+  #[must_use = "consider truncate if the suffix is not needed"]
+  #[track_caller]
+  pub fn split_off(&mut self, at: usize) -> Self {
+    <Self as Utf8Buf>::split_off(self, at)
+  }
+
+  /// Splits at `at`, returning `[at..)` or an error where [`Self::split_off`]
+  /// panics.
+  pub fn try_split_off(&mut self, at: usize) -> Result<Self, Utf8IndexError> {
+    <Self as Utf8Buf>::try_split_off(self, at)
+  }
+
+  #[inline]
+  pub(crate) fn copy_limit() -> usize {
+    Vec::<u8, S>::copy_limit()
+  }
+}
+
+impl<S: InlineSize> sealed::Sealed for Utf8Vec<S> {}
+
+impl<S: InlineSize> Utf8Buf for Utf8Vec<S> {
+  fn try_split_to(&mut self, at: usize) -> Result<Self, Utf8IndexError> {
+    super::checked_char_boundary(self.as_str(), at)?;
+    let inner = self
+      .inner
+      .try_split_to(at)
+      .expect("checked_char_boundary guarantees at <= len");
+    Ok(Self { inner })
+  }
+
+  fn try_split_off(&mut self, at: usize) -> Result<Self, Utf8IndexError> {
+    super::checked_char_boundary(self.as_str(), at)?;
+    let inner = self
+      .inner
+      .try_split_off(at)
+      .expect("checked_char_boundary guarantees at <= len");
+    Ok(Self { inner })
+  }
+
+  fn try_slice(&self, range: impl RangeBounds<usize>) -> Result<Self, Utf8IndexError> {
+    let range = super::checked_char_range(self.as_str(), range)?;
+    let inner = self
+      .inner
+      .try_slice(range)
+      .expect("checked_char_range guarantees in-bounds range");
+    Ok(Self { inner })
+  }
+}
+
+impl<S: InlineSize> Clone for Utf8Vec<S> {
+  #[inline]
+  fn clone(&self) -> Self {
+    Self {
+      inner: self.inner.clone(),
+    }
+  }
+
+  #[inline]
+  fn clone_from(&mut self, source: &Self) {
+    self.inner.clone_from(&source.inner);
+  }
+}
+
+impl<S: InlineSize> Default for Utf8Vec<S> {
+  #[inline]
+  fn default() -> Self {
+    Self::new()
+  }
+}
+
+impl<S: InlineSize> Deref for Utf8Vec<S> {
+  type Target = str;
+
+  #[inline]
+  fn deref(&self) -> &str {
+    self.as_str()
+  }
+}
+
+impl<S: InlineSize> AsRef<str> for Utf8Vec<S> {
+  #[inline]
+  fn as_ref(&self) -> &str {
+    self.as_str()
+  }
+}
+
+impl<S: InlineSize> AsRef<[u8]> for Utf8Vec<S> {
+  #[inline]
+  fn as_ref(&self) -> &[u8] {
+    self.as_bytes()
+  }
+}
+
+impl<S: InlineSize> Borrow<str> for Utf8Vec<S> {
+  #[inline]
+  fn borrow(&self) -> &str {
+    self.as_str()
+  }
+}
+
+#[cfg(feature = "std")]
+impl<S: InlineSize> AsRef<std::ffi::OsStr> for Utf8Vec<S> {
+  #[inline]
+  fn as_ref(&self) -> &std::ffi::OsStr {
+    std::ffi::OsStr::new(self.as_str())
+  }
+}
+
+#[cfg(feature = "std")]
+impl<S: InlineSize> AsRef<std::path::Path> for Utf8Vec<S> {
+  #[inline]
+  fn as_ref(&self) -> &std::path::Path {
+    std::path::Path::new(self.as_str())
+  }
+}
+
+impl<S: InlineSize> fmt::Debug for Utf8Vec<S> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt::Debug::fmt(self.as_str(), f)
+  }
+}
+
+impl<S: InlineSize> fmt::Display for Utf8Vec<S> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt::Display::fmt(self.as_str(), f)
+  }
+}
+
+impl<S: InlineSize, R: InlineSize> PartialEq<Utf8Vec<R>> for Utf8Vec<S> {
+  #[inline]
+  fn eq(&self, other: &Utf8Vec<R>) -> bool {
+    self.as_str() == other.as_str()
+  }
+}
+
+impl<S: InlineSize> Eq for Utf8Vec<S> {}
+
+impl<S: InlineSize, R: InlineSize> PartialOrd<Utf8Vec<R>> for Utf8Vec<S> {
+  #[inline]
+  fn partial_cmp(&self, other: &Utf8Vec<R>) -> Option<Ordering> {
+    Some(self.as_str().cmp(other.as_str()))
+  }
+}
+
+impl<S: InlineSize> Ord for Utf8Vec<S> {
+  #[inline]
+  fn cmp(&self, other: &Self) -> Ordering {
+    self.as_str().cmp(other.as_str())
+  }
+}
+
+impl<S: InlineSize> Hash for Utf8Vec<S> {
+  #[inline]
+  fn hash<H: Hasher>(&self, state: &mut H) {
+    self.as_str().hash(state);
+  }
+}
+
+impl<S: InlineSize, R: InlineSize> PartialEq<Utf8VecMut<R>> for Utf8Vec<S> {
+  #[inline]
+  fn eq(&self, other: &Utf8VecMut<R>) -> bool {
+    self.as_str() == other.as_str()
+  }
+}
+
+impl<S: InlineSize, R: InlineSize> PartialOrd<Utf8VecMut<R>> for Utf8Vec<S> {
+  #[inline]
+  fn partial_cmp(&self, other: &Utf8VecMut<R>) -> Option<Ordering> {
+    Some(self.as_str().cmp(other.as_str()))
+  }
+}
+
+macro_rules! compare_utf8_text {
+  ($(#[$attr:meta])* $other:ty, |$value:ident| $view:expr) => {
+    $(#[$attr])*
+    impl<S: InlineSize> PartialEq<$other> for Utf8Vec<S> {
+      #[inline]
+      fn eq(&self, other: &$other) -> bool {
+        let $value = other;
+        self.as_str() == $view
+      }
+    }
+
+    $(#[$attr])*
+    impl<S: InlineSize> PartialEq<Utf8Vec<S>> for $other {
+      #[inline]
+      fn eq(&self, other: &Utf8Vec<S>) -> bool {
+        let $value = self;
+        $view == other.as_str()
+      }
+    }
+
+    $(#[$attr])*
+    impl<S: InlineSize> PartialOrd<$other> for Utf8Vec<S> {
+      #[inline]
+      fn partial_cmp(&self, other: &$other) -> Option<Ordering> {
+        let $value = other;
+        self.as_str().partial_cmp($view)
+      }
+    }
+
+    $(#[$attr])*
+    impl<S: InlineSize> PartialOrd<Utf8Vec<S>> for $other {
+      #[inline]
+      fn partial_cmp(&self, other: &Utf8Vec<S>) -> Option<Ordering> {
+        let $value = self;
+        $view.partial_cmp(other.as_str())
+      }
+    }
+  };
+}
+
+compare_utf8_text!(str, |value| value);
+compare_utf8_text!(&str, |value| *value);
+compare_utf8_text!(
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  String,
+  |value| value.as_str()
+);
+compare_utf8_text!(
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  Cow<'_, str>,
+  |value| value.as_ref()
+);
+
+impl<S: InlineSize, I: SliceIndex<str>> Index<I> for Utf8Vec<S> {
+  type Output = I::Output;
+
+  #[inline]
+  fn index(&self, index: I) -> &Self::Output {
+    &self.as_str()[index]
+  }
+}
+
+/// Borrows a static string slice without copying, as [`Utf8Bytes::from_static`] does.
+impl From<&'static str> for Utf8Vec<DefaultSize> {
+  #[inline]
+  fn from(s: &'static str) -> Self {
+    Self::from_static(s)
+  }
+}
+
+/// Adopts the string's allocation without copying.
+#[cfg(packvec_atomic)]
+#[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
+impl From<String> for Utf8Vec<DefaultSize> {
+  #[inline]
+  fn from(s: String) -> Self {
+    Self {
+      inner: Vec::from(s),
+    }
+  }
+}
+
+/// Adopts the string's allocation without copying in a zero-inline handle.
+#[cfg(packvec_atomic)]
+#[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
+impl From<String> for Utf8Vec<typenum::U0> {
+  #[inline]
+  fn from(s: String) -> Self {
+    Self {
+      inner: Vec::from(s.into_bytes()),
+    }
+  }
+}
+
+/// Adopts the boxed string's allocation without copying.
+#[cfg(packvec_atomic)]
+#[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
+impl From<Box<str>> for Utf8Vec<DefaultSize> {
+  #[inline]
+  fn from(s: Box<str>) -> Self {
+    Self::from(String::from(s))
+  }
+}
+
+/// Adopts the boxed string's allocation without copying in a zero-inline handle.
+#[cfg(packvec_atomic)]
+#[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
+impl From<Box<str>> for Utf8Vec<typenum::U0> {
+  #[inline]
+  fn from(s: Box<str>) -> Self {
+    Self::from(String::from(s))
+  }
+}
+
+/// Copies borrowed strings or adopts owned strings into [`Utf8Bytes`].
+#[cfg(packvec_atomic)]
+#[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
+impl From<Cow<'_, str>> for Utf8Vec<DefaultSize> {
+  #[inline]
+  fn from(s: Cow<'_, str>) -> Self {
+    match s {
+      Cow::Borrowed(text) => Self::copy_from_str(text),
+      Cow::Owned(text) => Self::from(text),
+    }
+  }
+}
+
+/// Copies borrowed strings or adopts owned strings into a zero-inline handle.
+#[cfg(packvec_atomic)]
+#[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
+impl From<Cow<'_, str>> for Utf8Vec<typenum::U0> {
+  #[inline]
+  fn from(s: Cow<'_, str>) -> Self {
+    match s {
+      Cow::Borrowed(text) => Self::copy_from_str(text),
+      Cow::Owned(text) => Self::from(text),
+    }
+  }
+}
+
+/// Validates and adopts an owned `Vec<u8>` without copying.
+#[cfg(packvec_atomic)]
+#[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
+impl TryFrom<StdVec<u8>> for Utf8Vec<DefaultSize> {
+  type Error = FromUtf8Error<StdVec<u8>>;
+
+  fn try_from(bytes: StdVec<u8>) -> Result<Self, Self::Error> {
+    match core::str::from_utf8(&bytes) {
+      Ok(_) => Ok(Self {
+        inner: Vec::from(bytes),
+      }),
+      Err(error) => Err(FromUtf8Error::new(bytes, error)),
+    }
+  }
+}
+
+/// Validates and adopts an owned `Vec<u8>` without copying in a zero-inline handle.
+#[cfg(packvec_atomic)]
+#[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
+impl TryFrom<StdVec<u8>> for Utf8Vec<typenum::U0> {
+  type Error = FromUtf8Error<StdVec<u8>>;
+
+  fn try_from(bytes: StdVec<u8>) -> Result<Self, Self::Error> {
+    match core::str::from_utf8(&bytes) {
+      Ok(_) => Ok(Self {
+        inner: Vec::from(bytes),
+      }),
+      Err(error) => Err(FromUtf8Error::new(bytes, error)),
+    }
+  }
+}
+
+/// Freezes the mutable UTF-8 handle on budgets where freezing is infallible.
+impl<S: WritableSize<u8> + class::InfallibleFreeze> From<Utf8VecMut<S>> for Utf8Vec<S> {
+  #[inline]
+  #[track_caller]
+  fn from(buffer: Utf8VecMut<S>) -> Self {
+    buffer.freeze()
+  }
+}
+
+impl<S: InlineSize> From<Utf8Vec<S>> for Vec<u8, S> {
+  #[inline]
+  fn from(value: Utf8Vec<S>) -> Self {
+    value.inner
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<S: InlineSize> From<Utf8Vec<S>> for String {
+  #[inline]
+  fn from(value: Utf8Vec<S>) -> Self {
+    value.into_string()
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<S: InlineSize> From<Utf8Vec<S>> for StdVec<u8> {
+  #[inline]
+  fn from(value: Utf8Vec<S>) -> Self {
+    value.inner.into_vec()
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<S: InlineSize> From<Utf8Vec<S>> for Utf8VecMut<S> {
+  #[inline]
+  fn from(value: Utf8Vec<S>) -> Self {
+    value.into_mut()
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<S: InlineSize> From<Utf8Vec<S>> for Box<str> {
+  #[inline]
+  fn from(value: Utf8Vec<S>) -> Self {
+    value.into_string().into_boxed_str()
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<S: InlineSize> From<Utf8Vec<S>> for Rc<str> {
+  #[inline]
+  fn from(value: Utf8Vec<S>) -> Self {
+    Rc::from(value.as_str())
+  }
+}
+
+#[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
+impl<S: InlineSize> From<Utf8Vec<S>> for std::sync::Arc<str> {
+  #[inline]
+  fn from(value: Utf8Vec<S>) -> Self {
+    std::sync::Arc::from(value.as_str())
+  }
+}
+
+impl<S: InlineSize> TryFrom<Vec<u8, S>> for Utf8Vec<S> {
+  type Error = FromUtf8Error<Vec<u8, S>>;
+
+  #[inline]
+  fn try_from(bytes: Vec<u8, S>) -> Result<Self, Self::Error> {
+    Self::from_utf8(bytes)
+  }
+}
+
+impl<S: InlineSize> TryFrom<&[u8]> for Utf8Vec<S> {
+  type Error = FromBytesError;
+
+  #[inline]
+  fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+    let s = core::str::from_utf8(bytes)?;
+    Ok(Self::try_copy_from_str(s)?)
+  }
+}
+
+impl<S: InlineSize> FromStr for Utf8Vec<S> {
+  type Err = TryPutError;
+
+  #[inline]
+  fn from_str(s: &str) -> Result<Self, Self::Err> {
+    Self::try_copy_from_str(s)
+  }
+}
+
+impl<T, S: WritableSize<u8>> FromIterator<T> for Utf8Vec<S>
+where
+  Utf8VecMut<S>: Extend<T>,
+{
+  fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+    iter.into_iter().collect::<Utf8VecMut<S>>().freeze()
+  }
+}

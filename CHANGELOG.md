@@ -9,6 +9,28 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+- UTF-8 validated string handles (`Utf8Vec`, `Utf8VecMut`, unparameterized
+  default aliases `Utf8Bytes` and `Utf8BytesMut`, and numeric-budget aliases
+  `Utf8BytesN<N>` and `Utf8BytesMutN<N>`), structurally backed by private
+  `#[repr(transparent)]` inner `Vec<u8, S>` and `VecMut<u8, S>` fields that
+  preserve `Option` niches and enforce UTF-8 validity across all safe
+  constructors, mutators, and leak-safe `Utf8Drain` iteration (with
+  `from_utf8_unchecked` as the sole unsafe entry point).
+- Shared UTF-8 traits and helpers: sealed `Utf8Buf` and `Utf8BufMut`,
+  unconditional `ToUtf8Bytes` (including fallible `try_to_utf8bytes` and
+  `try_to_utf8bytes_n`), `StrExt` under `alloc`/`std` (with `try_*` twins),
+  the `format_utf8bytes!` macro, and fallible all-or-nothing `try_write_fmt`
+  on both `BytesMut` and `Utf8BytesMut` returning `Utf8FormatError`.
+- UTF-8 error types in `error` and re-exported at crate root:
+  `InvalidCharBoundary`, `Utf8IndexError`, `Utf8EditError`, `Utf8FormatError`,
+  `FromUtf8Error<B>`, and `FromBytesError`.
+- Feature integrations for `Utf8Vec<S>` and `Utf8VecMut<S>`: `serde`
+  (`Serialize`/`Deserialize` via string/UTF-8 visitors with invalid-UTF-8
+  rejection and zero-copy string adoption), `borsh` (bounded precheck reads
+  and UTF-8 validation), `schemars` (`JsonSchema` with `"type": "string"`
+  and budget-accurate `"maxLength"`), `arbitrary`, `quickcheck` (with
+  character-boundary shrinking for oversized static slices), and `proptest`
+  (`utf8_bytes` and `utf8_bytes_mut` strategies plus `Arbitrary` impls).
 - Custom owner storage now extends to thread-local handles and typed byte-owner
   reinterpretation: `LocalVec::from_owner` and `LocalVec::try_from_owner` adopt
   arbitrary single-threaded `AsRef<[T]> + 'static` owners without requiring
