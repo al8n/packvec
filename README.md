@@ -444,6 +444,57 @@ type with shorter reference lifetimes. When the budget is still a generic
 `S: InlineSize`, Rust can shorten the lifetime of a borrowed view returned by
 `as_slice()`, but cannot prove the same conversion for the whole mutable handle.
 
+## Thin immutable slices (`ThinVec<T>` and `LocalThinVec<T>`)
+
+`ThinVec<T>` and `LocalThinVec<T>` are single-word, reference-counted immutable
+slice handles with null-pointer niche optimization: `size_of` and `Option` size
+are one machine word (`size_of::<usize>()`). Empty handles (`empty()`, `new()`,
+`Default::default()`, and empty conversions) use a tagged sentinel with zero
+heap allocations and zero reference-count writes; `ThinVec` empty handles work
+with only `core`. Unlike `thin_vec::ThinVec`, which grows and has one owner, both
+are immutable and shared: their elements are fixed when they are built, and
+`clone` adds a reference to the same allocation.
+
+With shared ownership (`alloc` or `std` on targets with pointer-width atomics, or
+`extra-platforms`), non-empty `ThinVec<T>` handles store an atomic reference count,
+length, and elements in a single heap allocation for any element type, including
+non-`Copy`, zero-sized, and over-aligned elements. `LocalThinVec<T>` requires only
+`alloc` or `std` (including on targets without pointer-width atomics) and uses a
+non-atomic `Cell<usize>` reference count, so it stays on the same thread. With the
+`serde` feature enabled, both `ThinVec<T>` and `LocalThinVec<T>` implement generic
+`Serialize` and `Deserialize` (as sequences `[T]`), deserializing empty sequences
+`[]` with zero allocations so `Option` cleanly distinguishes `None` from `Some([])`.
+
+```rust
+# #[cfg(all(any(feature = "std", feature = "alloc"), any(target_has_atomic = "ptr", feature = "extra-platforms")))]
+# {
+use packvec::ThinVec;
+
+let empty = ThinVec::<String>::empty();
+assert!(empty.is_empty());
+assert_eq!(empty.strong_count(), 0);
+
+let values = ThinVec::from(["one".to_owned(), "two".to_owned()]);
+let peer = values.clone();
+assert_eq!(values.strong_count(), 2);
+assert_eq!(peer.as_slice(), ["one", "two"]);
+# }
+```
+
+```rust
+# #[cfg(any(feature = "std", feature = "alloc"))]
+# {
+use core::cell::Cell;
+use packvec::LocalThinVec;
+
+let cells = LocalThinVec::from([Cell::new(1u8), Cell::new(2u8)]);
+let peer = cells.clone();
+peer[1].set(9);
+assert_eq!(cells[1].get(), 9);
+assert_eq!(cells.strong_count(), 2);
+# }
+```
+
 ## Features and targets
 
 The default `std` feature and the optional `alloc` feature support vector-backed
@@ -477,11 +528,15 @@ and [portable-atomic configuration](https://docs.rs/portable-atomic/#optional-fe
 appropriate to their platform. An allocator is also required for heap storage.
 
 The integrations are features of their own, each of which turns on its dependency and nothing
-else. They cover the byte handles, `Vec<u8, S>`, `VecMut<u8, S>` and `LocalVec<u8, S>`, at every
-budget, and follow smol-bytes. `serde` implements `Serialize` and `Deserialize` through
-`serde_core`: a handle serializes as its bytes, which a format without a byte type, such as JSON,
+else. For the byte handles, `Vec<u8, S>`, `VecMut<u8, S>` and `LocalVec<u8, S>`, they cover every
+budget and follow smol-bytes; `serde` also implements generic `Serialize` and `Deserialize` for
+`ThinVec<T>` and `LocalThinVec<T>`. `serde` implements `Serialize` and `Deserialize` through
+`serde_core`: a byte handle serializes as its bytes, which a format without a byte type, such as JSON,
 writes as a sequence of numbers, and deserializes from bytes, from a string or from a sequence,
-refusing input past what its budget holds with the format's error. `borsh` reads and writes the
+refusing input past what its budget holds with the format's error, while `ThinVec<T>` and
+`LocalThinVec<T>` serialize and deserialize generically as sequences `[T]` (deserializing `[]` with
+zero allocations even without shared ownership on `ThinVec<T>`, and returning a deserializer error
+for non-empty `ThinVec<T>` input when shared ownership is unavailable). `borsh` reads and writes the
 bytes as borsh does a `[u8]`, and `schemars` states the serde form as a JSON schema, with the limit
 of a budget that has one. `arbitrary`, `quickcheck` and `proptest` generate handles at lengths on
 both sides of the inline capacity, so that inline and heap windows both occur, and `proptest` adds
