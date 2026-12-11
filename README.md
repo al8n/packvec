@@ -556,15 +556,30 @@ holds nothing but an `Rc`, which only a handle of three machine words or more ho
 `LocalVec` of one or two words has no value to deserialize or generate, and no schema. A refused
 allocation aborts, as the collections of std do. `arbitrary`, `quickcheck` and `proptest` link
 the standard library whatever the tier, and `quickcheck` and `proptest` seed from `getrandom`,
-which on wasm32-unknown-unknown needs a backend that the application selects. `borsh` and
-`schemars` link `alloc` in every build, so a binary that uses them needs a global allocator,
-whatever the tier, and `schemars` implements its trait for `alloc::sync::Arc`, so it needs a target
-with pointer-width atomics, which thumbv6m-none-eabi lacks. `bytemuck` and `zerocopy` use only
+which on wasm32-unknown-unknown needs a backend that the application selects. `borsh`, `schemars`
+and `bytes` link `alloc` in every build, so a binary that uses them needs a global allocator,
+whatever the tier; `schemars` implements its trait for `alloc::sync::Arc`, so it needs a target
+with pointer-width atomics, which thumbv6m-none-eabi lacks, whereas `bytes` forwards `std` and
+`extra-platforms` when enabled. `bytemuck` and `zerocopy` use only
 `core` (without `derive` or `alloc` enabled by default) and enable typed byte-owner constructors
 (`try_from_bytemuck_owner`, `try_from_zerocopy_owner`) returning `ByteOwnerError` /
-`ByteOwnerErrorKind` when heap ownership is enabled. The `proptest`
-feature needs Rust 1.88 under a resolution that ignores `rust-version`, which can take proptest
-1.12; proptest 1.11 builds at this crate's 1.85, and an MSRV-aware resolver takes it there.
+`ByteOwnerErrorKind` when heap ownership is enabled. Under the optional `bytes` feature:
+
+- `Vec<u8, S>` and `VecMut<u8, S>` implement `bytes::Buf` (with `copy_to_bytes` splitting static
+  and shared storage without copying), and `VecMut<u8, S>` implements `bytes::BufMut`.
+- `bytes::Bytes` and `bytes::BytesMut` implement `packvec::Buf`, and `bytes::BytesMut` implements
+  `packvec::BufMut`.
+- `TryGetError` converts in both directions with `bytes::TryGetError`, `Vec<u8, S>` and
+  `Utf8Vec<S>` convert into `bytes::Bytes` without copying static or shared storage, and when
+  shared ownership is available (`std` or `alloc` with pointer-width CAS, or `extra-platforms`),
+  `From` / `TryFrom` conversions move between `bytes::{Bytes, BytesMut}` and `Bytes`, `BytesMut`,
+  `Utf8Bytes`, and `Utf8BytesMut` without copying.
+- `packvec::compat::{FromBytes, ToBytes}` wrap arbitrary third-party `Buf` / `BufMut`
+  implementations in either direction; when both crates' `Buf` or `BufMut` traits are in scope,
+  use UFCS (such as `bytes::Buf::copy_to_bytes(&mut buf, n)`) on types that implement both.
+
+The `proptest` feature needs Rust 1.88 under a resolution that ignores `rust-version`, which can
+take proptest 1.12; proptest 1.11 builds at this crate's 1.85, and an MSRV-aware resolver takes it there.
 
 Host checks can exercise the feature combinations with `cargo test`,
 `cargo test --no-default-features`, `cargo test --no-default-features --features alloc`,

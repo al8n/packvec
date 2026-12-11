@@ -90,6 +90,9 @@ pub use uninit_slice::UninitSlice;
 #[cfg(feature = "std")]
 pub use writer::Writer;
 
+#[cfg(feature = "bytes")]
+pub(crate) use buf_mut::copy_buf_checked;
+
 use crate::{
   Bytes, BytesMut,
   error::{TryCopyToBytesError, TryGetError, TryPutError},
@@ -103,7 +106,7 @@ use std::vec::Vec as StdVec;
 #[cold]
 #[inline(never)]
 #[track_caller]
-fn panic_advance(error: &TryGetError) -> ! {
+pub(crate) fn panic_advance(error: &TryGetError) -> ! {
   panic!(
     "advance out of bounds: the len is {} but advancing by {}",
     error.available, error.requested
@@ -126,7 +129,7 @@ fn panic_put(error: TryPutError) -> ! {
 #[cold]
 #[inline(never)]
 #[track_caller]
-fn panic_does_not_fit(size: usize, nbytes: usize) -> ! {
+pub(crate) fn panic_does_not_fit(size: usize, nbytes: usize) -> ! {
   panic!("size too large: the integer type can fit {size} bytes, but nbytes is {nbytes}")
 }
 
@@ -134,7 +137,7 @@ fn panic_does_not_fit(size: usize, nbytes: usize) -> ! {
 #[cold]
 #[inline(never)]
 #[track_caller]
-fn panic_copy_to_bytes(error: TryCopyToBytesError) -> ! {
+pub(crate) fn panic_copy_to_bytes(error: TryCopyToBytesError) -> ! {
   match error {
     TryCopyToBytesError::NotEnoughBytes(error) => panic_advance(&error),
     TryCopyToBytesError::Capacity(error) => panic!(
@@ -147,7 +150,7 @@ fn panic_copy_to_bytes(error: TryCopyToBytesError) -> ! {
 // The check of `copy_to_bytes` and of its twin, against the `remaining` bytes of the source and
 // the room of a `Bytes`: the length that `Bytes::try_copy_from_slice` accepts.
 #[inline]
-fn copy_to_bytes_check(remaining: usize, len: usize) -> Result<(), TryCopyToBytesError> {
+pub(crate) fn copy_to_bytes_check(remaining: usize, len: usize) -> Result<(), TryCopyToBytesError> {
   if remaining < len {
     return Err(TryCopyToBytesError::NotEnoughBytes(TryGetError {
       requested: len,
@@ -248,7 +251,7 @@ impl Gather {
 
 // Takes `len` bytes of `buf` into `push`, chunk by chunk, with the checks that `copy_bytes`
 // describes.
-fn pull<B: Buf + ?Sized>(
+pub(crate) fn pull<B: Buf + ?Sized>(
   buf: &mut B,
   len: usize,
   mut push: impl FnMut(&[u8]),
@@ -289,7 +292,7 @@ fn fell_by(before: usize, after: usize, cnt: usize) -> bool {
 // The error of a copy that a source stopped, with the bytes still wanted and the count it
 // reports.
 #[cold]
-fn stalled_copy(requested: usize, available: usize) -> TryCopyToBytesError {
+pub(crate) fn stalled_copy(requested: usize, available: usize) -> TryCopyToBytesError {
   TryCopyToBytesError::NotEnoughBytes(TryGetError {
     requested,
     available,

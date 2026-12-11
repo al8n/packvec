@@ -9,6 +9,21 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+- Optional `bytes` feature (integrating with `bytes` 1.12, forwarding `std` and
+  `extra-platforms` without pulling them into core-only builds):
+  - Direct `bytes::Buf` on `Vec<u8, S>` and `VecMut<u8, S>` (zero-copy
+    `copy_to_bytes` across static and shared budgets), direct `bytes::BufMut`
+    on `VecMut<u8, S>`, reverse `packvec::Buf` on `bytes::Bytes` and
+    `bytes::BytesMut`, and reverse `packvec::BufMut` on `bytes::BytesMut`
+    (with checked `try_advance_mut` and contract-enforcing `try_put`).
+  - Bidirectional `From<bytes::TryGetError>` / `From<TryGetError>`,
+    unconditional zero-copy static/shared `From<Vec<u8, S>>` /
+    `From<Utf8Vec<S>> for bytes::Bytes`, and zero-copy `From` / `TryFrom`
+    conversions between `bytes::{Bytes, BytesMut}` and `Bytes`, `BytesMut`,
+    `Utf8Bytes`, and `Utf8BytesMut` when shared ownership is enabled.
+  - Explicit `compat::{FromBytes, ToBytes}` wrappers implementing both `Buf`
+    and `BufMut` for third-party buffers with full method forwarding and
+    checked `nbytes > 8` handling on `try_get_uint*` / `try_get_int*`.
 - UTF-8 validated string handles (`Utf8Vec`, `Utf8VecMut`, unparameterized
   default aliases `Utf8Bytes` and `Utf8BytesMut`, and numeric-budget aliases
   `Utf8BytesN<N>` and `Utf8BytesMutN<N>`), structurally backed by private

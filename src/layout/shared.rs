@@ -1276,6 +1276,28 @@ const _: () = {
 };
 
 impl<S: InlineSize> Vec<u8, S> {
+  /// Returns the borrowed `'static` slice when this handle was built from static storage.
+  #[cfg(feature = "bytes")]
+  pub(crate) fn as_static_slice(&self) -> Option<&'static [u8]> {
+    if self.layout.is_inline() {
+      return None;
+    }
+    #[cfg(packvec_atomic)]
+    if Layout::<u8, S>::TWO_WORD_VEC {
+      return None;
+    }
+    if !ptr::eq(self.layout.owner(), STATIC_OWNER) {
+      return None;
+    }
+    let len = self.layout.external_len();
+    if len == 0 {
+      return Some(&[]);
+    }
+    // SAFETY: `STATIC_OWNER` is installed only by `try_static` from a `'static` `[u8]` slice,
+    // whose narrowed view (`data`, `len`) remains valid and immutable for `'static`.
+    Some(unsafe { slice::from_raw_parts(self.layout.data().cast::<u8>(), len) })
+  }
+
   /// The first `at` bytes as a default-budget handle on this handle's static or heap storage, or
   /// `None`, with nothing changed, when the window is inline. This budget's own `split_to` splits
   /// the window, so the frame retains the owner, or promotes a raw vector, as this budget's clone
@@ -1309,7 +1331,7 @@ impl<S: InlineSize> Vec<u8, S> {
   ///
   /// It belongs to `Vec`, never to `Layout`: a `LocalVec` writes the same descriptor with an owner
   /// vocabulary of its own, whose direct owner word 1 would read here as the static owner.
-  fn try_into_default(self) -> Result<crate::Bytes, Self> {
+  pub(crate) fn try_into_default(self) -> Result<crate::Bytes, Self> {
     if self.layout.is_inline() {
       return Err(self);
     }
