@@ -76,7 +76,7 @@ pub(crate) fn extract_vec_u8<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResult<
       *slot = inner.clone();
       return Ok(shared);
     }
-    // Any other budget copies (D11 Q6): wrapping the handle as an owner would nest one per crossing.
+    // Any other budget copies: wrapping the handle as an owner would nest one per crossing.
     let limit = Vec::<u8, S>::copy_limit();
     #[cfg(packvec_atomic)]
     {

@@ -44,6 +44,76 @@ fn bounded_growth_split_and_reclaim_cover_inline_capacity() {
 }
 
 #[test]
+fn a_refused_unsplit_keeps_both_buffers_on_every_storage_form() {
+  // `try_unsplit` refuses and hands `right` back, and both keep their elements and capacity.
+  fn refused<S: WritableSize<u8>>(left: &mut VecMut<u8, S>, right: VecMut<u8, S>) -> VecMut<u8, S> {
+    fn state<S: WritableSize<u8>>(buf: &VecMut<u8, S>) -> (std::vec::Vec<u8>, usize) {
+      (buf.as_slice().to_vec(), buf.capacity())
+    }
+    let before = (state(left), state(&right));
+    let right = left
+      .try_unsplit(right)
+      .expect_err("the views do not join in place");
+    assert_eq!((state(left), state(&right)), before);
+    right
+  }
+
+  type Tiny = VecMutN<u8, { size_of::<usize>() }>;
+  let mut inline = Tiny::new();
+  inline.extend_from_slice(b"ab");
+  let split = inline.split_off(1);
+  let split = refused(&mut inline, split);
+  refused(&mut Tiny::new(), split);
+
+  // The panicking form refuses before it changes `self`, where a bounded buffer cannot hold both.
+  let mut full = Tiny::new();
+  full.resize(Tiny::INLINE_CAPACITY, b'f');
+  let before = full.as_slice().to_vec();
+  assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| full.unsplit(inline))).is_err());
+  assert_eq!(full.as_slice(), before.as_slice());
+
+  let mut text = packvec::Utf8BytesMut::new();
+  text.push_str("ab");
+  let mut other = packvec::Utf8BytesMut::new();
+  other.push_str("cd");
+  let other = text.try_unsplit(other).unwrap_err();
+  assert_eq!((text.as_str(), other.as_str()), ("ab", "cd"));
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  {
+    // Separate allocations.
+    let mut left = VecMutN::<u8, 0>::from(b"abc".to_vec());
+    let right = VecMutN::<u8, 0>::from(b"def".to_vec());
+    let base = right.as_slice().as_ptr();
+    assert_eq!(refused(&mut left, right).as_slice().as_ptr(), base);
+  }
+
+  #[cfg(packvec_atomic)]
+  {
+    // Windows of one allocation: not adjacent, out of order, after room the left one has not
+    // filled, and after a consumed prefix.
+    let mut data = StdVec::with_capacity(32);
+    data.extend_from_slice(b"abcdefghij");
+    let mut a = VecMutN::<u8, 0>::from(data);
+    let mut b = a.split_off(3);
+    let c = b.split_off(3);
+    let c = refused(&mut a, c);
+    let a = refused(&mut b, a);
+    b.truncate(2);
+    let c_start = c.as_slice().as_ptr();
+    let mut c = refused(&mut b, c);
+    b.extend_from_slice(b"f");
+    c.advance(1);
+    let c = refused(&mut b, c);
+    assert_eq!(c.as_slice().as_ptr(), c_start.wrapping_add(1));
+    assert_eq!(
+      [a.as_slice(), b.as_slice(), c.as_slice()],
+      [&b"abc"[..], b"def", b"hij"]
+    );
+  }
+}
+
+#[test]
 fn write_helpers_use_relative_ranges_and_reject_overflow_before_modification() {
   use core::ops::Bound::{Excluded, Included, Unbounded};
   let mut values = VecMutN::<u16, 64>::new();

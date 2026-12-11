@@ -51,9 +51,42 @@ fn seq(bytes: &[u8], with_len: bool) -> Vec<Token> {
   tokens
 }
 
+// What the tests below do through JSON runs outside Miri. serde_json's reader calls memchr, whose
+// SIMD loads (x86_64) and word-wise reverse search (the other targets) read through a pointer that
+// `-Zmiri-symbolic-alignment-check` takes to be unaligned, so Miri stops in a dependency's code and
+// not in this crate's. The serde_test tokens run under Miri and reach every impl that JSON does.
+
+// `value`, whose bytes are those of `text`, round-trips through JSON as the bytes, and
+// deserializes from the JSON string of `text`.
+#[cfg(not(miri))]
+fn json_round_trip<T>(value: &T, text: &str)
+where
+  T: Serialize + for<'de> Deserialize<'de> + PartialEq + fmt::Debug,
+{
+  let bytes = text.as_bytes();
+  let json = serde_json::to_string(value).unwrap();
+  assert_eq!(json, serde_json::to_string(bytes).unwrap());
+  assert_eq!(serde_json::from_str::<T>(&json).unwrap(), *value);
+  let string = serde_json::to_string(text).unwrap();
+  assert_eq!(serde_json::from_str::<T>(&string).unwrap(), *value);
+}
+
+// JSON refuses the bytes of `text`, as a string and as an array.
+#[cfg(not(miri))]
+fn json_refuses<T>(text: &str)
+where
+  T: for<'de> Deserialize<'de>,
+{
+  let string = serde_json::to_string(text).unwrap();
+  assert!(serde_json::from_str::<T>(&string).is_err());
+  let array = serde_json::to_string(text.as_bytes()).unwrap();
+  assert!(serde_json::from_str::<T>(&array).is_err());
+}
+
 // `value`, whose bytes are those of `text`, serializes as them and deserializes from each form they
 // take: bytes, borrowed or handed over, text in the same three ways, and a sequence with its
-// length or without it. It round-trips through JSON as well, and deserializes from a JSON string.
+// length or without it. Outside Miri it round-trips through JSON as well, and deserializes from a
+// JSON string.
 fn round_trip<T>(value: &T, text: &'static str)
 where
   T: Serialize + for<'de> Deserialize<'de> + PartialEq + fmt::Debug,
@@ -68,11 +101,8 @@ where
   assert_de_tokens(value, &seq(bytes, true));
   assert_de_tokens(value, &seq(bytes, false));
 
-  let json = serde_json::to_string(value).unwrap();
-  assert_eq!(json, serde_json::to_string(bytes).unwrap());
-  assert_eq!(serde_json::from_str::<T>(&json).unwrap(), *value);
-  let string = serde_json::to_string(text).unwrap();
-  assert_eq!(serde_json::from_str::<T>(&string).unwrap(), *value);
+  #[cfg(not(miri))]
+  json_round_trip(value, text);
 }
 
 // Each form of the bytes of `text` is refused with the message of `error`, which a handle's
@@ -106,10 +136,8 @@ where
   .to_string();
   assert_de_tokens_error::<T>(&seq(past, false), &message);
 
-  let string = serde_json::to_string(text).unwrap();
-  assert!(serde_json::from_str::<T>(&string).is_err());
-  let array = serde_json::to_string(bytes).unwrap();
-  assert!(serde_json::from_str::<T>(&array).is_err());
+  #[cfg(not(miri))]
+  json_refuses::<T>(text);
 }
 
 // The vectors and buffers of a budget, at each length: those that the copying constructor builds
@@ -164,7 +192,14 @@ fn a_one_word_budget_holds_its_inline_bytes_alone() {
   );
 }
 
+// Through JSON alone, so it does not run under Miri. Under it the `budget!` modules cover the same
+// handles and budgets with serde_test: `LONG` is past every budget's inline capacity, so each of
+// them round-trips it or refuses it with the error of its copying constructor.
 #[test]
+#[cfg_attr(
+  miri,
+  ignore = "serde_json reaches memchr's SIMD loads, which Miri's alignment check rejects; serde_test covers these impls under Miri"
+)]
 fn long_input_takes_shared_ownership_or_growth() {
   let json = serde_json::to_string(LONG).unwrap();
   let shared = cfg!(packvec_atomic);
@@ -250,9 +285,12 @@ where
   assert_de_tokens(value, &[Token::BorrowedBytes(bytes)]);
   assert_de_tokens(value, &[Token::ByteBuf(bytes)]);
 
-  let json = serde_json::to_string(value).unwrap();
-  assert_eq!(json, serde_json::to_string(text).unwrap());
-  assert_eq!(serde_json::from_str::<T>(&json).unwrap(), *value);
+  #[cfg(not(miri))]
+  {
+    let json = serde_json::to_string(value).unwrap();
+    assert_eq!(json, serde_json::to_string(text).unwrap());
+    assert_eq!(serde_json::from_str::<T>(&json).unwrap(), *value);
+  }
 }
 
 fn utf8_refuses<T>(text: &'static str, error: TryPutError)
@@ -268,19 +306,59 @@ where
   assert_de_tokens_error::<T>(&[Token::BorrowedBytes(bytes)], &message);
   assert_de_tokens_error::<T>(&[Token::ByteBuf(bytes)], &message);
 
-  let json = serde_json::to_string(text).unwrap();
-  assert!(serde_json::from_str::<T>(&json).is_err());
+  #[cfg(not(miri))]
+  {
+    let json = serde_json::to_string(text).unwrap();
+    assert!(serde_json::from_str::<T>(&json).is_err());
+  }
 }
 
-fn utf8_rejects_invalid_bytes<T>()
+fn utf8_vec_rejects_invalid_bytes<const N: usize>()
 where
-  T: for<'de> Deserialize<'de>,
+  [u8; N]: packvec::AssocInlineSize,
+  <[u8; N] as packvec::AssocInlineSize>::Size: packvec::WritableSize<u8>,
 {
   const MSG: &str = "invalid value: byte array, expected a string";
-  for invalid in [&[0xff_u8, 0xfe][..], &[0xf0, 0x9f, 0xa6][..]] {
-    assert_de_tokens_error::<T>(&[Token::Bytes(invalid)], MSG);
-    assert_de_tokens_error::<T>(&[Token::BorrowedBytes(invalid)], MSG);
-    assert_de_tokens_error::<T>(&[Token::ByteBuf(invalid)], MSG);
+  const OVER: &[u8] = &[0xff; 80];
+  for invalid in [&[0xff_u8, 0xfe][..], &[0xf0, 0x9f, 0xa6][..], OVER] {
+    match BytesN::<N>::try_copy_from_slice(invalid) {
+      Ok(_) => {
+        assert_de_tokens_error::<Utf8BytesN<N>>(&[Token::Bytes(invalid)], MSG);
+        assert_de_tokens_error::<Utf8BytesN<N>>(&[Token::BorrowedBytes(invalid)], MSG);
+        assert_de_tokens_error::<Utf8BytesN<N>>(&[Token::ByteBuf(invalid)], MSG);
+      }
+      Err(put_err) => {
+        let msg = put_err.to_string();
+        assert_de_tokens_error::<Utf8BytesN<N>>(&[Token::Bytes(invalid)], &msg);
+        assert_de_tokens_error::<Utf8BytesN<N>>(&[Token::BorrowedBytes(invalid)], &msg);
+        assert_de_tokens_error::<Utf8BytesN<N>>(&[Token::ByteBuf(invalid)], &msg);
+      }
+    }
+  }
+}
+
+fn utf8_buf_rejects_invalid_bytes<const N: usize>()
+where
+  [u8; N]: packvec::AssocInlineSize,
+  <[u8; N] as packvec::AssocInlineSize>::Size: packvec::WritableSize<u8>,
+{
+  const MSG: &str = "invalid value: byte array, expected a string";
+  const OVER: &[u8] = &[0xff; 80];
+  for invalid in [&[0xff_u8, 0xfe][..], &[0xf0, 0x9f, 0xa6][..], OVER] {
+    match BytesMutN::<N>::try_copy_from_slice(invalid) {
+      Ok(_) => {
+        assert_de_tokens_error::<Utf8BytesMutN<N>>(&[Token::Bytes(invalid)], MSG);
+        assert_de_tokens_error::<Utf8BytesMutN<N>>(&[Token::BorrowedBytes(invalid)], MSG);
+        assert_de_tokens_error::<Utf8BytesMutN<N>>(&[Token::ByteBuf(invalid)], MSG);
+      }
+      Err(TryReserveError::Bounded(put_err)) => {
+        let msg = put_err.to_string();
+        assert_de_tokens_error::<Utf8BytesMutN<N>>(&[Token::Bytes(invalid)], &msg);
+        assert_de_tokens_error::<Utf8BytesMutN<N>>(&[Token::BorrowedBytes(invalid)], &msg);
+        assert_de_tokens_error::<Utf8BytesMutN<N>>(&[Token::ByteBuf(invalid)], &msg);
+      }
+      Err(other) => panic!("{other}"),
+    }
   }
 }
 
@@ -297,7 +375,7 @@ macro_rules! utf8_budget {
             Err(error) => utf8_refuses::<Utf8BytesN<{ $bytes }>>(text, error),
           }
         }
-        utf8_rejects_invalid_bytes::<Utf8BytesN<{ $bytes }>>();
+        utf8_vec_rejects_invalid_bytes::<{ $bytes }>();
       }
 
       #[test]
@@ -311,7 +389,7 @@ macro_rules! utf8_budget {
             Err(error) => panic!("{error}"),
           }
         }
-        utf8_rejects_invalid_bytes::<Utf8BytesMutN<{ $bytes }>>();
+        utf8_buf_rejects_invalid_bytes::<{ $bytes }>();
       }
     }
   };
@@ -326,16 +404,19 @@ utf8_budget!(utf8_wide, 64);
 #[test]
 fn utf8_long_input_and_static_serialization() {
   let json = serde_json::to_string(LONG).unwrap();
-  let shared = cfg!(packvec_atomic);
-  let grows = cfg!(any(feature = "std", feature = "alloc"));
-  assert_eq!(serde_json::from_str::<Utf8Bytes>(&json).is_ok(), shared);
-  assert_eq!(serde_json::from_str::<Utf8BytesN<0>>(&json).is_ok(), shared);
-  assert_eq!(serde_json::from_str::<Utf8BytesMut>(&json).is_ok(), grows);
-  assert_eq!(
-    serde_json::from_str::<Utf8BytesMutN<0>>(&json).is_ok(),
-    grows
-  );
-  assert!(serde_json::from_str::<Utf8BytesMutN<WORD>>(&json).is_err());
+  #[cfg(not(miri))]
+  {
+    let shared = cfg!(packvec_atomic);
+    let grows = cfg!(any(feature = "std", feature = "alloc"));
+    assert_eq!(serde_json::from_str::<Utf8Bytes>(&json).is_ok(), shared);
+    assert_eq!(serde_json::from_str::<Utf8BytesN<0>>(&json).is_ok(), shared);
+    assert_eq!(serde_json::from_str::<Utf8BytesMut>(&json).is_ok(), grows);
+    assert_eq!(
+      serde_json::from_str::<Utf8BytesMutN<0>>(&json).is_ok(),
+      grows
+    );
+    assert!(serde_json::from_str::<Utf8BytesMutN<WORD>>(&json).is_err());
+  }
 
   let static_val = Utf8Bytes::from_static(LONG);
   assert_ser_tokens(&static_val, &[Token::Str(LONG)]);

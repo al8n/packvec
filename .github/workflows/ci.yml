@@ -182,20 +182,27 @@ jobs:
       - name: cargo test --release --all-features
         run: cargo test --release --all-features
       # `alloc` without shared ownership is a target without pointer-width atomics, which no runner
-      # here is: `--cfg packvec_no_atomic` turns shared ownership off in `build.rs` for the file
-      # that tests those builds, and that file refuses to build where it stays on.
-      - name: cargo test --features alloc --test put_without_shared_ownership (no shared ownership)
+      # here is: `--cfg packvec_no_atomic` turns shared ownership off in `build.rs` for the files
+      # that test those builds. The first refuses to build where it stays on, and the second runs
+      # the `LocalVec` byte owners, the only owners such a build has.
+      - name: cargo test --features alloc,bytemuck,zerocopy --test put_without_shared_ownership --test byte_owner (no shared ownership)
         env:
           RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
-        run: cargo test --no-default-features --features alloc --test put_without_shared_ownership
+        run: cargo test --no-default-features --features alloc,bytemuck,zerocopy --test put_without_shared_ownership --test byte_owner
       - name: cargo test --features alloc,bytes --test bytes_interop (no shared ownership)
         env:
           RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
         run: cargo test --no-default-features --features alloc,bytes --test bytes_interop
-      - name: cargo test --features alloc,pyo3 --test pyo3 (no shared ownership)
+      # The Python classes build only with `std`, so the build without shared ownership is `std`
+      # with `--cfg packvec_no_atomic`.
+      - name: cargo test --features std,pyo3 --test pyo3 --test pyo3_memory_error --test pyo3_registration (no shared ownership)
         env:
           RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
-        run: cargo test --no-default-features --features alloc,pyo3 --test pyo3
+        run: cargo test --no-default-features --features std,pyo3 --test pyo3 --test pyo3_memory_error --test pyo3_registration
+      # This crate turns on no `pyo3` ABI feature, so the limited API is built only here, at its
+      # floor: below `abi3-py311` pyo3 has no buffer protocol.
+      - name: cargo test --features pyo3,pyo3/abi3-py311 --test pyo3 --test pyo3_memory_error --test pyo3_registration (limited API)
+        run: cargo test --features pyo3,pyo3/abi3-py311 --test pyo3 --test pyo3_memory_error --test pyo3_registration
       - name: cargo test --features alloc,wasm --test wasm (no shared ownership)
         env:
           RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
@@ -253,19 +260,19 @@ jobs:
           cargo clippy --lib --target wasm32-unknown-unknown --no-default-features --features std,wasm -- -D warnings
           cargo clippy --lib --target wasm32-unknown-unknown --no-default-features --features wasm,simdutf8 -- -D warnings
           cargo clippy --lib --target wasm32-unknown-unknown --no-default-features --features std,wasm,simdutf8 -- -D warnings
-      - name: cargo test --target wasm32-unknown-unknown --features wasm --test wasm
+      - name: cargo test --target wasm32-unknown-unknown --features wasm --test wasm --test wasm_memory_maximum
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
-        run: cargo test --target wasm32-unknown-unknown --features wasm --test wasm
-      - name: cargo test --target wasm32-unknown-unknown --features alloc,wasm --test wasm
+        run: cargo test --target wasm32-unknown-unknown --features wasm --test wasm --test wasm_memory_maximum
+      - name: cargo test --target wasm32-unknown-unknown --features alloc,wasm --test wasm --test wasm_memory_maximum
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
-        run: cargo test --target wasm32-unknown-unknown --no-default-features --features alloc,wasm --test wasm
-      - name: cargo test --target wasm32-unknown-unknown --features alloc,wasm --test wasm (no shared ownership)
+        run: cargo test --target wasm32-unknown-unknown --no-default-features --features alloc,wasm --test wasm --test wasm_memory_maximum
+      - name: cargo test --target wasm32-unknown-unknown --features alloc,wasm --test wasm --test wasm_memory_maximum (no shared ownership)
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
           RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
-        run: cargo test --target wasm32-unknown-unknown --no-default-features --features alloc,wasm --test wasm
+        run: cargo test --target wasm32-unknown-unknown --no-default-features --features alloc,wasm --test wasm --test wasm_memory_maximum
 
   # A host build cannot show that a crate is `no_std`: `std` is linkable on the host whether or
   # not the crate reaches for it. These targets have no `std`, so a crate that links it does not
@@ -496,6 +503,11 @@ jobs:
               ;;
           esac
           cargo build --no-default-features --features "$features" --target ${{ matrix.target }}
+      # The one 32-bit compile of the Python module. Under the limited API pyo3's build script
+      # needs no interpreter of the target, and a check links nothing.
+      - name: cargo check --lib --features pyo3,pyo3/abi3-py311 --target i686-unknown-linux-gnu
+        if: matrix.target == 'i686-unknown-linux-gnu'
+        run: cargo check --lib --features pyo3,pyo3/abi3-py311 --target i686-unknown-linux-gnu
 
   # Nightly, and only here. `address` is the one sanitizer in the matrix; `ci/sanitizer.sh` says
   # why the other three are not, and how to add them.

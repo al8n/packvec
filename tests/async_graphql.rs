@@ -138,7 +138,50 @@ fn empty_and_static_byte_scalars_allocate_nothing() {
 #[cfg(packvec_atomic)]
 #[test]
 fn shared_byte_and_utf8_scalars_preserve_heap_allocations_zero_copy() {
-  for len in [1, Bytes::INLINE_CAPACITY, Bytes::INLINE_CAPACITY + 1, 1024] {
+  // Short `Value::Binary` inputs fitting `INLINE_CAPACITY` are copied inline so they do not
+  // allocate an owner block or retain a large backing `bytes::Bytes` buffer.
+  for len in [1, Bytes::INLINE_CAPACITY] {
+    let source = ::bytes::Bytes::from(vec![0x7bu8; len]);
+    let ptr = source.as_ptr();
+    let parsed = <Bytes as ScalarType>::parse(Value::Binary(source)).unwrap();
+    assert_eq!(parsed.len(), len);
+    assert_ne!(
+      parsed.as_slice().as_ptr(),
+      ptr,
+      "len {len} retained heap backing"
+    );
+    assert!(parsed.is_unique());
+
+    match <Bytes as ScalarType>::to_value(&parsed) {
+      Value::Binary(out) => {
+        assert_eq!(out.len(), len);
+        assert_eq!(&out[..], parsed.as_slice());
+      }
+      other => panic!("expected Value::Binary, got {other:?}"),
+    }
+  }
+
+  // A 1-byte slice of a large `bytes::Bytes` releases the large backing buffer immediately on
+  // `parse` instead of pinning it for the lifetime of the `Bytes` scalar.
+  {
+    struct ArcBacking(std::sync::Arc<std::vec::Vec<u8>>);
+    impl AsRef<[u8]> for ArcBacking {
+      fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+      }
+    }
+
+    let backing = std::sync::Arc::new(vec![0xABu8; 64 * 1024]);
+    let one_byte =
+      ::bytes::Bytes::from_owner(ArcBacking(std::sync::Arc::clone(&backing))).slice(..1);
+    assert_eq!(std::sync::Arc::strong_count(&backing), 2);
+    let parsed = <Bytes as ScalarType>::parse(Value::Binary(one_byte)).unwrap();
+    assert_eq!(std::sync::Arc::strong_count(&backing), 1);
+    assert_eq!(parsed.as_slice(), &[0xAB]);
+    assert!(parsed.is_unique());
+  }
+
+  for len in [Bytes::INLINE_CAPACITY + 1, 1024] {
     let source = ::bytes::Bytes::from(vec![0x7bu8; len]);
     let ptr = source.as_ptr();
     let parsed = <Bytes as ScalarType>::parse(Value::Binary(source)).unwrap();
@@ -212,6 +255,47 @@ fn shared_byte_and_utf8_scalars_preserve_heap_allocations_zero_copy() {
   let parsed_long = <Utf8Bytes as ScalarType>::parse(Value::String(long_string)).unwrap();
   assert_eq!(parsed_long.len(), expected_len);
   assert_eq!(parsed_long.as_str().as_ptr(), long_ptr);
+}
+
+/// A `Value::Binary` that is parsed and output again and again keeps one level: `to_value` takes
+/// out the `bytes::Bytes` that `parse` adopted instead of wrapping the handle in a second owner.
+#[cfg(packvec_atomic)]
+#[test]
+fn binary_parsed_and_output_again_and_again_nests_no_owner() {
+  fn check<S: packvec::InlineSize>() {
+    // Miri interprets every turn, so it runs fewer: one turn is enough to see a level.
+    let rounds = if cfg!(miri) { 64 } else { 10_000 };
+    let source = ::bytes::Bytes::from((0..=255).collect::<Vec<u8>>());
+    let ptr = source.as_ptr();
+    // The first turn makes `bytes` promote its vector to the shared form, an allocation that stays.
+    let parsed = <packvec::Vec<u8, S> as ScalarType>::parse(Value::Binary(source)).unwrap();
+    let mut value = <packvec::Vec<u8, S> as ScalarType>::to_value(&parsed);
+    drop(parsed);
+    let turns = allocation_counter::measure(|| {
+      for _ in 1..rounds {
+        let parsed =
+          <packvec::Vec<u8, S> as ScalarType>::parse(std::mem::take(&mut value)).unwrap();
+        value = <packvec::Vec<u8, S> as ScalarType>::to_value(&parsed);
+      }
+    });
+    // A turn adopts the value in one owner and frees it once the output has taken the value out.
+    // A turn that nested would leave the owner live, and the box in which `bytes` wraps the handle.
+    assert_eq!(turns.count_current, 0, "{turns:?}");
+    match value {
+      Value::Binary(out) => {
+        assert_eq!(out.as_ptr(), ptr);
+        assert_eq!(out, (0..=255).collect::<Vec<u8>>());
+        // `bytes`' own handle on the original buffer, held once.
+        assert!(out.is_unique());
+      }
+      other => panic!("expected Value::Binary, got {other:?}"),
+    }
+  }
+
+  check::<packvec::DefaultSize>();
+  check::<<[u8; 0] as packvec::AssocInlineSize>::Size>();
+  check::<<[u8; 3 * WORD] as packvec::AssocInlineSize>::Size>();
+  check::<<[u8; 64] as packvec::AssocInlineSize>::Size>();
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
