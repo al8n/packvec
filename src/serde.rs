@@ -1,14 +1,18 @@
-//! `Serialize` and `Deserialize` for the byte handles, as smol-bytes implements them.
+//! `Serialize` and `Deserialize` for the byte handles, as smol-bytes implements them, and for the
+//! thin slices, as std's `Vec` implements them.
 //!
-//! A handle serializes with `serialize_bytes`, which a format without a byte type, such as JSON,
-//! writes as a sequence of numbers. It deserializes from bytes, from the UTF-8 bytes of a string,
-//! or from a sequence of numbers, and refuses input longer than the handle holds with the
-//! deserializer's custom error. A refused allocation aborts, as the collections of std do.
+//! A byte handle serializes with `serialize_bytes`, which a format without a byte type, such as
+//! JSON, writes as a sequence of numbers. It deserializes from bytes, from the UTF-8 bytes of a
+//! string, or from a sequence of numbers. A thin slice serializes as a sequence of its elements and
+//! deserializes from one.
+//!
+//! One rule holds for every handle: input longer than the handle holds is refused with the
+//! deserializer's custom error, and a refused allocation aborts, as the collections of std do.
 
-use crate::{InlineSize, TryPutError, Vec, VecMut, WritableSize};
+use crate::{InlineSize, ThinVec, TryPutError, Vec, VecMut, WritableSize};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use crate::{
-  LocalVec,
+  LocalThinVec, LocalVec, TryReserveError,
   layout::{class, local::MAX_RC_BYTES},
 };
 use core::{fmt, marker::PhantomData};
@@ -296,4 +300,126 @@ fn buffer<S: WritableSize<u8>>(bytes: &[u8]) -> Result<VecMut<u8, S>, TryPutErro
   let mut copy = VecMut::<u8, S>::with_capacity(bytes.len());
   copy.extend_from_slice(bytes);
   Ok(copy)
+}
+
+/// Serializes the elements as a sequence, as `[T]` does.
+impl<T: Serialize> Serialize for ThinVec<T> {
+  #[inline]
+  fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    self.as_slice().serialize(serializer)
+  }
+}
+
+/// Serializes the elements as a sequence, as `[T]` does.
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<T: Serialize> Serialize for LocalThinVec<T> {
+  #[inline]
+  fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    self.as_slice().serialize(serializer)
+  }
+}
+
+/// Deserializes a sequence into a [`ThinVec`], as std's `Vec` does.
+///
+/// An empty sequence deserializes into [`ThinVec::empty`] without allocating. A sequence longer
+/// than one block holds, `isize::MAX` bytes with its header, is refused with the deserializer's
+/// custom error, whose message is that of a
+/// [capacity overflow](crate::TryReserveError::CapacityOverflow), and a refused allocation aborts,
+/// as the collections of std do. Without shared ownership (`alloc` or `std` with pointer-width
+/// atomics, or `extra-platforms`) a `ThinVec` holds no elements, and a non-empty sequence is
+/// refused with the deserializer's custom error.
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for ThinVec<T> {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    deserializer.deserialize_seq(ThinVecVisitor(PhantomData))
+  }
+}
+
+/// Deserializes a sequence into a [`LocalThinVec`], as std's `Vec` does.
+///
+/// An empty sequence deserializes into [`LocalThinVec::empty`] without allocating. A sequence
+/// longer than one block holds, `isize::MAX` bytes with its header, is refused with the
+/// deserializer's custom error, whose message is that of a
+/// [capacity overflow](crate::TryReserveError::CapacityOverflow), and a refused allocation aborts,
+/// as the collections of std do.
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for LocalThinVec<T> {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    deserializer.deserialize_seq(LocalThinVecVisitor(PhantomData))
+  }
+}
+
+struct ThinVecVisitor<T>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for ThinVecVisitor<T> {
+  type Value = ThinVec<T>;
+
+  fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("a sequence")
+  }
+
+  #[cfg(packvec_atomic)]
+  fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+    collect_thin_seq(seq, ThinVec::<T>::MAX_LEN).map(ThinVec::from)
+  }
+
+  #[cfg(not(packvec_atomic))]
+  fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+    if seq.next_element::<T>()?.is_none() {
+      Ok(ThinVec::empty())
+    } else {
+      Err(A::Error::custom(
+        "non-empty ThinVec requires alloc or std with pointer-width atomics or extra-platforms",
+      ))
+    }
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+struct LocalThinVecVisitor<T>(PhantomData<T>);
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<'de, T: Deserialize<'de>> Visitor<'de> for LocalThinVecVisitor<T> {
+  type Value = LocalThinVec<T>;
+
+  fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("a sequence")
+  }
+
+  fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+    collect_thin_seq(seq, LocalThinVec::<T>::MAX_LEN).map(LocalThinVec::from)
+  }
+}
+
+// Collects the elements of a thin slice, and refuses more than `limit` of them, the most that one
+// block holds, at the first element past it. The handle's `From<Vec<T>>` then has nothing left to
+// refuse: it can only fail to allocate, which aborts. Nothing is allocated before the first element
+// is read, so `[]` allocates nothing whatever its size hint claims, and the hint preallocates at
+// most `PREALLOCATED` bytes. Growth aborts on a refused allocation, as the collections of std do.
+#[cfg(any(feature = "std", feature = "alloc"))]
+fn collect_thin_seq<'de, T, A>(mut seq: A, limit: usize) -> Result<StdVec<T>, A::Error>
+where
+  T: Deserialize<'de>,
+  A: SeqAccess<'de>,
+{
+  let mut values = StdVec::new();
+  while let Some(value) = seq.next_element::<T>()? {
+    if values.len() == limit {
+      return Err(A::Error::custom(TryReserveError::CapacityOverflow));
+    }
+    // A vector of zero-sized elements reports a capacity of `usize::MAX` and never gets here.
+    if values.len() == values.capacity() {
+      if values.is_empty() {
+        let preallocated = PREALLOCATED / size_of::<T>().max(1);
+        let hint = seq.size_hint().unwrap_or(0);
+        values.reserve(hint.min(preallocated).saturating_add(1).min(limit));
+      } else {
+        // Doubles as `push` does, but never past `limit`: `push` doubles past `isize::MAX` bytes
+        // into a capacity-overflow panic, even where `limit` still has room for the element.
+        let capacity = values.capacity().saturating_mul(2).min(limit);
+        values.reserve_exact(capacity - values.len());
+      }
+    }
+    values.push(value);
+  }
+  Ok(values)
 }
