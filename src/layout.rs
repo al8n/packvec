@@ -106,7 +106,8 @@ pub(crate) mod class {
       feature = "arbitrary",
       feature = "quickcheck",
       feature = "proptest",
-      feature = "schemars"
+      feature = "schemars",
+      feature = "wasm"
     )
   ))]
   pub trait External {}
@@ -144,7 +145,8 @@ macro_rules! class {
         feature = "arbitrary",
         feature = "quickcheck",
         feature = "proptest",
-        feature = "schemars"
+        feature = "schemars",
+        feature = "wasm"
       )
     ))]
     impl class::External for $size {}

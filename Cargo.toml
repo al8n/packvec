@@ -16,7 +16,7 @@ exclude = ["/.github/", "/ci/", "/.codecov.yml", "/deny.toml"]
 # The inline handles use only core with every feature combination.
 [features]
 default = ["std"]
-std = ["serde_core?/std", "borsh?/std", "schemars?/std", "bytes?/std"]
+std = ["serde_core?/std", "borsh?/std", "schemars?/std", "bytes?/std", "wasm-bindgen?/std", "js-sys?/std"]
 alloc = ["serde_core?/alloc"]
 # Shared ownership on targets without native pointer-width compare-and-swap.
 extra-platforms = ["alloc", "dep:portable-atomic", "dep:portable-atomic-util", "bytes?/extra-platforms"]
@@ -25,10 +25,10 @@ extra-platforms = ["alloc", "dep:portable-atomic", "dep:portable-atomic-util", "
 # `std` feature, and `pyo3` links `std` and a host CPython shared library, so those four link the
 # standard library in every build, and need a target that has it. `quickcheck` and `proptest` seed
 # from `getrandom`, which on wasm32-unknown-unknown needs a backend that the application selects.
-# `borsh`, `schemars` and `bytes` link `alloc` in every build, so a binary that uses them needs a
-# global allocator, whatever the tier. `schemars` implements its trait for `alloc::sync::Arc`, so it
-# needs a target with pointer-width atomics, which thumbv6m-none-eabi lacks. `bytemuck` and
-# `zerocopy` use only `core`.
+# `borsh`, `schemars`, `bytes` and `wasm` link `alloc` in every build, so a binary that uses them
+# needs a global allocator, whatever the tier. `schemars` implements its trait for
+# `alloc::sync::Arc`, so it needs a target with pointer-width atomics, which thumbv6m-none-eabi
+# lacks. `bytemuck` and `zerocopy` use only `core`.
 serde = ["dep:serde_core"]
 borsh = ["dep:borsh"]
 schemars = ["dep:schemars"]
@@ -39,6 +39,7 @@ bytemuck = ["dep:bytemuck"]
 zerocopy = ["dep:zerocopy"]
 bytes = ["dep:bytes"]
 pyo3 = ["dep:pyo3"]
+wasm = ["dep:wasm-bindgen", "dep:js-sys"]
 
 [dependencies]
 typenum = { version = "1.20", default-features = false }
@@ -57,17 +58,24 @@ bytemuck = { version = "1.21", optional = true, default-features = false }
 zerocopy = { version = "0.8", optional = true, default-features = false }
 bytes = { version = "1.12", optional = true, default-features = false }
 pyo3 = { version = "0.30", optional = true, default-features = false, features = ["macros", "abi3-py311"] }
+wasm-bindgen = { version = "0.2.130", optional = true, default-features = false, features = ["strict-macro"] }
+js-sys = { version = "0.3.107", optional = true, default-features = false }
 
 [dev-dependencies]
 allocation-counter = "0.8.1"
 bytes = { version = "1.12", default-features = false }
-criterion = "0.8"
 serde_json = "1"
 serde_test = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+criterion = "0.8"
 smol-bytes = "=0.2.1"
 
 [target.'cfg(any(unix, windows))'.dev-dependencies]
 memmap2 = "0.9"
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "0.3.80"
 
 [lints.rust]
 rust_2018_idioms = "warn"
