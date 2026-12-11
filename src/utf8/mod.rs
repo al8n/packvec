@@ -35,6 +35,12 @@
 //! ```
 //!
 //! ```compile_fail
+//! use packvec::{Buf, Utf8BytesMut};
+//! fn needs_buf<B: Buf>(_: B) {}
+//! needs_buf(Utf8BytesMut::new());
+//! ```
+//!
+//! ```compile_fail
 //! use packvec::{BufMut, Utf8BytesMut};
 //! fn needs_buf_mut<B: BufMut>(_: B) {}
 //! needs_buf_mut(Utf8BytesMut::new());
@@ -44,6 +50,12 @@
 //! use packvec::Utf8BytesMut;
 //! let mut s = Utf8BytesMut::new();
 //! s.extend([0xff_u8]);
+//! ```
+//!
+//! ```compile_fail
+//! use packvec::Utf8BytesMut;
+//! let mut s = Utf8BytesMut::new();
+//! s.extend([&0xff_u8]);
 //! ```
 //!
 //! ```compile_fail
@@ -100,6 +112,8 @@ mod tests;
 pub use bytes::{Utf8Bytes, Utf8BytesN, Utf8Vec};
 pub use bytes_mut::{Utf8BytesMut, Utf8BytesMutN, Utf8VecMut};
 pub use drain::Utf8Drain;
+#[doc(hidden)]
+pub use traits::__format_utf8bytes;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use traits::StrExt;
 pub use traits::{ToUtf8Bytes, Utf8Buf, Utf8BufMut};
@@ -156,6 +170,28 @@ pub(super) fn checked_char_range(
   Ok(range)
 }
 
+// A debug check of a handle's window at its two ends only: the first byte starts a character and
+// the last character is whole. The module's structure holds the invariant, so validating the whole
+// string on every access would only make loops over a string quadratic in debug builds and under
+// Miri. A window cut through a character, the likely way an edit could break the invariant, shows
+// at its ends.
+#[inline]
+pub(super) fn ends_on_char_boundaries(bytes: &[u8]) -> bool {
+  let Some(&first) = bytes.first() else {
+    return true;
+  };
+  // A continuation byte, `0b10xx_xxxx`, cannot start a character.
+  if first & 0xc0 == 0x80 {
+    return false;
+  }
+  // The last character starts in the last four bytes.
+  let tail = &bytes[bytes.len().saturating_sub(4)..];
+  match tail.iter().rposition(|&byte| byte & 0xc0 != 0x80) {
+    Some(start) => core::str::from_utf8(&tail[start..]).is_ok(),
+    None => false,
+  }
+}
+
 #[cold]
 #[inline(never)]
 #[track_caller]
@@ -183,6 +219,35 @@ pub(super) fn panic_subset_outside() -> ! {
 #[track_caller]
 pub(super) fn panic_lossy_does_not_fit() -> ! {
   panic!("lossy UTF-8 string does not fit this handle")
+}
+
+#[cfg(any(feature = "std", feature = "alloc", feature = "wasm"))]
+pub(crate) fn lossy_utf8_len(bytes: &[u8]) -> Option<usize> {
+  const REPLACEMENT_LEN: usize = '\u{FFFD}'.len_utf8();
+  let mut total = 0_usize;
+  for chunk in bytes.utf8_chunks() {
+    total = total.checked_add(chunk.valid().len())?;
+    if !chunk.invalid().is_empty() {
+      total = total.checked_add(REPLACEMENT_LEN)?;
+    }
+  }
+  if total > isize::MAX as usize {
+    return None;
+  }
+  Some(total)
+}
+
+#[cfg(any(feature = "std", feature = "alloc", feature = "wasm"))]
+pub(crate) fn write_lossy_utf8(bytes: &[u8], mut push: impl FnMut(&str)) {
+  for chunk in bytes.utf8_chunks() {
+    let valid = chunk.valid();
+    if !valid.is_empty() {
+      push(valid);
+    }
+    if !chunk.invalid().is_empty() {
+      push("\u{FFFD}");
+    }
+  }
 }
 
 const _: () = {
@@ -218,3 +283,51 @@ const _: () = {
   assert!(size_of::<Utf8BytesMutN<64>>() == size_of::<crate::BytesMutN<64>>());
   assert!(size_of::<Option<Utf8BytesMutN<64>>>() == size_of::<crate::BytesMutN<64>>());
 };
+
+// The routes by which safe code could write bytes that split a character, or move a cursor into
+// one, must not exist. Each assertion fails the build where the type implements any of the traits:
+// both impls of `AmbiguousIfImpl` then apply, and the call cannot pick one. The `compile_fail`
+// examples in this module's documentation show the same routes to a reader.
+macro_rules! assert_not_impl_any {
+  ($ty:ty: $($trait:path),+ $(,)?) => {
+    const _: fn() = || {
+      trait AmbiguousIfImpl<A> {
+        fn some_item() {}
+      }
+      impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
+      // One marker type per trait, each in its own scope, so that the impls cannot overlap.
+      $({
+        #[allow(dead_code)]
+        struct Invalid;
+        impl<T: ?Sized + $trait> AmbiguousIfImpl<Invalid> for T {}
+      })+
+      let _ = <$ty as AmbiguousIfImpl<_>>::some_item;
+    };
+  };
+}
+
+macro_rules! assert_no_byte_writes {
+  ($($ty:ty),+ $(,)?) => {
+    $(
+      assert_not_impl_any!(
+        $ty: crate::Buf,
+        crate::BufMut,
+        Extend<u8>,
+        Extend<&'static u8>,
+        AsMut<[u8]>,
+        core::borrow::BorrowMut<[u8]>,
+      );
+      #[cfg(feature = "std")]
+      assert_not_impl_any!($ty: std::io::Write);
+      #[cfg(feature = "bytes")]
+      assert_not_impl_any!($ty: ::bytes::Buf, ::bytes::BufMut);
+    )+
+  };
+}
+
+assert_no_byte_writes!(
+  Utf8Bytes,
+  Utf8BytesMut,
+  Utf8Vec<typenum::U0>,
+  Utf8VecMut<typenum::U0>,
+);

@@ -29,8 +29,13 @@ pub struct Utf8Drain<'a, S: InlineSize = DefaultSize> {
 }
 
 impl<'a, S: InlineSize> Utf8Drain<'a, S> {
+  /// # Safety
+  ///
+  /// `start <= end <= buf.len()`, and both lie on UTF-8 character boundaries of `buf`: the
+  /// guarantee of a range that `checked_char_range` returned for `buf`. The drop removes
+  /// `start..end` unchecked, and the drain holds the only borrow of `buf` until then.
   #[inline]
-  pub(super) fn new(buf: &'a mut Utf8VecMut<S>, start: usize, end: usize) -> Self {
+  pub(super) unsafe fn new(buf: &'a mut Utf8VecMut<S>, start: usize, end: usize) -> Self {
     debug_assert!(start <= end && end <= buf.len());
     debug_assert!(buf.as_str().is_char_boundary(start));
     debug_assert!(buf.as_str().is_char_boundary(end));
@@ -100,8 +105,9 @@ impl<S: InlineSize> FusedIterator for Utf8Drain<'_, S> {}
 
 impl<S: InlineSize> Drop for Utf8Drain<'_, S> {
   fn drop(&mut self) {
-    // SAFETY: `Utf8Drain::new` verified `self.start <= self.end <= self.buf.len()`
-    // at UTF-8 character boundaries, and `self.buf` stays exclusively borrowed here.
+    // SAFETY: The caller of `Utf8Drain::new` guaranteed `self.start <= self.end <=
+    // self.buf.len()` at UTF-8 character boundaries, and `self.buf` has been exclusively
+    // borrowed, unchanged, since then: the drain only reads it.
     unsafe { self.buf.remove_char_range(self.start, self.end) };
   }
 }

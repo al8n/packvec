@@ -348,7 +348,8 @@ mod tests {
           // A separate box lies outside every byte of the original allocation.
           assert!(owner.addr().wrapping_sub(base.addr()) >= capacity);
         }
-        let peer = source.slice(0..len);
+        // A clone, since an empty slice holds no storage.
+        let peer = source.clone();
         assert_eq!(owner, peer.layout.owner());
         assert_eq!(source.as_slice(), peer.as_slice());
         drop(source);

@@ -362,7 +362,8 @@ impl<T> Vec<T> {
   /// clones and subranges are gone.
   ///
   /// The owner is moved into its heap allocation before calling `AsRef::as_ref`,
-  /// so address-sensitive owners stay pinned at that address until final drop.
+  /// so, once the constructor has succeeded, an address-sensitive owner stays
+  /// pinned at that address until final drop.
   /// Available with `alloc` or `std` on targets with pointer-width atomics, or
   /// with the `extra-platforms` feature; `from_static` handles static slices
   /// without allocation. For handle budgets other than
@@ -1296,6 +1297,34 @@ impl<S: InlineSize> Vec<u8, S> {
     // SAFETY: `STATIC_OWNER` is installed only by `try_static` from a `'static` `[u8]` slice,
     // whose narrowed view (`data`, `len`) remains valid and immutable for `'static`.
     Some(unsafe { slice::from_raw_parts(self.layout.data().cast::<u8>(), len) })
+  }
+
+  /// The `bytes::Bytes` that this handle's owner stores, and this handle's window as a range of
+  /// it, when `try_from_bytes_owner` made the owner, and `None` for every other storage. A
+  /// conversion into `bytes` returns `stored.slice(range)`, a handle on the original buffer, so
+  /// that a value crossing back and forth between the two crates nests no owner.
+  #[cfg(any(feature = "bytes", feature = "async-graphql"))]
+  pub(crate) fn foreign_bytes(&self) -> Option<(&::bytes::Bytes, Range<usize>)> {
+    if self.layout.is_inline() {
+      return None;
+    }
+    #[cfg(packvec_atomic)]
+    {
+      // A two-word handle holds a vector alone, and a compact static descriptor no owner.
+      if Layout::<u8, S>::TWO_WORD_VEC || !self.layout.uses_external_owner() {
+        return None;
+      }
+      // SAFETY: This handle's external descriptor holds its owner, as `owner()` reads it, until
+      // the handle is dropped, which the borrow of `self` rules out for the result's lifetime.
+      let stored = unsafe { owner::foreign_bytes(self.layout.owner()) }?;
+      // The window lies within the slice that `try_from_bytes_owner` projected from `stored`,
+      // which no move or clone of `stored` changes. A range that did not would make `slice`
+      // panic, never read out of bounds.
+      let start = self.layout.data().addr() - stored.as_ptr().addr();
+      Some((stored, start..start + self.layout.external_len()))
+    }
+    #[cfg(not(packvec_atomic))]
+    None
   }
 
   /// The first `at` bytes as a default-budget handle on this handle's static or heap storage, or

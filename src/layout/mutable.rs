@@ -466,7 +466,7 @@ impl<T, S: InlineSize> VecMut<T, S> {
 
   // Whether the storage is this handle's own inline payload, rather than a heap window, which
   // can share its allocation with the windows split from it.
-  #[cfg(any(packvec_atomic, feature = "pyo3"))]
+  #[cfg(any(packvec_atomic, all(feature = "pyo3", feature = "std")))]
   pub(crate) fn is_inline(&self) -> bool {
     #[cfg(any(feature = "std", feature = "alloc"))]
     {
@@ -1374,6 +1374,16 @@ impl<S: InlineSize> VecMut<u8, S> {
       requested: len,
       available: Self::INLINE_CAPACITY,
     }))
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  pub(crate) fn freeze_inline_u8(mut self) -> Vec<u8, S> {
+    debug_assert!(self.storage.layout().is_inline());
+    let mut layout = mem::replace(self.storage.layout_mut(), Layout::empty_inline());
+    if layout.tag == EMPTY_WITHOUT_COPY {
+      layout = Layout::empty_inline();
+    }
+    Vec { layout }
   }
 
   /// Formats `args` into this buffer without changing its visible bytes on failure.

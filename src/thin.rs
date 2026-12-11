@@ -34,11 +34,26 @@ const _: () = {
   assert!(align_of::<usize>() >= 2);
 };
 
+/// The strong count at the start of a block's header: `AtomicUsize` for `ThinVec` and
+/// `Cell<usize>` for `LocalThinVec`.
+///
+/// Every `&self` here must borrow the count field alone, as `&(*header).count` through a raw
+/// pointer, and never come from a `&Header<C>`. Once a decrement has released a reference, another
+/// holder may free the block at once, while that `&self` is still live, even inside `decrement`.
+/// That is sound only because both count types are interior-mutable: a shared reference to
+/// interior-mutable bytes is neither `dereferenceable` for the length of a call nor protected by
+/// the aliasing model, as for the count of `Arc` (rust-lang/rust#55005). A reference that covered
+/// the header's frozen `len` would be protected while passed to a call, and freeing the block under
+/// it is undefined behaviour.
 #[cfg(any(feature = "std", feature = "alloc"))]
 trait RefCount {
   fn new(value: usize) -> Self;
   fn get(&self) -> usize;
   fn increment(&self);
+  /// Releases one strong reference and returns `true` if it was the last.
+  ///
+  /// When it returns `false`, another holder may already have freed the block, so an
+  /// implementation must not touch `self` after the read-modify-write that released the reference.
   fn decrement(&self) -> bool;
 }
 
@@ -65,6 +80,7 @@ impl RefCount for AtomicUsize {
   #[inline]
   fn decrement(&self) -> bool {
     if self.fetch_sub(1, AtomicOrdering::Release) != 1 {
+      // Another holder may free the block from here on, so `self` is not touched again.
       false
     } else {
       // Expose the acquire synchronization to tools such as ThreadSanitizer.
@@ -217,11 +233,17 @@ impl Drop for DeallocGuard {
   }
 }
 
+/// A block being filled. It owns the allocation and the elements written so far, and its drop
+/// drops those elements and frees the block, so a panic while it is filled leaks nothing.
 #[cfg(any(feature = "std", feature = "alloc"))]
 struct InitGuard<T, C> {
   ptr: NonNull<u8>,
+  /// The layout `ptr` was allocated with: `block_layout::<T, C>(len)`.
   layout: AllocLayout,
   data: *mut T,
+  /// The element count the block was allocated for.
+  len: usize,
+  /// The elements initialized so far, at the front of `data`; never more than `len`.
   written: usize,
   _count: PhantomData<C>,
 }
@@ -237,6 +259,7 @@ impl<T, C: RefCount> InitGuard<T, C> {
       ptr,
       layout,
       data,
+      len,
       written: 0,
       _count: PhantomData,
     })
@@ -244,10 +267,11 @@ impl<T, C: RefCount> InitGuard<T, C> {
 
   /// # Safety
   ///
-  /// `self.written` must be strictly less than the element count `self.layout` was allocated for.
+  /// `self.written` must be less than `self.len`.
   #[inline]
   unsafe fn push(&mut self, value: T) {
-    // SAFETY: Caller guarantees `self.written < len`, so `self.data.add(self.written)`
+    debug_assert!(self.written < self.len);
+    // SAFETY: The caller guarantees `self.written < self.len`, so `self.data.add(self.written)`
     // points to an aligned, uninitialized slot within the allocated block.
     unsafe {
       self.data.add(self.written).write(value);
@@ -255,15 +279,30 @@ impl<T, C: RefCount> InitGuard<T, C> {
     self.written += 1;
   }
 
+  /// Publishes the filled block as a handle that owns its one strong reference.
+  ///
+  /// # Panics
+  ///
+  /// Panics if fewer than `len` elements were written. The final drop frees the block with the
+  /// layout it recomputes from the header's `len`, so a block is published only full, with the
+  /// length it was allocated for. The panic drops the guard, which drops the elements written and
+  /// frees the block with the layout it was allocated with.
   #[inline]
   fn finish(self) -> ThinRaw<T> {
+    assert!(
+      self.written == self.len,
+      "a thin vector block was published before it was full"
+    );
+    debug_assert_eq!(block_layout::<T, C>(self.len), Ok(self.layout));
     let this = ManuallyDrop::new(self);
-    // SAFETY: `this.ptr` is aligned to `max(align_of::<Header<C>>(), align_of::<T>())`,
-    // so offset 0 is properly aligned for `Header<C>` and disjoint from `data[..this.written]`.
+    // SAFETY: `this.ptr` is aligned to `max(align_of::<Header<C>>(), align_of::<T>())`, so offset
+    // 0 is properly aligned for `Header<C>` and disjoint from the elements. All `len` elements are
+    // initialized, and `len` is the count the block was allocated for, from which the final drop
+    // recomputes the layout it frees the block with.
     unsafe {
       this.ptr.as_ptr().cast::<Header<C>>().write(Header {
         count: C::new(1),
-        len: this.written,
+        len: this.len,
       });
     }
     ThinRaw {
@@ -359,7 +398,9 @@ impl<T> ThinRaw<T> {
     if self.is_empty() {
       0
     } else {
-      // SAFETY: Caller guarantees `self.ptr` points to a live `Header<C>`.
+      // SAFETY: Caller guarantees `self.ptr` points to a live `Header<C>`, which the strong
+      // reference that `self` owns keeps alive during the read. The borrow covers the count field
+      // alone, as `RefCount` requires.
       unsafe { (*self.ptr.as_ptr().cast::<Header<C>>()).count.get() }
     }
   }
@@ -372,7 +413,9 @@ impl<T> ThinRaw<T> {
     if self.is_empty() {
       return Self::empty();
     }
-    // SAFETY: Caller guarantees `self.ptr` points to a live `Header<C>`.
+    // SAFETY: Caller guarantees `self.ptr` points to a live `Header<C>`, which the strong
+    // reference that `self` owns keeps alive during the increment. The borrow covers the count
+    // field alone, as `RefCount` requires.
     unsafe { (*self.ptr.as_ptr().cast::<Header<C>>()).count.increment() };
     Self {
       ptr: self.ptr,
@@ -391,15 +434,35 @@ impl<T> ThinRaw<T> {
     }
     let ptr = self.ptr;
     let is_last = {
-      // SAFETY: Caller guarantees `self` owns one strong reference to `Header<C>` at `ptr`.
+      // SAFETY: Caller guarantees `self` owns one strong reference to the `Header<C>` at `ptr`,
+      // which keeps the block alive until `decrement` releases it. From then on another holder may
+      // free the block while `count` is still live. That is sound because `count` borrows the
+      // count field alone, never the header's frozen `len`, as `RefCount` requires.
       let count = unsafe { &(*ptr.as_ptr().cast::<Header<C>>()).count };
       count.decrement()
     };
-    if !is_last {
-      return;
+    if is_last {
+      // SAFETY: The decrement released the last strong reference to the block at `ptr`, which
+      // holds `Header<C>` and its elements, so no other handle or borrow of it remains.
+      unsafe { Self::drop_slow::<C>(ptr) };
     }
-    // SAFETY: This was the last strong reference. `len` is valid for the allocated layout, and
-    // `_dealloc` frees the block even if dropping an element unwinds.
+  }
+
+  /// Drops the elements of a block and frees it, once its last strong reference is released.
+  ///
+  /// Outlined, as `drop_slow` is in std's and triomphe's `Arc` and `drop_non_singleton` in
+  /// thin-vec, so that the drop glue of a handle inlines the decrement alone.
+  ///
+  /// # Safety
+  ///
+  /// `ptr` must point to a live block initialized with `Header<C>` and its `len` elements of `T`,
+  /// and no handle to the block or borrow into it may remain.
+  #[inline(never)]
+  unsafe fn drop_slow<C>(ptr: NonNull<()>) {
+    // SAFETY: The caller guarantees a live, initialized block that nothing else references. The
+    // header's `len` is the count the block was allocated for, the only value that
+    // `InitGuard::finish` and `try_from_vec` write there, so `block_layout` recomputes the layout
+    // the block was allocated with. `_dealloc` frees the block even if dropping an element unwinds.
     unsafe {
       let len = (*ptr.as_ptr().cast::<Header<C>>()).len;
       let layout = block_layout::<T, C>(len).expect("allocated block layout is valid");
@@ -437,6 +500,9 @@ impl<T> ThinRaw<T> {
     I: ExactSizeIterator<Item = T>,
   {
     if len == 0 {
+      if iter.next().is_some() {
+        panic!("ExactSizeIterator yielded more elements than reported");
+      }
       return Ok(Self::empty());
     }
     let mut guard = InitGuard::<T, C>::new(len)?;
@@ -448,6 +514,13 @@ impl<T> ThinRaw<T> {
       // SAFETY: Loop runs at most `len` times, so `guard.written < len`.
       unsafe { guard.push(item) };
     }
+    // As in triomphe's `from_header_and_iter`. The guard still owns the block, so dropping it
+    // drops the `len` elements written and frees the block before the panic.
+    if iter.next().is_some() {
+      drop(guard);
+      panic!("ExactSizeIterator yielded more elements than reported");
+    }
+    drop(iter);
     Ok(guard.finish())
   }
 
@@ -484,18 +557,27 @@ impl<T> ThinRaw<T> {
       }
       vec.push(item);
     }
-    Self::try_from_vec::<C>(vec)
+    Self::try_from_vec::<C>(vec).map_err(|(_, error)| error)
   }
 
-  fn try_from_vec<C: RefCount>(mut values: StdVec<T>) -> Result<Self, TryReserveError> {
+  /// Moves the elements of `values` into a new block, or hands `values` back unchanged with the
+  /// reason the block could not be allocated.
+  fn try_from_vec<C: RefCount>(
+    mut values: StdVec<T>,
+  ) -> Result<Self, (StdVec<T>, TryReserveError)> {
     let len = values.len();
     if len == 0 {
       return Ok(Self::empty());
     }
-    let (ptr, _layout) = try_alloc_block::<T, C>(len)?;
+    let (ptr, _layout) = match try_alloc_block::<T, C>(len) {
+      Ok(block) => block,
+      Err(error) => return Err((values, error)),
+    };
     // SAFETY: `ptr` is aligned for `Header<C>` at offset 0 and for `[T; len]` at
-    // `data_offset::<T, C>()`. `values.as_ptr()` and `data` are disjoint, and `set_len(0)`
-    // transfers ownership of all `len` elements without double-dropping them.
+    // `data_offset::<T, C>()`. The header's `len` is the count the block was allocated for, from
+    // which the final drop recomputes the layout it frees the block with. `values.as_ptr()` and
+    // `data` are disjoint, and `set_len(0)` transfers ownership of all `len` elements without
+    // double-dropping them.
     unsafe {
       ptr.as_ptr().cast::<Header<C>>().write(Header {
         count: C::new(1),
@@ -513,6 +595,11 @@ impl<T> ThinRaw<T> {
 }
 
 /// A compact, reference-counted, immutable slice backed by a single-word thin pointer.
+///
+/// It is a thin `Arc<[T]>`, not the vector of the same name in the `thin-vec` crate:
+/// `thin_vec::ThinVec` grows, is owned by one handle that mutates it in place, and copies its
+/// elements on `clone`. A `ThinVec` is immutable and shared: its elements are fixed when it is
+/// built, and `clone` adds a reference to the same allocation.
 ///
 /// - Occupies a single pointer word (`size_of::<ThinVec<T>>() == size_of::<usize>()`).
 /// - Preserves null-pointer niche optimization (`size_of::<Option<ThinVec<T>>>() == size_of::<usize>()`).
@@ -655,6 +742,11 @@ impl<T> ThinVec<T> {
 
 #[cfg(packvec_atomic)]
 impl<T> ThinVec<T> {
+  // The most elements that one block holds, `isize::MAX` bytes with its header: deserialization
+  // refuses a longer sequence.
+  #[cfg(feature = "serde")]
+  pub(crate) const MAX_LEN: usize = max_block_elements::<T, AtomicUsize>();
+
   /// Creates a `ThinVec` by cloning the elements of `values`.
   ///
   /// Returns an empty handle without allocating when `values` is empty.
@@ -701,7 +793,9 @@ impl<T> ThinVec<T> {
   ///
   /// # Panics
   ///
-  /// Panics if a misbehaving `ExactSizeIterator` yields fewer elements than it reported.
+  /// Panics if the iterator yields fewer or more elements than its `len()` reported, a logic error
+  /// in its `ExactSizeIterator` implementation. The elements it yielded are dropped, and the
+  /// allocation is freed.
   pub fn try_from_exact_iter<I>(iter: I) -> Result<Self, TryReserveError>
   where
     I: IntoIterator<Item = T>,
@@ -718,9 +812,10 @@ impl<T> ThinVec<T> {
   ///
   /// # Panics
   ///
-  /// Panics if the block layout overflows `isize::MAX` or if a misbehaving `ExactSizeIterator`
-  /// yields fewer elements than it reported. Allocation failure invokes the global allocation
-  /// error handler. [`Self::try_from_exact_iter`] returns capacity and allocation errors instead.
+  /// Panics if the block layout overflows `isize::MAX`, or if the iterator yields fewer or more
+  /// elements than its `len()` reported, a logic error in its `ExactSizeIterator` implementation.
+  /// Allocation failure invokes the global allocation error handler.
+  /// [`Self::try_from_exact_iter`] returns capacity and allocation errors instead.
   #[track_caller]
   pub fn from_exact_iter<I>(iter: I) -> Self
   where
@@ -754,11 +849,10 @@ impl<T> ThinVec<T> {
   ///
   /// # Errors
   ///
-  /// Returns [`TryReserveError::CapacityOverflow`] if the block layout exceeds `isize::MAX`
-  /// bytes or `values.len() > isize::MAX`, or [`TryReserveError::AllocError`] if allocation
-  /// fails.
-  pub fn try_from_vec(values: StdVec<T>) -> Result<Self, TryReserveError> {
-    ThinRaw::try_from_vec::<AtomicUsize>(values).map(|raw| Self { raw })
+  /// Returns `values` unchanged, with all its elements, if the block layout exceeds `isize::MAX`
+  /// bytes or `values.len() > isize::MAX`, or if allocation fails.
+  pub fn try_from_vec(values: StdVec<T>) -> Result<Self, StdVec<T>> {
+    Self::try_from_vec_inner(values).map_err(|(values, _)| values)
   }
 
   /// Moves the elements of a `Box<[T]>` into a tightly packed `ThinVec<T>`.
@@ -767,12 +861,16 @@ impl<T> ThinVec<T> {
   ///
   /// # Errors
   ///
-  /// Returns [`TryReserveError::CapacityOverflow`] if the block layout exceeds `isize::MAX`
-  /// bytes or `values.len() > isize::MAX`, or [`TryReserveError::AllocError`] if allocation
-  /// fails.
+  /// Returns `values` unchanged, with all its elements, if the block layout exceeds `isize::MAX`
+  /// bytes or `values.len() > isize::MAX`, or if allocation fails.
   #[inline]
-  pub fn try_from_boxed_slice(values: Box<[T]>) -> Result<Self, TryReserveError> {
-    Self::try_from_vec(values.into_vec())
+  pub fn try_from_boxed_slice(values: Box<[T]>) -> Result<Self, Box<[T]>> {
+    Self::try_from_vec(values.into_vec()).map_err(StdVec::into_boxed_slice)
+  }
+
+  // `try_from_vec`, with the reason it refused the vector, which `From<Vec<T>>` reports.
+  fn try_from_vec_inner(values: StdVec<T>) -> Result<Self, (StdVec<T>, TryReserveError)> {
+    ThinRaw::try_from_vec::<AtomicUsize>(values).map(|raw| Self { raw })
   }
 }
 
@@ -845,6 +943,11 @@ impl<T> Unpin for LocalThinVec<T> {}
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl<T> LocalThinVec<T> {
+  // The most elements that one block holds, `isize::MAX` bytes with its header: deserialization
+  // refuses a longer sequence.
+  #[cfg(feature = "serde")]
+  pub(crate) const MAX_LEN: usize = max_block_elements::<T, Cell<usize>>();
+
   /// Creates an empty `LocalThinVec` without allocating.
   #[inline]
   pub const fn empty() -> Self {
@@ -957,7 +1060,9 @@ impl<T> LocalThinVec<T> {
   ///
   /// # Panics
   ///
-  /// Panics if a misbehaving `ExactSizeIterator` yields fewer elements than it reported.
+  /// Panics if the iterator yields fewer or more elements than its `len()` reported, a logic error
+  /// in its `ExactSizeIterator` implementation. The elements it yielded are dropped, and the
+  /// allocation is freed.
   pub fn try_from_exact_iter<I>(iter: I) -> Result<Self, TryReserveError>
   where
     I: IntoIterator<Item = T>,
@@ -977,9 +1082,10 @@ impl<T> LocalThinVec<T> {
   ///
   /// # Panics
   ///
-  /// Panics if the block layout overflows `isize::MAX` or if a misbehaving `ExactSizeIterator`
-  /// yields fewer elements than it reported. Allocation failure invokes the global allocation
-  /// error handler. [`Self::try_from_exact_iter`] returns capacity and allocation errors instead.
+  /// Panics if the block layout overflows `isize::MAX`, or if the iterator yields fewer or more
+  /// elements than its `len()` reported, a logic error in its `ExactSizeIterator` implementation.
+  /// Allocation failure invokes the global allocation error handler.
+  /// [`Self::try_from_exact_iter`] returns capacity and allocation errors instead.
   #[track_caller]
   pub fn from_exact_iter<I>(iter: I) -> Self
   where
@@ -1019,14 +1125,10 @@ impl<T> LocalThinVec<T> {
   ///
   /// # Errors
   ///
-  /// Returns [`TryReserveError::CapacityOverflow`] if the block layout exceeds `isize::MAX`
-  /// bytes or `values.len() > isize::MAX`, or [`TryReserveError::AllocError`] if allocation
-  /// fails.
-  pub fn try_from_vec(values: StdVec<T>) -> Result<Self, TryReserveError> {
-    ThinRaw::try_from_vec::<Cell<usize>>(values).map(|raw| Self {
-      raw,
-      _local: PhantomData,
-    })
+  /// Returns `values` unchanged, with all its elements, if the block layout exceeds `isize::MAX`
+  /// bytes or `values.len() > isize::MAX`, or if allocation fails.
+  pub fn try_from_vec(values: StdVec<T>) -> Result<Self, StdVec<T>> {
+    Self::try_from_vec_inner(values).map_err(|(values, _)| values)
   }
 
   /// Moves the elements of a `Box<[T]>` into a tightly packed `LocalThinVec<T>`.
@@ -1035,12 +1137,19 @@ impl<T> LocalThinVec<T> {
   ///
   /// # Errors
   ///
-  /// Returns [`TryReserveError::CapacityOverflow`] if the block layout exceeds `isize::MAX`
-  /// bytes or `values.len() > isize::MAX`, or [`TryReserveError::AllocError`] if allocation
-  /// fails.
+  /// Returns `values` unchanged, with all its elements, if the block layout exceeds `isize::MAX`
+  /// bytes or `values.len() > isize::MAX`, or if allocation fails.
   #[inline]
-  pub fn try_from_boxed_slice(values: Box<[T]>) -> Result<Self, TryReserveError> {
-    Self::try_from_vec(values.into_vec())
+  pub fn try_from_boxed_slice(values: Box<[T]>) -> Result<Self, Box<[T]>> {
+    Self::try_from_vec(values.into_vec()).map_err(StdVec::into_boxed_slice)
+  }
+
+  // `try_from_vec`, with the reason it refused the vector, which `From<Vec<T>>` reports.
+  fn try_from_vec_inner(values: StdVec<T>) -> Result<Self, (StdVec<T>, TryReserveError)> {
+    ThinRaw::try_from_vec::<Cell<usize>>(values).map(|raw| Self {
+      raw,
+      _local: PhantomData,
+    })
   }
 }
 
@@ -1273,9 +1382,9 @@ macro_rules! thin_conversions {
       #[track_caller]
       fn from(values: StdVec<T>) -> Self {
         let len = values.len();
-        match Self::try_from_vec(values) {
+        match Self::try_from_vec_inner(values) {
           Ok(thin) => thin,
-          Err(error) => allocation_failed::<T, $count>(len, error),
+          Err((_, error)) => allocation_failed::<T, $count>(len, error),
         }
       }
     }
@@ -1342,16 +1451,17 @@ impl<T: Send + Sync + 'static> From<ThinVec<T>> for crate::Vec<T> {
   }
 }
 
+/// Keeps the thin vector as the owner of a [`LocalVec`](crate::LocalVec), whatever its length.
+///
+/// The conversion allocates one owner block and copies no element. The result is backed by a
+/// custom owner, so [`try_into_original_rc`](crate::LocalVec::try_into_original_rc) returns it
+/// back as `Err`.
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl<T: 'static> From<LocalThinVec<T>> for crate::LocalVec<T> {
   #[inline]
   fn from(thin: LocalThinVec<T>) -> Self {
-    if thin.is_empty() {
-      let empty: Rc<[T]> = Rc::new([]);
-      Self::from_rc(empty)
-    } else {
-      Self::from_owner(thin)
-    }
+    // A thin vector holds at most `isize::MAX` elements, so `from_owner` cannot panic.
+    Self::from_owner(thin)
   }
 }
 

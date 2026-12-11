@@ -21,6 +21,21 @@ pub(super) struct StorageVtable<T> {
   // A recoverable ZST window stores a logical slot offset in the data word.
   // This callback supplies its real, aligned data pointer for a public borrow.
   pub(super) zst_base: Option<ZstBase>,
+  // The kind of foreign handle a managed owner stores, which a conversion back
+  // to that handle's crate takes out instead of wrapping again. One table sets
+  // it, `Managed::<u8, bytes::Bytes>::BYTES_OPS`, and `foreign_bytes` trusts
+  // that alone: a data field, because two uses of one constant need not share
+  // an address, so comparing table addresses would prove nothing.
+  #[cfg(any(feature = "bytes", feature = "async-graphql"))]
+  foreign: Option<ForeignOwner>,
+}
+
+// The foreign handles a managed owner can be marked as holding.
+#[cfg(any(feature = "bytes", feature = "async-graphql"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ForeignOwner {
+  // A `bytes::Bytes`, stored as `Managed<u8, bytes::Bytes>`.
+  BytesBytes,
 }
 
 impl<T> StorageVtable<T> {
@@ -31,6 +46,8 @@ impl<T> StorageVtable<T> {
     is_unique: |_| false,
     drop: |_| {},
     zst_base: None,
+    #[cfg(any(feature = "bytes", feature = "async-graphql"))]
+    foreign: None,
   };
 
   const VECTOR: Self = Self {
@@ -46,6 +63,8 @@ impl<T> StorageVtable<T> {
       // SAFETY: ZST vectors always use a live direct vector header.
       unsafe { (*owner.cast::<VecHeader<T>>()).base.cast() }
     }),
+    #[cfg(any(feature = "bytes", feature = "async-graphql"))]
+    foreign: None,
   };
 }
 
@@ -100,6 +119,21 @@ impl<T> Managed<T, Window<T>> {
           .cast()
       }
     }),
+    #[cfg(any(feature = "bytes", feature = "async-graphql"))]
+    foreign: None,
+  };
+}
+
+#[cfg(any(feature = "bytes", feature = "async-graphql"))]
+impl Managed<u8, ::bytes::Bytes> {
+  // The only table whose `foreign` is set. It behaves as `OPAQUE_OPS` does for
+  // this owner type. `Vec::try_from_bytes_owner` is the one place that stores
+  // it, in the `ops` of an `Arc<Managed<u8, bytes::Bytes>>`.
+  const BYTES_OPS: *const StorageVtable<u8> = &StorageVtable {
+    clone: retain_tagged::<u8, ::bytes::Bytes>,
+    drop: release_tagged::<u8, ::bytes::Bytes>,
+    foreign: Some(ForeignOwner::BytesBytes),
+    ..StorageVtable::<u8>::STATIC
   };
 }
 
@@ -126,6 +160,40 @@ pub(super) unsafe fn managed_operations<'a, T>(owner: *const ()) -> &'a StorageV
   // SAFETY: The caller excludes all geometry markers, static and direct owners.
   // Untagging recovers the live Managed<T, O> whose first field holds its table.
   unsafe { &**untag(owner).cast::<*const StorageVtable<T>>() }
+}
+
+/// The `bytes::Bytes` that `owner` stores, where its table is
+/// `Managed::<u8, bytes::Bytes>::BYTES_OPS`, and `None` for every other owner.
+///
+/// # Safety
+///
+/// `owner` must be the owner word of a live external descriptor of `u8`, read
+/// as `operations` requires, and that descriptor's reference to it must
+/// outlive `'a`.
+#[cfg(any(feature = "bytes", feature = "async-graphql"))]
+pub(super) unsafe fn foreign_bytes<'a>(owner: *const ()) -> Option<&'a ::bytes::Bytes> {
+  // SAFETY: The caller's: a live external descriptor of `u8`. `operations`
+  // gives a vector or static owner a table in constant storage, whose marker
+  // is `None`, and reads a managed owner's table from its first field.
+  let ops = unsafe { operations::<u8>(owner) };
+  if ops.foreign != Some(ForeignOwner::BytesBytes) {
+    return None;
+  }
+  // SAFETY: `operations` returns a constant table, whose marker is `None`, for
+  // every owner but a managed one, and for a managed one the table in the
+  // `ops` field of the `Managed` it points to. `BytesBytes` is set by one table
+  // alone, `BYTES_OPS`, and the one `Managed` construction that stores it is
+  // `Vec::try_from_bytes_owner`'s `Arc<Managed<u8, bytes::Bytes>>`, whose
+  // tagged pointer becomes the owner; no `ops` field changes after that. So
+  // this owner is such an `Arc`, and untagging gives its value pointer, with
+  // the provenance `into_owner` kept. The caller's descriptor holds a strong
+  // reference until after `'a`, so the value is not dropped before then.
+  // Nothing takes `&mut` to the value before its drop, and `bytes::Bytes` is
+  // `Sync`, so this shared borrow may overlap another handle's on another
+  // thread. A clone through it may publish `bytes`' shared form in the value's
+  // own atomic word, which a shared borrow allows; the bytes stay where the
+  // projection found them.
+  Some(unsafe { &(*untag(owner).cast::<Managed<u8, ::bytes::Bytes>>()).value })
 }
 
 // The caller has excluded raw markers. Retain a direct std::vec::Vec reference without
@@ -321,13 +389,20 @@ impl<T, S: InlineSize> Vec<T, S> {
     if !super::Layout::<T, S>::FITS_EXTERNAL {
       return Err(owner);
     }
-    let managed = Arc::new(Managed {
+    // Once projected, an opaque owner's value is never accessed again until
+    // final drop. Even a Send, !Sync owner may therefore back concurrent
+    // readers of Sync elements.
+    Self::adopt_managed(Arc::new(Managed {
       ops: Managed::<T, O>::OPAQUE_OPS,
       value: owner,
-    });
-    // Project only after the owner reaches its stable address. Once projected
-    // its value is never accessed again until final drop. Even a Send, !Sync
-    // owner may therefore back concurrent readers of Sync elements.
+    }))
+  }
+
+  // Projects the owner's slice once its value reaches its stable address and
+  // stores the tagged owner, or hands the owner back where the slice is longer
+  // than a descriptor holds. The caller has checked `FITS_EXTERNAL`.
+  #[inline]
+  fn adopt_managed<O: AsRef<[T]>>(managed: Arc<Managed<T, O>>) -> Result<Self, O> {
     let values = managed.value.as_ref();
     let Some(mut layout) =
       super::Layout::try_external(values.as_ptr(), core::ptr::null(), values.len())
@@ -342,7 +417,39 @@ impl<T, S: InlineSize> Vec<T, S> {
     layout.external_prefix_mut().owner = Managed::into_owner(managed);
     Ok(Self { layout })
   }
+}
 
+#[cfg(any(feature = "bytes", feature = "async-graphql"))]
+impl<S: InlineSize> Vec<u8, S> {
+  /// Adopts a `bytes::Bytes` as `try_from_owner` does, under the one owner
+  /// table that marks it as a `bytes::Bytes`. `foreign_bytes` finds it again
+  /// there, so a conversion back to `bytes` returns a slice of this value
+  /// instead of wrapping the handle in a second owner. Returns the value where
+  /// the budget cannot hold an external descriptor.
+  pub(crate) fn try_from_bytes_owner(owner: ::bytes::Bytes) -> Result<Self, ::bytes::Bytes> {
+    if !super::Layout::<u8, S>::FITS_EXTERNAL {
+      return Err(owner);
+    }
+    // The type is spelled out: `foreign_bytes` casts an owner whose table is
+    // `BYTES_OPS` to exactly this `Managed`.
+    Self::adopt_managed(Arc::new(Managed::<u8, ::bytes::Bytes> {
+      ops: Managed::<u8, ::bytes::Bytes>::BYTES_OPS,
+      value: owner,
+    }))
+  }
+}
+
+#[cfg(feature = "bytes")]
+impl Vec<u8> {
+  /// `try_from_bytes_owner` at the default budget, which holds an external
+  /// descriptor and every length a `bytes::Bytes` can have.
+  pub(crate) fn from_bytes_owner(owner: ::bytes::Bytes) -> Self {
+    Self::try_from_bytes_owner(owner)
+      .unwrap_or_else(|_| unreachable!("a default handle holds any bytes::Bytes"))
+  }
+}
+
+impl<T, S: InlineSize> Vec<T, S> {
   #[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
   fn try_from_byte_owner_with<O>(
     owner: O,
@@ -370,11 +477,12 @@ impl<T, S: InlineSize> Vec<T, S> {
     });
     // Project only after the owner reaches its stable address. Once projected,
     // its value is never accessed again until final drop.
-    let result = match cast(managed.value.as_ref()) {
-      Ok(values) => super::Layout::try_external(values.as_ptr(), core::ptr::null(), values.len())
-        .ok_or(crate::error::ByteOwnerErrorKind::LengthOverflow),
-      Err(kind) => Err(kind),
-    };
+    let result = cast(managed.value.as_ref()).map(|values| {
+      // The budget holds an external descriptor, checked above, and a slice of nonzero-sized
+      // elements cast from bytes has at most `isize::MAX` of them.
+      super::Layout::try_external(values.as_ptr(), core::ptr::null(), values.len())
+        .expect("a cast slice fits an external descriptor")
+    });
     match result {
       Ok(mut layout) => {
         layout.external_prefix_mut().owner = Managed::into_owner(managed);
@@ -394,12 +502,16 @@ impl<T, S: InlineSize> Vec<T, S> {
   /// and keeps the owner alive until the last handle or subrange drops.
   ///
   /// The byte slice is borrowed once after the owner reaches its final address.
-  /// Returns [`ByteOwnerError`](crate::ByteOwnerError) carrying the untouched
-  /// owner if the handle budget is smaller than three machine words, `T` is
-  /// zero-sized, the byte pointer is misaligned for `T`, the byte length is not
-  /// a multiple of `size_of::<T>()`, or the resulting element count exceeds
-  /// `isize::MAX`. Unlike [`Self::try_from_owner`], this supports backing buffers
-  /// that expose raw bytes without implementing `AsRef<[T]>`.
+  /// Unlike [`Self::try_from_owner`], this supports backing buffers that expose
+  /// raw bytes without implementing `AsRef<[T]>`. The elements are read in the
+  /// target's byte order; bytes meant to be read on targets of either byte order
+  /// want `try_from_zerocopy_owner` with the types of `zerocopy::byteorder`.
+  ///
+  /// The owner's bytes must already be aligned for `T`. A mapping of a whole
+  /// file starts on a page boundary, while a `std::vec::Vec<u8>` is aligned only
+  /// as far as its allocator happens to align it, and an empty one is refused as
+  /// misaligned for any `T` whose alignment is above 1, as bytemuck and zerocopy
+  /// refuse its dangling pointer.
   ///
   /// ```no_run
   /// # #[cfg(all(feature = "std", any(unix, windows)))]
@@ -417,6 +529,15 @@ impl<T, S: InlineSize> Vec<T, S> {
   /// # #[cfg(all(feature = "std", any(unix, windows)))]
   /// # let _ = run;
   /// ```
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ByteOwnerError`](crate::ByteOwnerError), which hands the owner
+  /// back, if the handle budget is smaller than three machine words, `T` is
+  /// zero-sized, the byte pointer is misaligned for `T`, or the byte length is
+  /// not a multiple of `size_of::<T>()`. For the last two the owner has been
+  /// moved to the heap, borrowed once through `as_ref` there, and moved back
+  /// out; for the first two it was never borrowed.
   #[cfg(feature = "bytemuck")]
   #[cfg_attr(docsrs, doc(cfg(all(packvec_atomic, feature = "bytemuck"))))]
   pub fn try_from_bytemuck_owner<O>(owner: O) -> Result<Self, crate::error::ByteOwnerError<O>>
@@ -427,22 +548,33 @@ impl<T, S: InlineSize> Vec<T, S> {
     Self::try_from_byte_owner_with(owner, crate::error::cast_bytemuck_bytes::<T>)
   }
 
-  /// Reinterprets a byte owner's slice as `[T]` using [`zerocopy::FromBytes`]
-  /// and [`zerocopy::Immutable`], keeping the owner alive until the last
-  /// handle or subrange drops.
+  /// Reinterprets a byte owner's slice as `[T]` using [`zerocopy::FromBytes`],
+  /// [`zerocopy::Immutable`] and [`zerocopy::KnownLayout`], keeping the owner
+  /// alive until the last handle or subrange drops.
   ///
   /// The byte slice is borrowed once after the owner reaches its final address.
-  /// Returns [`ByteOwnerError`](crate::ByteOwnerError) carrying the untouched
-  /// owner if the handle budget is smaller than three machine words, `T` is
-  /// zero-sized, the byte pointer is misaligned for `T`, the byte length is not
-  /// a multiple of `size_of::<T>()`, or the resulting element count exceeds
-  /// `isize::MAX`. Endianness-aware unaligned types from `zerocopy::byteorder`
-  /// are accepted with single-byte alignment.
+  /// Endianness-aware unaligned types from `zerocopy::byteorder` are accepted
+  /// with single-byte alignment.
+  ///
+  /// The owner's bytes must already be aligned for `T`. A mapping of a whole
+  /// file starts on a page boundary, while a `std::vec::Vec<u8>` is aligned only
+  /// as far as its allocator happens to align it, and an empty one is refused as
+  /// misaligned for any `T` whose alignment is above 1, as bytemuck and zerocopy
+  /// refuse its dangling pointer.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ByteOwnerError`](crate::ByteOwnerError), which hands the owner
+  /// back, if the handle budget is smaller than three machine words, `T` is
+  /// zero-sized, the byte pointer is misaligned for `T`, or the byte length is
+  /// not a multiple of `size_of::<T>()`. For the last two the owner has been
+  /// moved to the heap, borrowed once through `as_ref` there, and moved back
+  /// out; for the first two it was never borrowed.
   #[cfg(feature = "zerocopy")]
   #[cfg_attr(docsrs, doc(cfg(all(packvec_atomic, feature = "zerocopy"))))]
   pub fn try_from_zerocopy_owner<O>(owner: O) -> Result<Self, crate::error::ByteOwnerError<O>>
   where
-    T: zerocopy::FromBytes + zerocopy::Immutable + Sync,
+    T: zerocopy::FromBytes + zerocopy::Immutable + zerocopy::KnownLayout + Sync,
     O: AsRef<[u8]> + Send + 'static,
   {
     Self::try_from_byte_owner_with(owner, crate::error::cast_zerocopy_bytes::<T>)
