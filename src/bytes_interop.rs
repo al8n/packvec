@@ -1,4 +1,4 @@
-//! Interoperability with `bytes` 1.12: direct trait implementations and zero-copy conversions.
+//! Interoperability with `bytes` 1.12.2: direct trait implementations and zero-copy conversions.
 
 #[cfg(feature = "std")]
 use std::io::IoSlice;
@@ -9,7 +9,7 @@ use crate::{
 };
 #[cfg(packvec_atomic)]
 use crate::{Bytes, BytesMut, FromUtf8Error, Utf8Bytes, Utf8BytesMut};
-use crate::{Utf8Vec, compat::FromBytes};
+use crate::{Utf8Vec, compat::BytesBuf};
 
 /// Converts `bytes::TryGetError` into [`TryGetError`].
 impl From<bytes::TryGetError> for TryGetError {
@@ -36,9 +36,12 @@ impl From<TryGetError> for bytes::TryGetError {
 /// Converts any [`Vec<u8, S>`](Vec) into `bytes::Bytes`, adopting static and heap storage without
 /// copying.
 ///
-/// Empty handles produce `bytes::Bytes::new()` without allocating. Static and heap windows
-/// transfer into the default layout without copying and wrap the handle as an owner in
-/// `bytes::Bytes`. Inline handles copy their bytes.
+/// Empty handles produce `bytes::Bytes::new()` without allocating. A static window becomes
+/// `bytes::Bytes::from_static` of its slice and wraps nothing. A window on a `bytes::Bytes` that
+/// this crate adopted becomes a slice of that `bytes::Bytes` and wraps nothing either, so a value
+/// that crosses back and forth between the two crates nests no owner. Any other heap window moves
+/// into the default layout without copying and becomes the owner of a `bytes::Bytes`. Inline
+/// handles copy their bytes.
 impl<S: InlineSize> From<Vec<u8, S>> for bytes::Bytes {
   #[inline]
   fn from(value: Vec<u8, S>) -> Self {
@@ -48,6 +51,9 @@ impl<S: InlineSize> From<Vec<u8, S>> for bytes::Bytes {
     if let Some(slice) = value.as_static_slice() {
       return Self::from_static(slice);
     }
+    if let Some((stored, range)) = value.foreign_bytes() {
+      return stored.slice(range);
+    }
     match value.try_into_default() {
       Ok(bytes) => Self::from_owner(bytes),
       Err(inline) => Self::copy_from_slice(&inline),
@@ -55,35 +61,38 @@ impl<S: InlineSize> From<Vec<u8, S>> for bytes::Bytes {
   }
 }
 
-/// Converts `bytes::Bytes` into [`Bytes`] without copying.
+/// Converts `bytes::Bytes` into [`Bytes`].
 ///
-/// Empty values produce [`Bytes::new()`](Vec::new) without allocating. Non-empty values wrap
-/// the `bytes::Bytes` handle via [`Bytes::from_owner`](Vec::from_owner), preserving the backing
-/// memory address and keeping it pinned until the final clone drops.
+/// A value that fits inline, an empty one included, is copied inline, as the crate's own
+/// `copy_to_bytes` copies a short frame, and the `bytes::Bytes` is released. A longer value is
+/// adopted without copying, as [`Bytes::from_owner`](Vec::from_owner) adopts an owner, preserving
+/// the backing memory address and keeping it pinned until the final clone drops. The conversion
+/// back into `bytes::Bytes` returns a slice of the adopted value instead of wrapping it again.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
 impl From<bytes::Bytes> for Bytes {
   #[inline]
   fn from(value: bytes::Bytes) -> Self {
-    if value.is_empty() {
-      return Self::new();
+    match Self::try_from_slice(&value) {
+      Some(inline) => inline,
+      None => Self::from_bytes_owner(value),
     }
-    Self::from_owner(value)
   }
 }
 
-/// Freezes `bytes::BytesMut` and adopts it into [`Bytes`] without copying.
+/// Converts `bytes::BytesMut` into [`Bytes`].
 ///
-/// Empty buffers produce [`Bytes::new()`](Vec::new) without freezing or allocating.
+/// A buffer that fits inline, an empty one included, is copied inline without freezing it. A
+/// longer buffer is frozen and adopted without copying, as `From<bytes::Bytes>` adopts.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
 impl From<bytes::BytesMut> for Bytes {
   #[inline]
   fn from(value: bytes::BytesMut) -> Self {
-    if value.is_empty() {
-      return Self::new();
+    match Self::try_from_slice(&value) {
+      Some(inline) => inline,
+      None => Self::from_bytes_owner(value.freeze()),
     }
-    Self::from(value.freeze())
   }
 }
 
@@ -121,7 +130,8 @@ impl From<Utf8BytesMut> for bytes::Bytes {
   }
 }
 
-/// Validates and adopts `bytes::Bytes` as [`Utf8Bytes`] without copying.
+/// Validates `bytes::Bytes` as UTF-8 and converts it as `From<bytes::Bytes>` for [`Bytes`] does:
+/// a value that fits inline is copied, and a longer one is adopted without copying.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
 impl TryFrom<bytes::Bytes> for Utf8Bytes {
@@ -132,13 +142,18 @@ impl TryFrom<bytes::Bytes> for Utf8Bytes {
     if let Err(error) = crate::utf8::validate_utf8(value.as_ref()) {
       return Err(FromUtf8Error::new(value, error));
     }
-    // SAFETY: `value.as_ref()` was just validated as UTF-8, and `Bytes::from` adopts those
-    // exact bytes without modifying them.
+    // SAFETY: `value.as_ref()` was just validated as UTF-8, and `Bytes::from` holds exactly those
+    // bytes. It copies a value that fits inline from that same slice. It adopts a longer one
+    // through `from_bytes_owner`, which borrows the value through `AsRef` once more after moving it
+    // into its block: `bytes::Bytes::as_ref` is the slice of the storage the value points to,
+    // which a move does not change, so it returns the bytes validated above.
     Ok(unsafe { Self::from_utf8_unchecked(Bytes::from(value)) })
   }
 }
 
-/// Validates, freezes, and adopts `bytes::BytesMut` as [`Utf8Bytes`] without copying.
+/// Validates `bytes::BytesMut` as UTF-8 and converts it as `From<bytes::BytesMut>` for [`Bytes`]
+/// does: a buffer that fits inline is copied, and a longer one is frozen and adopted without
+/// copying.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
 impl TryFrom<bytes::BytesMut> for Utf8Bytes {
@@ -149,8 +164,10 @@ impl TryFrom<bytes::BytesMut> for Utf8Bytes {
     if let Err(error) = crate::utf8::validate_utf8(value.as_ref()) {
       return Err(FromUtf8Error::new(value, error));
     }
-    // SAFETY: `value.as_ref()` was just validated as UTF-8, and `Bytes::from` freezes and
-    // adopts those exact bytes without modifying them.
+    // SAFETY: `value.as_ref()` was just validated as UTF-8, and `Bytes::from` holds exactly those
+    // bytes. It copies a buffer that fits inline from that same slice. It freezes a longer one,
+    // and `freeze` keeps the visible bytes in both of `bytes::BytesMut`'s representations, and then
+    // adopts the frozen value as `TryFrom<bytes::Bytes>` above does.
     Ok(unsafe { Self::from_utf8_unchecked(Bytes::from(value)) })
   }
 }
@@ -335,7 +352,7 @@ unsafe impl<S: InlineSize> bytes::BufMut for VecMut<u8, S> {
   where
     Self: Sized,
   {
-    <Self as BufMut>::put(self, FromBytes::new(src))
+    <Self as BufMut>::put(self, BytesBuf::new(src))
   }
 
   #[inline]
@@ -371,12 +388,6 @@ impl Buf for bytes::Bytes {
     bytes::Buf::chunk(self)
   }
 
-  #[cfg(feature = "std")]
-  #[inline]
-  fn chunks_vectored<'a>(&'a self, dst: &mut [IoSlice<'a>]) -> usize {
-    bytes::Buf::chunks_vectored(self, dst)
-  }
-
   #[inline]
   fn advance(&mut self, cnt: usize) {
     bytes::Buf::advance(self, cnt)
@@ -411,16 +422,15 @@ impl Buf for bytes::Bytes {
     if len == 0 {
       return Ok(crate::Bytes::new());
     }
+    // A frame past the inline capacity shares the buffer. A shorter one is copied inline, as the
+    // crate's own `copy_to_bytes` copies it, which also covers a build without shared ownership.
     #[cfg(packvec_atomic)]
-    {
-      Ok(crate::Bytes::from(self.split_to(len)))
+    if len > crate::Bytes::INLINE_CAPACITY {
+      return Ok(crate::Bytes::from_bytes_owner(self.split_to(len)));
     }
-    #[cfg(not(packvec_atomic))]
-    {
-      let copy = crate::Bytes::try_copy_from_slice(&self[..len])?;
-      bytes::Buf::advance(self, len);
-      Ok(copy)
-    }
+    let copy = crate::Bytes::try_copy_from_slice(&self[..len])?;
+    bytes::Buf::advance(self, len);
+    Ok(copy)
   }
 }
 
@@ -436,12 +446,6 @@ impl Buf for bytes::BytesMut {
     bytes::Buf::chunk(self)
   }
 
-  #[cfg(feature = "std")]
-  #[inline]
-  fn chunks_vectored<'a>(&'a self, dst: &mut [IoSlice<'a>]) -> usize {
-    bytes::Buf::chunks_vectored(self, dst)
-  }
-
   #[inline]
   fn advance(&mut self, cnt: usize) {
     bytes::Buf::advance(self, cnt)
@@ -476,17 +480,62 @@ impl Buf for bytes::BytesMut {
     if len == 0 {
       return Ok(crate::Bytes::new());
     }
+    // As for `bytes::Bytes`: a frame past the inline capacity is frozen and shared, and a shorter
+    // one is copied inline.
     #[cfg(packvec_atomic)]
-    {
-      Ok(crate::Bytes::from(self.split_to(len).freeze()))
+    if len > crate::Bytes::INLINE_CAPACITY {
+      return Ok(crate::Bytes::from_bytes_owner(self.split_to(len).freeze()));
     }
-    #[cfg(not(packvec_atomic))]
-    {
-      let copy = crate::Bytes::try_copy_from_slice(&self[..len])?;
-      bytes::Buf::advance(self, len);
-      Ok(copy)
-    }
+    let copy = crate::Bytes::try_copy_from_slice(&self[..len])?;
+    bytes::Buf::advance(self, len);
+    Ok(copy)
   }
+}
+
+#[inline]
+fn reserve_bytes_mut(buf: &mut bytes::BytesMut, additional: usize) {
+  if additional > buf.capacity() - buf.len() {
+    grow_bytes_mut(buf, additional);
+  }
+}
+
+// Makes room in `buf` for `additional` bytes without letting `bytes::BytesMut::reserve` overflow
+// `isize::MAX` when a retained consumed prefix (`advance` or `split_to`) or doubling past
+// `isize::MAX / 2` would push the backing vector past `isize::MAX` while `buf.len() + additional`
+// still fits in `isize::MAX`.
+#[cold]
+#[inline(never)]
+fn grow_bytes_mut(buf: &mut bytes::BytesMut, additional: usize) {
+  let max = isize::MAX as usize;
+  let len = buf.len();
+  if additional > max - len {
+    panic_advance(&TryGetError {
+      requested: additional,
+      available: max - len,
+    });
+  }
+  if buf.try_reclaim(additional) {
+    return;
+  }
+  let needed = len + additional;
+  let old_cap = buf.capacity();
+  let quarter_max = max / 4;
+  if old_cap <= quarter_max && needed <= quarter_max {
+    buf.reserve(additional);
+    return;
+  }
+  let target = old_cap
+    .checked_mul(2)
+    .map_or(max, |double| double.min(max))
+    .max(needed);
+  if len == 0 {
+    *buf = bytes::BytesMut::new();
+    *buf = bytes::BytesMut::with_capacity(target);
+    return;
+  }
+  let mut next = bytes::BytesMut::with_capacity(target);
+  next.extend_from_slice(buf);
+  *buf = next;
 }
 
 /// Writes into `bytes::BytesMut` through [`BufMut`].
@@ -535,6 +584,13 @@ unsafe impl BufMut for bytes::BytesMut {
 
   #[inline]
   fn chunk_mut(&mut self) -> &mut UninitSlice {
+    let max_grow = isize::MAX as usize - self.len();
+    if max_grow == 0 {
+      return UninitSlice::uninit(self.spare_capacity_mut());
+    }
+    if self.capacity() == self.len() {
+      reserve_bytes_mut(self, usize::min(64, max_grow));
+    }
     let chunk = <Self as bytes::BufMut>::chunk_mut(self);
     // SAFETY: `bytes::buf::UninitSlice` and `crate::buf::UninitSlice` have identical invariants,
     // and `uninit` preserves the exclusive borrow lifetime of `chunk`.
@@ -557,7 +613,7 @@ unsafe impl BufMut for bytes::BytesMut {
       });
     }
     if src.chunk().len() < requested {
-      self.reserve(requested);
+      reserve_bytes_mut(self, requested);
     }
     let mut left = requested;
     while left != 0 {
@@ -569,6 +625,7 @@ unsafe impl BufMut for bytes::BytesMut {
           available: <Self as BufMut>::remaining_mut(self),
         });
       }
+      reserve_bytes_mut(self, cnt);
       self.extend_from_slice(&s[..cnt]);
       src.advance(cnt);
       left -= cnt;
@@ -584,21 +641,24 @@ unsafe impl BufMut for bytes::BytesMut {
 
   #[inline]
   fn put_slice(&mut self, src: &[u8]) {
+    reserve_bytes_mut(self, src.len());
     <Self as bytes::BufMut>::put_slice(self, src)
   }
 
   #[inline]
   fn put_bytes(&mut self, val: u8, cnt: usize) {
+    reserve_bytes_mut(self, cnt);
     <Self as bytes::BufMut>::put_bytes(self, val, cnt)
   }
 
   #[inline]
   fn put_u8(&mut self, n: u8) {
+    reserve_bytes_mut(self, 1);
     <Self as bytes::BufMut>::put_u8(self, n)
   }
 
   #[inline]
   fn put_i8(&mut self, n: i8) {
-    <Self as bytes::BufMut>::put_i8(self, n)
+    <Self as BufMut>::put_u8(self, n as u8)
   }
 }

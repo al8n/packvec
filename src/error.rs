@@ -500,8 +500,6 @@ pub enum ByteOwnerErrorKind {
   LengthNotMultiple,
   /// The target handle budget is smaller than three machine words and cannot hold an owner.
   HandleTooSmall,
-  /// The reinterpreted slice length exceeds `isize::MAX` elements.
-  LengthOverflow,
 }
 
 #[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
@@ -518,7 +516,6 @@ impl fmt::Display for ByteOwnerErrorKind {
       Self::HandleTooSmall => {
         f.write_str("handle budget is smaller than three words and cannot hold an owner")
       }
-      Self::LengthOverflow => f.write_str("reinterpreted element count exceeds isize::MAX"),
     }
   }
 }
@@ -526,8 +523,13 @@ impl fmt::Display for ByteOwnerErrorKind {
 #[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
 impl core::error::Error for ByteOwnerErrorKind {}
 
-/// Failure to reinterpret a byte owner as a typed vector handle, returning the
-/// original owner untouched alongside the [`ByteOwnerErrorKind`] reason.
+/// Failure to reinterpret a byte owner as a typed vector handle, which hands the
+/// owner back with the [`ByteOwnerErrorKind`] reason.
+///
+/// For [`Misaligned`](ByteOwnerErrorKind::Misaligned) and
+/// [`LengthNotMultiple`](ByteOwnerErrorKind::LengthNotMultiple) the owner has
+/// been moved to the heap, borrowed once through `as_ref` there, and moved back
+/// out. For the other kinds it was never borrowed.
 #[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "bytemuck", feature = "zerocopy"))))]
 #[derive(Clone, PartialEq, Eq)]
@@ -550,13 +552,13 @@ impl<O> ByteOwnerError<O> {
     self.kind
   }
 
-  /// Borrows the untouched owner returned with this error.
+  /// Borrows the owner returned with this error.
   #[inline]
   pub const fn owner(&self) -> &O {
     &self.owner
   }
 
-  /// Unwraps the untouched owner from this error.
+  /// Unwraps the owner returned with this error.
   #[inline]
   pub fn into_owner(self) -> O {
     self.owner
@@ -659,6 +661,9 @@ impl From<InvalidCharBoundary> for std::io::Error {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Utf8IndexError {
   /// An endpoint does not lie on a UTF-8 character boundary.
+  ///
+  /// smol-bytes spells this variant `InvalidCharBoundary { index }`. The crate's enum variants
+  /// are unit or newtype, so the index is in [`InvalidCharBoundary`].
   InvalidCharBoundary(InvalidCharBoundary),
   /// A single byte index was outside the visible bounds.
   IndexOutOfBounds(OutOfBounds),
@@ -886,6 +891,9 @@ pub enum FromBytesError {
   /// The bytes are not valid UTF-8.
   InvalidUtf8(core::str::Utf8Error),
   /// The handle could not make room for the validated text.
+  ///
+  /// smol-bytes names this variant `TooLarge`. It holds a [`TryReserveError`] here, which also
+  /// reports an allocation that failed.
   Capacity(TryReserveError),
 }
 

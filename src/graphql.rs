@@ -18,11 +18,14 @@
 //!
 //! ## Zero-copy and inline allocation behavior
 //!
-//! - [`Vec<u8, S>`](Vec): empty values allocate nothing in either direction. With shared ownership
-//!   enabled on handles of three machine words or more, `parse` adopts the incoming `bytes::Bytes`
-//!   without copying via [`Vec::try_from_owner`], and `to_value` shares static borrows via
-//!   `bytes::Bytes::from_static` and heap windows via `bytes::Bytes::from_owner`. Inline handles
-//!   copy at most [`Vec::INLINE_CAPACITY`] bytes on output.
+//! - [`Vec<u8, S>`](Vec): empty and short values up to [`Vec::INLINE_CAPACITY`] are stored inline
+//!   without retaining the incoming `bytes::Bytes` buffer (empty values allocate nothing in either
+//!   direction). With shared ownership enabled on handles of three machine words or more, `parse`
+//!   adopts longer incoming `bytes::Bytes` buffers without copying, as [`Vec::try_from_owner`]
+//!   adopts an owner, and `to_value` shares static borrows via `bytes::Bytes::from_static` and heap
+//!   windows via `bytes::Bytes::from_owner`. A window on a `bytes::Bytes` that `parse` adopted goes
+//!   out as a slice of that `bytes::Bytes`, so a value that is parsed and output again and again
+//!   nests no owner. Inline handles copy at most [`Vec::INLINE_CAPACITY`] bytes on output.
 //! - [`VecMut<u8, S>`](VecMut): `parse` stores short inputs inline without keeping the incoming
 //!   heap buffer, and converts longer inputs into a heap window via `std::vec::Vec::from` on
 //!   growable budgets.
@@ -46,11 +49,11 @@ impl<S: InlineSize> ScalarType for Vec<u8, S> {
   fn parse(value: Value) -> InputValueResult<Self> {
     match value {
       Value::Binary(data) => {
-        if data.is_empty() {
-          return Ok(Self::new());
+        if let Some(inline) = Self::try_from_slice(&data) {
+          return Ok(inline);
         }
         #[cfg(packvec_atomic)]
-        let data = match Self::try_from_owner(data) {
+        let data = match Self::try_from_bytes_owner(data) {
           Ok(shared) => return Ok(shared),
           Err(data) => data,
         };
@@ -70,6 +73,9 @@ impl<S: InlineSize> ScalarType for Vec<u8, S> {
     }
     if let Some(slice) = self.as_static_slice() {
       return Value::Binary(::bytes::Bytes::from_static(slice));
+    }
+    if let Some((stored, range)) = self.foreign_bytes() {
+      return Value::Binary(stored.slice(range));
     }
     let bytes = match self.clone().try_into_default() {
       Ok(shared) => ::bytes::Bytes::from_owner(shared),

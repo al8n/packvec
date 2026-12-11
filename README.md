@@ -176,7 +176,8 @@ impl InlineSize for CustomSize {}
 Cloning an inline `Vec` copies the entire handle, including its cursor.
 `Vec::slice(range)` returns an independent window relative to the current
 view. It copies an inline handle once. A static or heap-backed window keeps
-pointing into the original storage, even if the range is short or empty.
+pointing into the original storage, even if the range is short. An empty range
+returns a new empty handle that holds no storage, as `bytes::Bytes::slice` does.
 `slice_ref` accepts a borrowed subslice of the current view; any empty slice is
 accepted. For zero-sized elements, addresses cannot encode the element offset
 or reliably distinguish allocations, so a matching pointer and fitting length
@@ -184,7 +185,7 @@ select a prefix. `split_off` and `split_to` partition the view; an empty side
 uses a new empty handle. `try_slice_ref`, `try_split_off` and `try_split_to`
 return `None` or an `OutOfBounds` error where those methods panic, and leave the
 handle unchanged. `truncate(0)` and `clear()` release this handle's
-ownership, even if an earlier empty `slice` retained it.
+ownership.
 `Vec::from_static` borrows a `&'static [T]` directly, even for short inputs.
 Constructing, slicing, cloning, and dropping static handles use no allocations or reference counts.
 Static storage works with just `core` on targets with or without atomics.
@@ -263,9 +264,10 @@ keep an `AsRef<[T]> + Send + 'static` owner alive without copying its slice
 their elements must be `Sync`, and its slice is projected once at its final
 heap address. Under the `bytemuck` and `zerocopy` features, `Vec::try_from_bytemuck_owner`
 and `Vec::try_from_zerocopy_owner` reinterpret an `AsRef<[u8]>` owner's bytes
-without copying (including `zerocopy::byteorder` unaligned types), returning
-`ByteOwnerError` with the untouched owner on size, alignment, ZST, or budget
-errors. Shared ownership and its target requirements are described under
+without copying (including `zerocopy::byteorder` unaligned types). On a size,
+alignment, ZST, or budget error they return a `ByteOwnerError` that hands the
+owner back; after a size or alignment error the owner has been borrowed once
+through `as_ref`, at a heap address, and moved back out. Shared ownership and its target requirements are described under
 [Features and targets](#features-and-targets).
 
 `Vec::try_from_boxed_slice` and `Vec::try_from_arc` adopt a `Box<[T]>`
@@ -291,9 +293,14 @@ clones, and normally sized `Rc` ranges reuse the original Rc without allocating.
 A range whose hidden prefix or suffix exceeds `(1 << (usize::BITS / 2 - 1)) - 1`
 elements allocates a small owner for that view and its descendants.
 `try_into_original_rc` returns the complete original `Rc<[T]>` allocation or
-returns `Err(self)` for custom-owner handles; `into_original_rc` panics on a
-custom owner. `From<LocalThinVec<T>>` converts an empty or non-empty
-`LocalThinVec<T>` into `LocalVec<T>` without copying its elements.
+returns `Err(self)` for custom-owner handles. `From<LocalThinVec<T>>` keeps any
+`LocalThinVec<T>`, empty or not, as the custom owner of a `LocalVec<T>`, without
+copying its elements, so `try_into_original_rc` returns it as `Err` whatever its
+length. For the same reason an empty `LocalVec` range keeps its owner, unlike an
+empty `Vec` range: every `LocalVec` holds its owner, so `try_into_original_rc`
+gives the same answer at every length. This departs from `bytes`, whose `slice`
+returns an ownerless empty handle but which has no thread-local type and no
+original-`Rc` API.
 
 ```rust
 # #[cfg(any(feature = "std", feature = "alloc"))]
@@ -308,7 +315,7 @@ let whole = LocalVec::<_>::from_rc(values.clone());
 let tail = whole.slice(1..);
 tail.as_slice()[0].set(12);
 assert_eq!(values[1].get(), 12);
-assert!(Rc::ptr_eq(&values, &tail.into_original_rc()));
+assert!(Rc::ptr_eq(&values, &tail.try_into_original_rc().ok().unwrap()));
 # }
 ```
 
@@ -464,7 +471,9 @@ slice handles with null-pointer niche optimization: `size_of` and `Option` size
 are one machine word (`size_of::<usize>()`). Empty handles (`empty()`, `new()`,
 `Default::default()`, and empty conversions) use a tagged sentinel with zero
 heap allocations and zero reference-count writes; `ThinVec` empty handles work
-with only `core`.
+with only `core`. Unlike `thin_vec::ThinVec`, which grows and has one owner, both
+are immutable and shared: their elements are fixed when they are built, and
+`clone` adds a reference to the same allocation.
 
 With shared ownership (`alloc` or `std` on targets with pointer-width atomics, or
 `extra-platforms`), non-empty `ThinVec<T>` handles store an atomic reference count,
@@ -560,49 +569,75 @@ CPython shared library), and `quickcheck` and `proptest` seed from `getrandom`, 
 wasm32-unknown-unknown needs a backend that the application selects. `borsh`, `schemars`, `bytes`
 and `wasm` link `alloc` in every build, so a binary that uses them needs a global allocator,
 whatever the tier; `schemars` implements its trait for `alloc::sync::Arc`, so it needs a target
-with pointer-width atomics, which thumbv6m-none-eabi lacks, whereas `bytes` forwards `std` and
-`extra-platforms` when enabled, `wasm` forwards `std` to `wasm-bindgen` and `js-sys`, and
-`async-graphql` links `bytes` for `Value::Binary` without turning on this crate's `bytes` feature.
-`bytemuck` and `zerocopy` use only
-`core` (without `derive` or `alloc` enabled by default) and enable typed byte-owner constructors
-(`try_from_bytemuck_owner`, `try_from_zerocopy_owner`) returning `ByteOwnerError` /
-`ByteOwnerErrorKind` when heap ownership is enabled, and `simdutf8` uses only `core` (`std`
-forwards `simdutf8/std` for runtime CPU feature detection on `x86` and `x86_64`). Under the
+with pointer-width atomics, which thumbv6m-none-eabi lacks. `bytes` needs compare-and-swap too, or
+its own `extra-platforms` feature, which this crate's `extra-platforms` forwards to, as `std`
+forwards to its `std`: without either it does not build on thumbv6m-none-eabi. `wasm` forwards
+`std` to `wasm-bindgen` and `js-sys`, and `async-graphql` links `bytes` for `Value::Binary` without
+turning on this crate's `bytes` feature. `bytemuck` and `zerocopy` need only
+`core` (without `derive`), the tiers forward to their own (`alloc` to `bytemuck/extern_crate_alloc`
+and `zerocopy/alloc`, `std` to `bytemuck/extern_crate_std` and `zerocopy/std`), and they enable
+typed byte-owner constructors (`try_from_bytemuck_owner`, `try_from_zerocopy_owner`) returning
+`ByteOwnerError` / `ByteOwnerErrorKind` when heap ownership is enabled. `simdutf8` uses only `core`
+(`std` forwards `simdutf8/std` for runtime CPU feature detection on `x86` and `x86_64`). Under the
 optional `bytes` feature:
 
 - `Vec<u8, S>` and `VecMut<u8, S>` implement `bytes::Buf` (with `copy_to_bytes` splitting static
   and shared storage without copying), and `VecMut<u8, S>` implements `bytes::BufMut`.
 - `bytes::Bytes` and `bytes::BytesMut` implement `packvec::Buf`, and `bytes::BytesMut` implements
   `packvec::BufMut`.
-- `TryGetError` converts in both directions with `bytes::TryGetError`, `Vec<u8, S>` and
-  `Utf8Vec<S>` convert into `bytes::Bytes` without copying static or shared storage, and when
-  shared ownership is available (`std` or `alloc` with pointer-width CAS, or `extra-platforms`),
-  `From` / `TryFrom` conversions move between `bytes::{Bytes, BytesMut}` and `Bytes`, `BytesMut`,
-  `Utf8Bytes`, and `Utf8BytesMut` without copying.
-- `packvec::compat::{FromBytes, ToBytes}` wrap arbitrary third-party `Buf` / `BufMut`
-  implementations in either direction; when both crates' `Buf` or `BufMut` traits are in scope,
-  use UFCS (such as `bytes::Buf::copy_to_bytes(&mut buf, n)`) on types that implement both.
+- `TryGetError` converts in both directions with `bytes::TryGetError`, and `Vec<u8, S>` and
+  `Utf8Vec<S>` convert into `bytes::Bytes` without copying static or shared storage.
+- When shared ownership is available (`std` or `alloc` with pointer-width CAS, or
+  `extra-platforms`), `From` / `TryFrom` conversions move between `bytes::{Bytes, BytesMut}` and
+  `Bytes`, `BytesMut`, `Utf8Bytes`, and `Utf8BytesMut`. Heap storage moves without copying in both
+  directions. A short value is copied: one that fits a `Bytes` inline on the way in, as the
+  crate's own `copy_to_bytes` copies a short frame, and an inline `BytesMut` on the way out, since
+  `bytes::Bytes` has no inline form.
+- A value passed back and forth nests no owner. A `bytes::Bytes` that these conversions or
+  `packvec::Buf::copy_to_bytes` adopted goes back into `bytes`, whole or as any window of it, as a
+  slice of itself. A round trip that starts from `bytes` therefore keeps one level, and one that
+  starts from this crate at most two: its own storage under one `bytes::Bytes`. `from_owner`
+  called directly on a `bytes::Bytes` wraps it as it wraps any other owner.
+- Without shared ownership, a `bytes::Bytes` becomes a `Bytes` through
+  `Bytes::try_copy_from_slice(&b)`, which copies it inline, and `packvec::Buf::try_copy_to_bytes`
+  on a `bytes` buffer refuses a frame past the inline capacity.
+- `packvec::compat::{BytesBuf, PackvecBuf}` wrap arbitrary third-party `Buf` / `BufMut`
+  implementations: `BytesBuf` wraps a buffer of the `bytes` crate and `PackvecBuf` one of this
+  crate. When both crates' `Buf` or `BufMut` traits are in scope, use UFCS (such as
+  `bytes::Buf::copy_to_bytes(&mut buf, n)`) on types that implement both.
 
-`pyo3` integrates with `pyo3` 0.30 (`abi3-py311`, compatible with this crate's Rust 1.85 MSRV) and
-links the standard library and a host CPython shared library when building binaries or tests:
+`pyo3` integrates with `pyo3` 0.30 (compatible with this crate's Rust 1.85 MSRV) when `std` is on
+too, and links the standard library and a host CPython shared library when building binaries or
+tests. It turns on no ABI feature of `pyo3`: the extension module picks its own, and under `pyo3`'s
+limited API the floor is `abi3-py311`, below which `pyo3` has no buffer protocol.
 
 - `Vec<u8, S>`, `VecMut<u8, S>`, `Utf8Vec<S>`, and `Utf8VecMut<S>` implement `FromPyObject` and
   `IntoPyObject` across all handle budgets (`bytes` / `bytearray` / 1D C-contiguous byte buffers for
-  raw byte handles, `str` for UTF-8 handles), adopting non-empty Python `bytes` and `str` objects
-  without copying through `from_owner` on three-or-more-word handles when shared ownership is
-  enabled, and preflighting caller-sized allocations to raise Python's `MemoryError` instead of
-  aborting.
+  raw byte handles, `str` for UTF-8 handles). A Python `bytes` or `str` that fits inline is copied
+  inline; a longer one is adopted without copying through `from_owner` on three-or-more-word
+  handles when shared ownership is enabled. A longer `Bytes` or `Utf8Bytes` object gives its own
+  handle at the default budget, sharing its storage, and a copy at any other budget, so a value
+  that crosses into Python and back any number of times nests no owner. Caller-sized allocations
+  that would abort are preflighted, a best-effort probe that raises Python's `MemoryError` for a
+  size the allocator refuses, and the fallible paths report `MemoryError` themselves.
+- A handle that adopts a Python object holds a reference to it until its last clone or subrange is
+  dropped. A drop on a thread that is not attached to the interpreter releases the reference when a
+  thread next attaches through `pyo3`, and a binary built with `--cfg pyo3_disable_reference_pool`
+  aborts on such a drop.
 - `From` and `TryFrom` conversions connect `Bound<'_, PyBytes>`, `Bound<'_, PyByteArray>`, and
   `Bound<'_, PyString>` with `Bytes`, `BytesMut`, `Utf8Bytes`, and `Utf8BytesMut`, and `packvec`'s
-  fallible error types implement `From<...> for PyErr`.
-- `packvec::python::{PyBytes, PyBytesMut, PyUtf8Bytes, PyUtf8BytesMut}` and
+  fallible error types implement `From<...> for PyErr`. Without shared ownership,
+  `obj.extract::<Bytes>()` copies a `bytes` object that fits inline and refuses a longer one.
+- `packvec::python::{PySharedBytes, PyBytesMut, PySharedUtf8Bytes, PyUtf8BytesMut}` and
   `packvec::register_classes` expose Python extension-module classes (`Bytes`, `BytesMut`,
   `Utf8Bytes`, `Utf8BytesMut`) supporting Python indexing, extended-step slice assignment, rich
-  comparisons, `pickle`, `Buf` / `BufMut` reads and writes, and read-only PEP 3118 `memoryview`
-  exports.
+  comparisons, `pickle`, `Buf` / `BufMut` reads and writes, and, on `Bytes` and `Utf8Bytes`,
+  read-only PEP 3118 `memoryview` exports that copy nothing. The module documentation of
+  `packvec::python` lists where the classes depart from smol-bytes'.
 
-Under the optional `wasm` feature (`wasm-bindgen` + `js-sys`, building on both `wasm32` and host
-targets):
+Under the optional `wasm` feature (`wasm-bindgen` + `js-sys`, building on `wasm32` and host targets,
+and refusing to build on `wasm64`, whose memory past 4 GiB a `u32` typed-array offset cannot
+address):
 
 - Strict UTF-16 validation (`packvec::wasm::validate_utf16`, `decode_utf16_scalar`,
   `js_string_to_string`, and `js_string_to_char`) rejects isolated UTF-16 high or low surrogates
@@ -636,7 +671,9 @@ Under the optional `async-graphql` feature (integrating with `async-graphql` 7.2
 
 - `Vec<u8, S>` and `VecMut<u8, S>` implement `ScalarType`, `InputType`, and `OutputType` under the
   `Bytes` scalar (`Value::Binary`), adopting and sharing static or reference-counted `bytes::Bytes`
-  storage without copying on shared handles of three machine words or more.
+  storage without copying on shared handles of three machine words or more. A `bytes::Bytes` that
+  `parse` adopted goes out of `to_value` as a slice of itself, so a value parsed and output again
+  and again nests no owner.
 - `Utf8Vec<S>` and `Utf8VecMut<S>` implement `ScalarType`, `InputType`, and `OutputType` under
   GraphQL's built-in `String` scalar (`Value::String`, never redeclared in exported SDL), storing
   strings up to `INLINE_CAPACITY` inline and moving longer `String` buffers directly into heap

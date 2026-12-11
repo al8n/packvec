@@ -61,7 +61,7 @@ fn byte_budgets_preserve_sizes_niches_and_rejected_inputs() {
   ));
 }
 
-// An empty range keeps the owner, unlike `Vec::slice` (D1 Q7 against Q5): every `LocalVec` holds
+// An empty range keeps the owner, unlike `Vec::slice`: every `LocalVec` holds
 // its owner, so `try_into_original_rc` finds the `Rc` at every length, through a direct owner and
 // through a metadata owner alike.
 #[test]

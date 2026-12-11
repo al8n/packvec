@@ -110,9 +110,10 @@ fn local_vectors() {
   if cfg!(target_pointer_width = "32") {
     assert_eq!(rc, 2_147_483_636);
   }
-  check::<LocalVec<u8>>("LocalBytes", Some(rc), Some(rc));
-  check::<LocalVecN<u8, 0>>("LocalBytesN0", Some(rc), Some(rc));
-  check::<LocalVecN<u8, 64>>("LocalBytesN64", Some(rc), Some(rc));
+  // A value over a custom owner holds more than that, so output states no limit.
+  check::<LocalVec<u8>>("LocalBytes", None, Some(rc));
+  check::<LocalVecN<u8, 0>>("LocalBytesN0", None, Some(rc));
+  check::<LocalVecN<u8, 64>>("LocalBytesN64", None, Some(rc));
 }
 
 #[test]

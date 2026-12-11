@@ -59,13 +59,17 @@ fn short_and_empty_static_ranges_keep_their_pointers_after_slicing() {
     assert_eq!(pair.as_slice().as_ptr(), FIELDS[2..].as_ptr());
     assert_eq!(pair.len(), 2);
     let field = pair.slice(..1);
-    let empty = pair.slice(2..);
+    // An empty range holds no storage, and an advanced window keeps its pointer.
+    let mut empty = pair.clone();
+    empty.advance(2);
+    assert!(pair.slice(2..).layout.is_inline());
     header.advance(header.len());
     assert_eq!(field.as_slice()[0].0, 2);
     assert_eq!(field.as_slice().as_ptr(), FIELDS[2..].as_ptr());
     assert!(empty.is_empty());
     assert_eq!(empty.as_slice().as_ptr(), FIELDS[4..].as_ptr());
-    assert_eq!(header.slice(..).as_slice().as_ptr(), FIELDS[5..].as_ptr());
+    assert_eq!(header.as_slice().as_ptr(), FIELDS[5..].as_ptr());
+    assert!(header.slice(..).layout.is_inline());
   }
   check::<{ 3 * size_of::<usize>() }>();
   check::<32>();

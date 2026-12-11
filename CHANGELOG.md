@@ -36,12 +36,16 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   - `async-graphql`: `ScalarType`, `InputType`, and `OutputType` across every
     budget for `Vec<u8, S>` and `VecMut<u8, S>` under the `Bytes` scalar
     (`Value::Binary`, with zero-copy `bytes::Bytes` adoption and static/heap
-    sharing on shared external-capable handles) and for `Utf8Vec<S>` and
-    `Utf8VecMut<S>` under GraphQL's built-in `String` scalar (`Value::String`,
-    never redeclared in SDL, copying short strings inline and moving longer
-    `String` allocations into heap storage where supported).
-- Optional `wasm` feature (integrating with `wasm-bindgen` and `js-sys`, forwarding `std` weakly
-  without pulling `std` or `alloc` into core-only feature combinations):
+    sharing on shared external-capable handles, where an adopted `bytes::Bytes`
+    goes out as a slice of itself, so repeated parsing and output nest no
+    owner) and for `Utf8Vec<S>` and `Utf8VecMut<S>` under GraphQL's built-in
+    `String` scalar (`Value::String`, never redeclared in SDL, copying short
+    strings inline and moving longer `String` allocations into heap storage
+    where supported).
+- Optional `wasm` feature (integrating with `wasm-bindgen` and `js-sys`, building on wasm32 and
+  host targets and refusing to build on wasm64, whose memory past 4 GiB a `u32` typed-array offset
+  cannot address, forwarding `std` weakly without pulling `std` or `alloc` into core-only feature
+  combinations):
   - Strict UTF-16 validation and single-scalar decoding (`wasm::validate_utf16`,
     `wasm::decode_utf16_scalar`, `wasm::js_string_to_string`, and `wasm::js_string_to_char`)
     returning `InvalidUtf16`, `InvalidUtf16Scalar`, and `FromJsStringError` on unpaired high or
@@ -53,26 +57,35 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   - Concrete `#[wasm_bindgen]` wrapper classes in `packvec::wasm` (`WasmBytes`, `WasmBytesMut`,
     `WasmUtf8Bytes`, `WasmUtf8BytesMut`, `ByteIterator`, and `CharIterator`) exposing
     `Bytes`, `BytesMut`, `Utf8Bytes`, and `Utf8BytesMut` to JavaScript with non-panicking
-    `Result<_, JsError>` operations.
-- Optional `pyo3` feature (integrating with `pyo3` 0.30 via `abi3-py311`,
-  preserving the crate's Rust 1.85 MSRV):
+    `Result<_, JsError>` operations. `unsplit` borrows `other`, moves its contents and leaves it
+    empty, and keeps both buffers on an error.
+- Optional `pyo3` feature (integrating with `pyo3` 0.30, preserving the crate's
+  Rust 1.85 MSRV, building with `std`, and turning on no ABI feature of `pyo3`,
+  whose limited API needs `abi3-py311` or later here):
   - `FromPyObject` and `IntoPyObject` on `Vec<u8, S>`, `VecMut<u8, S>`,
     `Utf8Vec<S>`, and `Utf8VecMut<S>` across all handle budgets (converting
     between raw byte handles and Python `bytes` / `bytearray` / 1D C-contiguous
-    byte buffers, and between UTF-8 handles and Python `str`), with zero-copy
-    adoption of held `PyBytes` and `PyString` owners via `from_owner` when
-    shared ownership is enabled, UTF-8 and lone-surrogate validation, and
-    `MemoryError` preflight for caller-sized allocations.
+    byte buffers, and between UTF-8 handles and Python `str`), copying a value
+    that fits inline and adopting a longer `PyBytes` or `PyString` via
+    `from_owner` when shared ownership is enabled, sharing a longer `Bytes` or
+    `Utf8Bytes` object's own handle at the default budget and copying it at any
+    other, so a value that crosses back and forth nests no owner, UTF-8 and
+    lone-surrogate validation, and a best-effort `MemoryError` preflight before
+    allocations that would abort.
   - Rust `From` / `TryFrom` conversions with `Bound<'_, PyBytes>`,
     `Bound<'_, PyByteArray>`, and `Bound<'_, PyString>`, plus `From<Error> for
     PyErr` mappings for all fallible `packvec` error types.
-  - `python::{PyBytes, PyBytesMut, PyUtf8Bytes, PyUtf8BytesMut}` and
-    `register_classes` exposing Python `Bytes`, `BytesMut`, `Utf8Bytes`, and
+  - `python::{PySharedBytes, PyBytesMut, PySharedUtf8Bytes, PyUtf8BytesMut}`
+    and `register_classes` exposing Python `Bytes`, `BytesMut`, `Utf8Bytes`, and
     `Utf8BytesMut` classes with Python indexing, extended-step slice assignment,
     rich comparisons, `pickle`, `Buf` / `BufMut` reads and writes, and read-only
-    PEP 3118 buffer-protocol (`memoryview`) exports.
-- Optional `bytes` feature (integrating with `bytes` 1.12, forwarding `std` and
-  `extra-platforms` without pulling them into core-only builds):
+    PEP 3118 buffer-protocol (`memoryview`) exports on `Bytes` and `Utf8Bytes`.
+    The first registration that sets all four classes' `__module__` names the
+    module `pickle` uses for the process; a failed one names nothing and sets
+    back what it changed.
+- Optional `bytes` feature (integrating with `bytes` 1.12.2, the first release
+  whose `try_get_int` sign-extends, forwarding `std` and `extra-platforms`
+  without pulling them into core-only builds):
   - Direct `bytes::Buf` on `Vec<u8, S>` and `VecMut<u8, S>` (zero-copy
     `copy_to_bytes` across static and shared budgets), direct `bytes::BufMut`
     on `VecMut<u8, S>`, reverse `packvec::Buf` on `bytes::Bytes` and
@@ -80,12 +93,20 @@ request, and `release.yml` publishes the released section as the GitHub Release 
     (with checked `try_advance_mut` and contract-enforcing `try_put`).
   - Bidirectional `From<bytes::TryGetError>` / `From<TryGetError>`,
     unconditional zero-copy static/shared `From<Vec<u8, S>>` /
-    `From<Utf8Vec<S>> for bytes::Bytes`, and zero-copy `From` / `TryFrom`
-    conversions between `bytes::{Bytes, BytesMut}` and `Bytes`, `BytesMut`,
-    `Utf8Bytes`, and `Utf8BytesMut` when shared ownership is enabled.
-  - Explicit `compat::{FromBytes, ToBytes}` wrappers implementing both `Buf`
-    and `BufMut` for third-party buffers with full method forwarding and
-    checked `nbytes > 8` handling on `try_get_uint*` / `try_get_int*`.
+    `From<Utf8Vec<S>> for bytes::Bytes`, and `From` / `TryFrom` conversions
+    between `bytes::{Bytes, BytesMut}` and `Bytes`, `BytesMut`, `Utf8Bytes`, and
+    `Utf8BytesMut` when shared ownership is enabled, which move heap storage
+    without copying and copy a value that fits a `Bytes` inline, as a frame
+    that `packvec::Buf::copy_to_bytes` takes from a `bytes` buffer is copied.
+  - A `bytes::Bytes` that these conversions or `packvec::Buf::copy_to_bytes`
+    adopted converts back as a slice of itself instead of nesting a second
+    owner, so a value passed back and forth keeps a bounded depth, and its
+    final drop does not recurse once per crossing.
+  - Explicit `compat::{BytesBuf, PackvecBuf}` wrappers, `BytesBuf` over a
+    buffer of the `bytes` crate and `PackvecBuf` over one of this crate,
+    implementing the other crate's `Buf` and `BufMut` with full method
+    forwarding and checked `nbytes > 8` handling on `try_get_uint*` /
+    `try_get_int*`. They derive `Debug` and `Clone` only.
 - UTF-8 validated string handles (`Utf8Vec`, `Utf8VecMut`, unparameterized
   default aliases `Utf8Bytes` and `Utf8BytesMut`, and numeric-budget aliases
   `Utf8BytesN<N>` and `Utf8BytesMutN<N>`), structurally backed by private
@@ -98,6 +119,11 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   `try_to_utf8bytes_n`), `StrExt` under `alloc`/`std` (with `try_*` twins),
   the `format_utf8bytes!` macro, and fallible all-or-nothing `try_write_fmt`
   on both `BytesMut` and `Utf8BytesMut` returning `Utf8FormatError`.
+- The panicking UTF-8 forms (`insert`, `insert_str`, `replace_range`, the
+  `Utf8BufMut` pushes, `to_utf8bytes`, `to_utf8bytes_n` and
+  `format_utf8bytes!`) abort on a refused allocation, as the collections of std
+  do, and `try_from_utf8_lossy` hands its input back when the replacement
+  string does not fit.
 - UTF-8 error types in `error` and re-exported at crate root:
   `InvalidCharBoundary`, `Utf8IndexError`, `Utf8EditError`, `Utf8FormatError`,
   `FromUtf8Error<B>`, and `FromBytesError`.
@@ -105,18 +131,27 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   (`Serialize`/`Deserialize` via string/UTF-8 visitors with invalid-UTF-8
   rejection and zero-copy string adoption), `borsh` (bounded precheck reads
   and UTF-8 validation), `schemars` (`JsonSchema` with `"type": "string"`
-  and budget-accurate `"maxLength"`), `arbitrary`, `quickcheck` (with
+  and `"maxLength"`, an upper bound: JSON Schema counts characters where the
+  handle counts bytes, so a string of multibyte characters within it can still
+  be refused), `arbitrary`, `quickcheck` (with
   character-boundary shrinking for oversized static slices), and `proptest`
   (`utf8_bytes` and `utf8_bytes_mut` strategies plus `Arbitrary` impls).
+- `Vec::slice` and `Vec::try_slice` return an empty vector that holds no storage
+  for an empty range, as `bytes::Bytes::slice` does, so an empty view no longer
+  keeps an owner such as a file mapping alive. An advanced window keeps it, as
+  `bytes::Bytes::advance` does. `LocalVec::slice` and `LocalVec::try_slice` keep
+  the owner for an empty range, a departure from `bytes`, which has no
+  thread-local type and no original-`Rc` API: every `LocalVec` holds its owner,
+  so `try_into_original_rc` gives the same answer at every length.
 - Custom owner storage now extends to thread-local handles and typed byte-owner
   reinterpretation: `LocalVec::from_owner` and `LocalVec::try_from_owner` adopt
   arbitrary single-threaded `AsRef<[T]> + 'static` owners without requiring
-  `Send` or `Sync`, alongside `LocalVec::try_into_original_rc` (`into_original_rc`
-  now panics cleanly on custom-owner handles) and zero-copy
+  `Send` or `Sync`, alongside `LocalVec::try_into_original_rc`, which returns a
+  custom-owner handle as `Err`, and zero-copy
   `From<LocalThinVec<T>> for LocalVec<T>`. Optional `bytemuck` and `zerocopy`
   features add `try_from_bytemuck_owner` and `try_from_zerocopy_owner` on both
   `Vec<T, S>` and `LocalVec<T, S>`, returning `ByteOwnerError<O>` and
-  `ByteOwnerErrorKind` with the untouched owner on size, alignment, ZST, or
+  `ByteOwnerErrorKind`, which hand the owner back, on size, alignment, ZST, or
   budget failures (supporting both aligned primitives and `zerocopy::byteorder`
   unaligned types, tested alongside `memmap2` file mappings).
 - `ThinVec<T>` and `LocalThinVec<T>` add single-word, reference-counted
@@ -124,7 +159,9 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   `size_of::<LocalThinVec<T>>() == size_of::<usize>()`, preserving `Option`
   niche optimization) with zero-allocation empty sentinels, `O(1)`
   `Clone`, support for non-`Copy`, zero-sized, and over-aligned elements,
-  `try_*` constructors returning `TryReserveError`, and generic `serde`
+  `try_*` constructors returning `TryReserveError` (`try_from_vec` and
+  `try_from_boxed_slice` hand their input back instead, as the crate's other
+  constructors of those names do), and generic `serde`
   (`Serialize`/`Deserialize` via `serde_core` with zero-allocation empty
   sequences and `Option` niche preservation). `ThinVec<T>` uses atomic
   reference counts and converts zero-copy into `Vec<T>`, while

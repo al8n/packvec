@@ -116,6 +116,7 @@ fn draw_str<'a>(u: &mut Unstructured<'a>, inline: usize, limit: usize) -> Result
     Err(error) => error.valid_up_to(),
   };
   let valid = u.bytes(valid_len)?;
-  // SAFETY: `valid` is either whole-slice UTF-8 or the `valid_up_to()` prefix.
-  Ok(unsafe { core::str::from_utf8_unchecked(valid) })
+  // `bytes` returns what `peek_bytes` showed, so this checks a valid prefix again, at most one
+  // inline capacity long, and fails only if the source broke that contract.
+  crate::utf8::validate_utf8(valid).map_err(|_| Error::IncorrectFormat)
 }

@@ -146,7 +146,12 @@ fn bytes_from_owner_keeps_mmap_alive_across_slices_clones_and_threads() {
 
   let left = owner.slice(128..4224);
   let right = owner.slice(8192..16_000);
-  let mut empty = right.slice(right.len()..);
+  // An empty range holds no storage, as `bytes::Bytes::slice` returns, so it keeps nothing alive.
+  let empty = right.slice(right.len()..);
+  assert!(empty.is_empty());
+  // An advanced window keeps its owner, as `bytes::Bytes::advance` does.
+  let mut drained = right.slice(..16);
+  drained.advance(16);
   let owner = owner.try_into_mut().err().unwrap();
   drop(owner);
   assert_eq!(drops.load(Ordering::SeqCst), 0);
@@ -162,12 +167,12 @@ fn bytes_from_owner_keeps_mmap_alive_across_slices_clones_and_threads() {
     t.join().unwrap();
   });
 
-  // Only the zero-length slice remains, still keeping the mapping alive.
+  // Only the drained window remains, still keeping the mapping alive.
   assert_eq!(drops.load(Ordering::SeqCst), 0);
-  assert_eq!(empty.len(), 0);
-  empty.clear();
-  drop(empty);
+  assert_eq!(drained.len(), 0);
+  drained.clear();
   assert_eq!(drops.load(Ordering::SeqCst), 1);
+  drop((drained, empty));
   assert!(fs::remove_file(temp.path()).is_ok());
 }
 

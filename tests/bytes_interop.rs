@@ -20,7 +20,7 @@ use packvec::{AssocInlineSize, FromUtf8Error, Utf8Bytes, Utf8BytesMut, Utf8Bytes
 use packvec::{
   Buf, BufMut, Bytes, BytesMut, BytesMutN, BytesN, InvalidIntegerLength, TryCopyToBytesError,
   TryGetError, TryGetIntegerError, TryPutError,
-  compat::{FromBytes, ToBytes},
+  compat::{BytesBuf, PackvecBuf},
 };
 
 const WORD: usize = size_of::<usize>();
@@ -380,13 +380,11 @@ fn reverse_packvec_buf_on_bytes_and_bytes_mut() {
   let empty = Buf::try_copy_to_bytes(&mut b, 0).unwrap();
   assert!(empty.is_empty());
 
+  // A frame that fits inline is copied, as the crate's own `copy_to_bytes` copies it.
   let small_ptr = b.as_ptr();
   let small = Buf::copy_to_bytes(&mut b, 10);
   assert_eq!(&small[..], &INPUT[4..14]);
-  #[cfg(packvec_atomic)]
-  assert_eq!(small.as_ptr(), small_ptr);
-  #[cfg(not(packvec_atomic))]
-  let _ = small_ptr;
+  assert_ne!(small.as_ptr(), small_ptr);
 
   // Past inline capacity checks atomic vs non-atomic copy limit behavior.
   let long = &INPUT[14..];
@@ -416,16 +414,21 @@ fn reverse_packvec_buf_on_bytes_and_bytes_mut() {
   let bm_ptr = bm.as_ptr();
   let bm_first = Buf::copy_to_bytes(&mut bm, 12);
   assert_eq!(&bm_first[..], &INPUT[..12]);
-  #[cfg(packvec_atomic)]
-  assert_eq!(bm_first.as_ptr(), bm_ptr);
-  #[cfg(not(packvec_atomic))]
-  let _ = bm_ptr;
+  assert_ne!(bm_first.as_ptr(), bm_ptr);
   assert_eq!(Buf::remaining(&bm), 52);
+  #[cfg(packvec_atomic)]
+  {
+    let frame_ptr = bm.as_ptr();
+    let frame = Buf::copy_to_bytes(&mut bm, Bytes::INLINE_CAPACITY + 1);
+    assert_eq!(frame.as_ptr(), frame_ptr);
+    assert_eq!(Buf::remaining(&bm), 51 - Bytes::INLINE_CAPACITY);
+  }
+  let left = Buf::remaining(&bm);
   assert_eq!(
-    Buf::try_copy_to_bytes(&mut bm, 53),
+    Buf::try_copy_to_bytes(&mut bm, left + 1),
     Err(TryCopyToBytesError::NotEnoughBytes(TryGetError {
-      requested: 53,
-      available: 52,
+      requested: left + 1,
+      available: left,
     }))
   );
 }
@@ -533,6 +536,50 @@ fn reverse_packvec_buf_mut_on_bytes_mut() {
   let mut out = bytes::BytesMut::new();
   BufMut::put(&mut out, Bytes::from_static(b"from-packvec"));
   assert_eq!(&out[..], b"from-packvec");
+
+  // Consumed prefix (`advance` on `KIND_VEC` and `split_to` on unique `KIND_ARC`) preserves
+  // `remaining_mut()` bounds and grows/reclaims across every `BufMut` write entry point.
+  let mut prefixed = bytes::BytesMut::with_capacity(8);
+  prefixed.extend_from_slice(b"12345678");
+  Buf::advance(&mut prefixed, 3);
+  assert_eq!(
+    BufMut::remaining_mut(&prefixed),
+    (isize::MAX as usize) - prefixed.len()
+  );
+  let over = BufMut::remaining_mut(&prefixed) + 1;
+  assert_eq!(
+    BufMut::try_put_bytes(&mut prefixed, b'x', over),
+    Err(TryPutError {
+      requested: over,
+      available: BufMut::remaining_mut(&prefixed),
+    })
+  );
+  assert!(BufMut::chunk_mut(&mut prefixed).len() >= 64);
+  assert_eq!(BufMut::try_put_u8(&mut prefixed, b'!'), Ok(()));
+  assert_eq!(BufMut::try_put_i8(&mut prefixed, b'?' as i8), Ok(()));
+  assert_eq!(BufMut::try_put_slice(&mut prefixed, b"-slice"), Ok(()));
+  assert_eq!(BufMut::try_put_bytes(&mut prefixed, b'.', 4), Ok(()));
+  assert_eq!(
+    BufMut::try_put(&mut prefixed, Buf::chain(&b"A"[..], &b"B"[..])),
+    Ok(())
+  );
+  assert_eq!(&prefixed[..], b"45678!?-slice....AB");
+
+  let split_head = prefixed.split_to(5);
+  drop(split_head);
+  assert_eq!(BufMut::try_put_slice(&mut prefixed, b"-tail"), Ok(()));
+  assert_eq!(&prefixed[..], b"!?-slice....AB-tail");
+}
+
+// `BytesBuf` grows a wrapped `bytes::BytesMut` through `bytes`, which counts the consumed prefix in
+// the vector it grows, as the `compat` module documentation says.
+#[test]
+#[should_panic(expected = "capacity overflow")]
+fn bytes_buf_grows_a_wrapped_bytes_mut_as_bytes_does() {
+  let mut inner = bytes::BytesMut::from(&b"ab"[..]);
+  Buf::advance(&mut inner, 1);
+  let mut buf = BytesBuf::new(inner);
+  let _ = BufMut::try_put_bytes(&mut buf, 0, isize::MAX as usize - 1);
 }
 
 #[cfg(packvec_atomic)]
@@ -555,6 +602,22 @@ fn zero_copy_from_and_utf8_conversions() {
   assert_eq!(drops.load(Ordering::SeqCst), 0);
   drop(slice);
   assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+  // A value that fits inline is copied, and the source is released at once.
+  let short_drops = Arc::new(AtomicUsize::new(0));
+  let short_bb = bytes::Bytes::from_owner(DropTrackOwner::new(
+    b"short".to_vec(),
+    Arc::clone(&short_drops),
+  ));
+  let short_ptr = short_bb.as_ptr();
+  let pv_short = Bytes::from(short_bb);
+  assert_eq!(&pv_short[..], b"short");
+  assert_ne!(pv_short.as_ptr(), short_ptr);
+  assert!(pv_short.is_unique());
+  assert_eq!(short_drops.load(Ordering::SeqCst), 1);
+  let short_mut = Bytes::from(bytes::BytesMut::from(&b"short-mut"[..]));
+  assert_eq!(&short_mut[..], b"short-mut");
+  assert!(short_mut.is_unique());
 
   // Empty fast path does not retain empty bytes::Bytes / bytes::BytesMut owners.
   let empty_drops = Arc::new(AtomicUsize::new(0));
@@ -592,7 +655,7 @@ fn zero_copy_from_and_utf8_conversions() {
   assert!(empty_bb_from_pv.is_empty());
 
   // 4. UTF-8 conversions.
-  let text_bb = bytes::Bytes::from_static(b"caf\xc3\xa9-zero-copy-utf8-string");
+  let text_bb = bytes::Bytes::from_static(b"caf\xc3\xa9-zero-copy-utf8-string-past-inline");
   let text_ptr = text_bb.as_ptr();
   let u = Utf8Bytes::try_from(text_bb).unwrap();
   assert_eq!(u.as_ptr(), text_ptr);
@@ -605,7 +668,7 @@ fn zero_copy_from_and_utf8_conversions() {
   assert_eq!(err.utf8_error().valid_up_to(), 4);
   assert_eq!(err.into_bytes().as_ptr(), bad_ptr);
 
-  let mut text_bmut = bytes::BytesMut::from(&b"mutable-utf8-zero-copy-payload"[..]);
+  let mut text_bmut = bytes::BytesMut::from(&b"mutable-utf8-zero-copy-payload-past-inline"[..]);
   let text_bmut_ptr = text_bmut.as_ptr();
   let u2 = Utf8Bytes::try_from(text_bmut).unwrap();
   assert_eq!(u2.as_ptr(), text_bmut_ptr);
@@ -625,10 +688,10 @@ fn zero_copy_from_and_utf8_conversions() {
 
 #[test]
 fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
-  // Fixed-width + float + variable-width reads through FromBytes and ToBytes.
+  // Fixed-width + float + variable-width reads through BytesBuf and PackvecBuf.
   let mut payload = [0u8; 64];
   {
-    let mut w = ToBytes::new(BytesMutN::<128>::new());
+    let mut w = PackvecBuf::new(BytesMutN::<128>::new());
     bytes::BufMut::put_u8(&mut w, 0x11);
     bytes::BufMut::put_i8(&mut w, -2);
     bytes::BufMut::put_u16(&mut w, 0x1234);
@@ -644,7 +707,7 @@ fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
     let written = inner.len();
     payload[..written].copy_from_slice(&inner);
 
-    let mut r = FromBytes::new(&payload[..written]);
+    let mut r = BytesBuf::new(&payload[..written]);
     assert_eq!(Buf::get_u8(&mut r), 0x11);
     assert_eq!(Buf::get_i8(&mut r), -2);
     assert_eq!(Buf::get_u16(&mut r), 0x1234);
@@ -662,11 +725,11 @@ fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
     assert_eq!(Buf::remaining(&r), 0);
   }
 
-  // `FromBytes::try_get_uint*`/`try_get_int*` NEVER panic on `nbytes > 8` (even if buffer is empty
-  // or large!), whereas `ToBytes::try_get_uint*`/`try_get_int*` map InvalidLength -> panic and
+  // `BytesBuf::try_get_uint*`/`try_get_int*` NEVER panic on `nbytes > 8` (even if buffer is empty
+  // or large!), whereas `PackvecBuf::try_get_uint*`/`try_get_int*` map InvalidLength -> panic and
   // NotEnoughBytes -> bytes::TryGetError.
   for buf in [&b""[..], &b"0123456789ab"[..]] {
-    let mut fb = FromBytes::new(buf);
+    let mut fb = BytesBuf::new(buf);
     let before = Buf::remaining(&fb);
     assert_eq!(
       Buf::try_get_uint(&mut fb, 9),
@@ -695,7 +758,7 @@ fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
     assert_eq!(Buf::remaining(&fb), before);
   }
 
-  let mut short_fb = FromBytes::new(&b"\x01\x02"[..]);
+  let mut short_fb = BytesBuf::new(&b"\x01\x02"[..]);
   assert_eq!(
     Buf::try_get_uint(&mut short_fb, 4),
     Err(TryGetIntegerError::NotEnoughBytes(TryGetError {
@@ -704,7 +767,7 @@ fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
     }))
   );
 
-  let mut tb = ToBytes::new(&b"\x01\x02\x03"[..]);
+  let mut tb = PackvecBuf::new(&b"\x01\x02\x03"[..]);
   assert_eq!(
     bytes::Buf::try_get_uint(&mut tb, 4),
     Err(bytes::TryGetError {
@@ -714,20 +777,20 @@ fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
   );
   assert_eq!(bytes::Buf::try_get_int_le(&mut tb, 3), Ok(0x0003_0201_i64));
 
-  // Zero-byte signed reads and negative 3-byte sign extension through FromBytes and ToBytes.
-  let mut empty_fb = FromBytes::new(&b""[..]);
+  // Zero-byte signed reads and negative 3-byte sign extension through BytesBuf and PackvecBuf.
+  let mut empty_fb = BytesBuf::new(&b""[..]);
   assert_eq!(Buf::try_get_int(&mut empty_fb, 0), Ok(0));
   assert_eq!(Buf::try_get_int_le(&mut empty_fb, 0), Ok(0));
   assert_eq!(Buf::get_int(&mut empty_fb, 0), 0);
   assert_eq!(Buf::get_int_le(&mut empty_fb, 0), 0);
 
-  let mut empty_tb = ToBytes::new(&b""[..]);
+  let mut empty_tb = PackvecBuf::new(&b""[..]);
   assert_eq!(bytes::Buf::try_get_int(&mut empty_tb, 0), Ok(0));
   assert_eq!(bytes::Buf::try_get_int_le(&mut empty_tb, 0), Ok(0));
   assert_eq!(bytes::Buf::get_int(&mut empty_tb, 0), 0);
   assert_eq!(bytes::Buf::get_int_le(&mut empty_tb, 0), 0);
 
-  let mut neg_fb = FromBytes::new(&b"\xab\xcd\xef\xef\xcd\xab\xff\xff\xff"[..]);
+  let mut neg_fb = BytesBuf::new(&b"\xab\xcd\xef\xef\xcd\xab\xff\xff\xff"[..]);
   assert_eq!(Buf::try_get_int(&mut neg_fb, 0), Ok(0));
   assert_eq!(Buf::get_int(&mut neg_fb, 0), 0);
   assert_eq!(Buf::remaining(&neg_fb), 9);
@@ -736,7 +799,7 @@ fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
   assert_eq!(Buf::try_get_int(&mut neg_fb, 3), Ok(-1));
   assert_eq!(Buf::remaining(&neg_fb), 0);
 
-  let mut neg_tb = ToBytes::new(&b"\xab\xcd\xef\xef\xcd\xab\xff\xff\xff"[..]);
+  let mut neg_tb = PackvecBuf::new(&b"\xab\xcd\xef\xef\xcd\xab\xff\xff\xff"[..]);
   assert_eq!(bytes::Buf::try_get_int(&mut neg_tb, 0), Ok(0));
   assert_eq!(bytes::Buf::get_int(&mut neg_tb, 0), 0);
   assert_eq!(bytes::Buf::remaining(&neg_tb), 9);
@@ -746,7 +809,7 @@ fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
   assert_eq!(bytes::Buf::remaining(&neg_tb), 0);
 
   let panic = catch_unwind(AssertUnwindSafe(|| {
-    let mut tb2 = ToBytes::new(&b"0123456789"[..]);
+    let mut tb2 = PackvecBuf::new(&b"0123456789"[..]);
     let _ = bytes::Buf::try_get_uint(&mut tb2, 9);
   }))
   .unwrap_err();
@@ -760,20 +823,20 @@ fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
     "unexpected panic message: {msg}"
   );
 
-  // `ToBytes::copy_to_bytes` works even past `Bytes::INLINE_CAPACITY` without `packvec_atomic`
+  // `PackvecBuf::copy_to_bytes` works even past `Bytes::INLINE_CAPACITY` without `packvec_atomic`
   // when wrapping `&[u8]`, and preserves static zero-copy pointers on `packvec::Bytes`.
   let long_slice = [b'z'; 64];
-  let mut tb_slice = ToBytes::new(&long_slice[..]);
+  let mut tb_slice = PackvecBuf::new(&long_slice[..]);
   let gathered = bytes::Buf::copy_to_bytes(&mut tb_slice, 64);
   assert_eq!(&gathered[..], &long_slice[..]);
   assert_eq!(bytes::Buf::remaining(&tb_slice), 0);
 
-  let mut tb_static = ToBytes::new(Bytes::from_static(INPUT));
+  let mut tb_static = PackvecBuf::new(Bytes::from_static(INPUT));
   let zc = bytes::Buf::copy_to_bytes(&mut tb_static, 32);
   assert_eq!(zc.as_ptr(), INPUT.as_ptr());
 
-  // `FromBytes::try_copy_to_bytes` vs `copy_to_bytes`.
-  let mut fb_bytes = FromBytes::new(bytes::Bytes::from_static(INPUT));
+  // `BytesBuf::try_copy_to_bytes` vs `copy_to_bytes`.
+  let mut fb_bytes = BytesBuf::new(bytes::Bytes::from_static(INPUT));
   assert_eq!(
     Buf::try_copy_to_bytes(&mut fb_bytes, 65),
     Err(TryCopyToBytesError::NotEnoughBytes(TryGetError {
@@ -799,7 +862,7 @@ fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
     assert_eq!(&inline_frame[..], &INPUT[..4]);
   }
 
-  // `FromBytes::try_copy_to_bytes` checks `Bytes::copy_limit()` even when `remaining() >= len`
+  // `BytesBuf::try_copy_to_bytes` checks `Bytes::copy_limit()` even when `remaining() >= len`
   // (such as a multi-chunk `Chain` saturating `remaining()` to `usize::MAX`).
   struct HugeBytesBuf;
   impl bytes::Buf for HugeBytesBuf {
@@ -816,7 +879,7 @@ fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
     }
   }
 
-  let mut huge_fb = FromBytes::new(HugeBytesBuf);
+  let mut huge_fb = BytesBuf::new(HugeBytesBuf);
   let over_limit = (isize::MAX as usize) + 1;
   assert_eq!(
     Buf::try_copy_to_bytes(&mut huge_fb, over_limit),
@@ -830,7 +893,7 @@ fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
     }))
   );
 
-  // Stalled `packvec::Buf` wrapped in `ToBytes` panics cleanly on `copy_to_bytes` past
+  // Stalled `packvec::Buf` wrapped in `PackvecBuf` panics cleanly on `copy_to_bytes` past
   // `INLINE_CAPACITY` instead of looping forever.
   struct StalledPackvecBuf;
   impl Buf for StalledPackvecBuf {
@@ -847,7 +910,7 @@ fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
 
   assert!(
     catch_unwind(AssertUnwindSafe(|| {
-      let mut stalled_tb = ToBytes::new(StalledPackvecBuf);
+      let mut stalled_tb = PackvecBuf::new(StalledPackvecBuf);
       let _ = bytes::Buf::copy_to_bytes(&mut stalled_tb, 64);
     }))
     .is_err()
@@ -947,7 +1010,7 @@ fn compat_preserves_custom_buf_and_bufmut_overrides() {
     }
   }
 
-  let mut fb = FromBytes::new(TrackBytesBuf {
+  let mut fb = BytesBuf::new(TrackBytesBuf {
     data: b"\x01\x02\x03\x04\x05\x06\x07\x08abcd",
     ..TrackBytesBuf::default()
   });
@@ -972,7 +1035,7 @@ fn compat_preserves_custom_buf_and_bufmut_overrides() {
   assert_eq!(inner.try_copy_slice_calls, 2);
   assert_eq!(inner.copy_to_bytes_calls, 1);
 
-  // Custom bytes::BufMut override survival through FromBytes<B>.
+  // Custom bytes::BufMut override survival through BytesBuf<B>.
   struct TrackBytesBufMut {
     out: [u8; 16],
     len: usize,
@@ -1036,7 +1099,7 @@ fn compat_preserves_custom_buf_and_bufmut_overrides() {
     }
   }
 
-  let mut fm = FromBytes::new(TrackBytesBufMut {
+  let mut fm = BytesBuf::new(TrackBytesBufMut {
     out: [0; 16],
     len: 0,
     put_u8_calls: 0,
@@ -1051,11 +1114,33 @@ fn compat_preserves_custom_buf_and_bufmut_overrides() {
   BufMut::put_bytes(&mut fm, b'd', 2);
   BufMut::put(&mut fm, Bytes::from_static(b"ef"));
   assert_eq!(fm.get_ref().len, 15);
+  assert_eq!(
+    &fm.get_ref().out[..15],
+    b"a\x01\x02\x03\x04\x05\x06\x07\x08bcddef"
+  );
   assert_eq!(fm.get_ref().put_u8_calls, 1);
   assert_eq!(fm.get_ref().put_u64_calls, 1);
   assert_eq!(fm.get_ref().put_slice_calls, 1);
   assert_eq!(fm.get_ref().put_bytes_calls, 1);
-  assert_eq!(fm.get_ref().put_calls, 1);
+  assert_eq!(fm.get_ref().put_calls, 0);
+
+  // `BytesBuf::put` routes through checked `try_put` and panics on a stalled source instead of
+  // spinning forever in `bytes::BufMut::put`'s default loop.
+  struct StalledSource;
+  impl Buf for StalledSource {
+    fn remaining(&self) -> usize {
+      2
+    }
+    fn chunk(&self) -> &[u8] {
+      &[]
+    }
+    fn advance(&mut self, _: usize) {}
+  }
+  let stalled = std::panic::catch_unwind(|| {
+    let mut dst = BytesBuf::new(bytes::BytesMut::with_capacity(4));
+    BufMut::put(&mut dst, StalledSource);
+  });
+  assert!(stalled.is_err());
 
   // `try_put` past remaining_mut refuses cleanly before calling put/mutating dst.
   assert_eq!(
@@ -1067,7 +1152,7 @@ fn compat_preserves_custom_buf_and_bufmut_overrides() {
   );
   assert_eq!(fm.get_ref().len, 15);
 
-  // Custom packvec::Buf & packvec::BufMut override survival through ToBytes<B>.
+  // Custom packvec::Buf & packvec::BufMut override survival through PackvecBuf<B>.
   struct TrackPackvecBuf {
     data: &'static [u8],
     pos: usize,
@@ -1140,7 +1225,7 @@ fn compat_preserves_custom_buf_and_bufmut_overrides() {
     }
   }
 
-  let mut tb = ToBytes::new(TrackPackvecBuf {
+  let mut tb = PackvecBuf::new(TrackPackvecBuf {
     data: b"\x01\x02\x03\x04\x05xyz",
     pos: 0,
     get_u16_calls: 0,
@@ -1196,7 +1281,7 @@ fn compat_preserves_custom_buf_and_bufmut_overrides() {
     }
   }
 
-  let mut tm = ToBytes::new(TrackPackvecBufMut {
+  let mut tm = PackvecBuf::new(TrackPackvecBufMut {
     buf: [MaybeUninit::uninit(); 16],
     len: 0,
     put_calls: 0,
@@ -1216,25 +1301,26 @@ fn compat_preserves_custom_buf_and_bufmut_overrides() {
 #[test]
 fn cross_trait_put_transfers_and_accessors() {
   // Wrapper accessors + trait derives coverage.
-  let mut fb = FromBytes::new(10u32);
+  let mut fb = BytesBuf::new(10u32);
   *fb.get_mut() += 5;
   assert_eq!(*fb.get_ref(), 15);
   assert_eq!(fb.into_inner(), 15);
 
-  let mut tb = ToBytes::from(20u32);
+  let mut tb = PackvecBuf::from(20u32);
   *tb.get_mut() += 1;
   assert_eq!(*tb.get_ref(), 21);
   assert_eq!(tb.into_inner(), 21);
 
-  assert_eq!(FromBytes::<u8>::default(), FromBytes::new(0u8));
-  assert!(ToBytes::new(1u8) < ToBytes::new(2u8));
+  // The adapters derive `Debug` and `Clone` only, as the crate's other adapters do.
+  assert_eq!(BytesBuf::new(7u8).clone().into_inner(), 7);
+  assert_eq!(format!("{:?}", PackvecBuf::new(1u8)), "PackvecBuf(1)");
 
   // Cross-trait transfers: zero-capacity empty `bytes::BytesMut` + non-empty `packvec::Bytes`.
   let mut empty_dst = bytes::BytesMut::new();
   <bytes::BytesMut as BufMut>::put(&mut empty_dst, Bytes::new());
   assert!(empty_dst.is_empty());
 
-  let mut bytes_mut_dst = FromBytes::new(bytes::BytesMut::new());
+  let mut bytes_mut_dst = BytesBuf::new(bytes::BytesMut::new());
   BufMut::put(&mut bytes_mut_dst, Bytes::from_static(b"abc"));
   BufMut::put(
     &mut bytes_mut_dst,
@@ -1242,7 +1328,7 @@ fn cross_trait_put_transfers_and_accessors() {
   );
   assert_eq!(&bytes_mut_dst.into_inner()[..], b"abcdef");
 
-  let mut pv_dst = ToBytes::new(BytesMut::new());
+  let mut pv_dst = PackvecBuf::new(BytesMut::new());
   bytes::BufMut::put(&mut pv_dst, bytes::Bytes::from_static(b"123"));
   bytes::BufMut::put(&mut pv_dst, bytes::BytesMut::from(&b"456"[..]));
   assert_eq!(&pv_dst.into_inner()[..], b"123456");
@@ -1271,6 +1357,85 @@ fn cross_trait_put_transfers_and_accessors() {
   assert_eq!(&bytes_uninit[..], b"vec");
 }
 
+// The adapters' four `unsafe` forwards, `chunk_mut` and `advance_mut` on each side, lend the
+// wrapped buffer's own chunk and expose what was written there. Miri checks each raw write against
+// the wrapped buffer's storage.
+#[test]
+fn adapters_forward_chunk_mut_and_advance_mut() {
+  // Writes `data` through packvec's `chunk_mut` and `advance_mut`.
+  fn put_raw<B: BufMut>(buf: &mut B, data: &[u8]) {
+    let chunk = BufMut::chunk_mut(buf);
+    assert!(chunk.len() >= data.len());
+    // SAFETY: `data.len()` slots of the chunk are written, and nothing else is.
+    unsafe { ptr::copy_nonoverlapping(data.as_ptr(), chunk.as_mut_ptr(), data.len()) };
+    // SAFETY: The first `data.len()` slots of the chunk were just written.
+    unsafe { BufMut::advance_mut(buf, data.len()) };
+  }
+
+  // Writes `data` through `bytes`' `chunk_mut` and `advance_mut`.
+  fn put_raw_bytes<B: bytes::BufMut>(buf: &mut B, data: &[u8]) {
+    let chunk = bytes::BufMut::chunk_mut(buf);
+    assert!(chunk.len() >= data.len());
+    // SAFETY: `data.len()` slots of the chunk are written, and nothing else is.
+    unsafe { ptr::copy_nonoverlapping(data.as_ptr(), chunk.as_mut_ptr(), data.len()) };
+    // SAFETY: The first `data.len()` slots of the chunk were just written.
+    unsafe { bytes::BufMut::advance_mut(buf, data.len()) };
+  }
+
+  // `BytesBuf` over three buffers of the `bytes` crate's `BufMut`.
+  let mut over_bytes_mut = BytesBuf::new(bytes::BytesMut::with_capacity(8));
+  put_raw(&mut over_bytes_mut, b"bm");
+  put_raw(&mut over_bytes_mut, b"-2");
+  assert_eq!(&over_bytes_mut.into_inner()[..], b"bm-2");
+
+  let mut over_vec = BytesBuf::new(std::vec::Vec::<u8>::with_capacity(8));
+  put_raw(&mut over_vec, b"vec");
+  assert_eq!(over_vec.into_inner(), b"vec");
+
+  let mut slots = [0u8; 4];
+  let mut over_slice = BytesBuf::new(&mut slots[..]);
+  put_raw(&mut over_slice, b"sl");
+  assert_eq!(over_slice.into_inner().len(), 2);
+  assert_eq!(&slots[..2], b"sl");
+
+  // `PackvecBuf` over three buffers of this crate's `BufMut`.
+  let mut over_vec_mut = PackvecBuf::new(BytesMut::new());
+  put_raw_bytes(&mut over_vec_mut, b"pv");
+  put_raw_bytes(&mut over_vec_mut, b"-2");
+  assert_eq!(&over_vec_mut.into_inner()[..], b"pv-2");
+
+  let mut over_one_word = PackvecBuf::new(BytesMutN::<WORD>::new());
+  put_raw_bytes(&mut over_one_word, b"1w");
+  assert_eq!(&over_one_word.into_inner()[..], b"1w");
+
+  let mut uninit = [MaybeUninit::<u8>::uninit(); 4];
+  let mut over_uninit = PackvecBuf::new(&mut uninit[..]);
+  put_raw_bytes(&mut over_uninit, b"mu");
+  assert_eq!(over_uninit.into_inner().len(), 2);
+  // SAFETY: The first two slots were written above.
+  assert_eq!(
+    unsafe { [uninit[0].assume_init(), uninit[1].assume_init()] },
+    *b"mu"
+  );
+
+  // `try_put` through `BytesBuf` copies a source of several chunks through the forwards.
+  let mut dst = BytesBuf::new(bytes::BytesMut::new());
+  let src = Buf::chain(&b"one-"[..], &b"two"[..]);
+  assert_eq!(BufMut::try_put(&mut dst, src), Ok(()));
+  assert_eq!(&dst.into_inner()[..], b"one-two");
+
+  // `limit` over each adapter writes through its chunk, as `put_slice` does by default.
+  let mut limited = BufMut::limit(BytesBuf::new(bytes::BytesMut::new()), 4);
+  BufMut::put_slice(&mut limited, b"abc");
+  assert_eq!(BufMut::remaining_mut(&limited), 1);
+  assert_eq!(&limited.into_inner().into_inner()[..], b"abc");
+
+  let mut limited_pv = bytes::BufMut::limit(PackvecBuf::new(BytesMut::new()), 4);
+  bytes::BufMut::put_slice(&mut limited_pv, b"xyz");
+  assert_eq!(bytes::BufMut::remaining_mut(&limited_pv), 1);
+  assert_eq!(&limited_pv.into_inner().into_inner()[..], b"xyz");
+}
+
 #[cfg(feature = "std")]
 #[test]
 fn std_chunks_vectored_reader_and_writer() {
@@ -1289,7 +1454,7 @@ fn std_chunks_vectored_reader_and_writer() {
 
   // Adapter chunks_vectored over disjoint Chain.
   let chain = bytes::Buf::chain(&b"left-"[..], &b"right"[..]);
-  let fb = FromBytes::new(chain);
+  let fb = BytesBuf::new(chain);
   let mut ios = [IoSlice::new(&[]); 4];
   let cnt = Buf::chunks_vectored(&fb, &mut ios);
   assert_eq!(cnt, 2);
@@ -1300,7 +1465,7 @@ fn std_chunks_vectored_reader_and_writer() {
   assert_eq!(&combined, b"left-right");
 
   let pv_chain = Buf::chain(&b"top-"[..], &b"bottom"[..]);
-  let tb = ToBytes::new(pv_chain);
+  let tb = PackvecBuf::new(pv_chain);
   let mut tb_ios = [IoSlice::new(&[]); 4];
   let tb_cnt = bytes::Buf::chunks_vectored(&tb, &mut tb_ios);
   assert_eq!(tb_cnt, 2);
@@ -1319,7 +1484,7 @@ fn std_chunks_vectored_reader_and_writer() {
   b_writer.write_all(b"bytes-writer").unwrap();
   assert_eq!(&b_writer.into_inner()[..], b"bytes-writer");
 
-  // Verify custom `chunks_vectored` overrides survive through both `FromBytes` and `ToBytes`.
+  // Verify custom `chunks_vectored` overrides survive through both `BytesBuf` and `PackvecBuf`.
   struct VectoredBytes {
     calls: core::cell::Cell<usize>,
   }
@@ -1338,7 +1503,7 @@ fn std_chunks_vectored_reader_and_writer() {
       2
     }
   }
-  let v_fb = FromBytes::new(VectoredBytes {
+  let v_fb = BytesBuf::new(VectoredBytes {
     calls: core::cell::Cell::new(0),
   });
   let mut custom_ios = [IoSlice::new(&[]); 2];
@@ -1363,9 +1528,218 @@ fn std_chunks_vectored_reader_and_writer() {
       2
     }
   }
-  let v_tb = ToBytes::new(VectoredPackvec {
+  let v_tb = PackvecBuf::new(VectoredPackvec {
     calls: core::cell::Cell::new(0),
   });
   assert_eq!(bytes::Buf::chunks_vectored(&v_tb, &mut custom_ios), 2);
   assert_eq!(v_tb.get_ref().calls.get(), 1);
+}
+
+// Each crossing from this crate into `bytes` takes out a `bytes::Bytes` that this crate adopted
+// instead of wrapping it in a second owner. A value passed back and forth then keeps a bounded
+// depth, and its final drop no longer recurses once per crossing.
+
+/// Round trips in each direction. Miri interprets every turn, so it runs fewer: the depth checks
+/// count allocations, and one turn is enough to see a level that a turn adds.
+#[cfg(packvec_atomic)]
+const ROUND_TRIPS: usize = if cfg!(miri) { 64 } else { 10_000 };
+
+/// Longer than every inline capacity, so each crossing adopts storage, and distinct at every
+/// position, so a wrong window shows.
+#[cfg(packvec_atomic)]
+fn payload() -> std::vec::Vec<u8> {
+  (0..=255).collect()
+}
+
+/// Drops `value` on a thread with a 64 KiB stack. A chain that is freed by one recursion per
+/// crossing overflows it long before `ROUND_TRIPS` levels. Miri does not model the stack size, so
+/// there the allocation counts carry the check.
+#[cfg(packvec_atomic)]
+fn drop_on_a_small_stack<T: Send + 'static>(value: T) {
+  std::thread::Builder::new()
+    .stack_size(64 * 1024)
+    .spawn(move || drop(value))
+    .expect("spawn a thread with a small stack")
+    .join()
+    .expect("the final drop returns");
+}
+
+#[cfg(packvec_atomic)]
+#[test]
+fn round_trips_from_bytes_keep_one_level() {
+  let original = bytes::Bytes::from(payload());
+  let base = original.as_ptr();
+  // The first turn makes `bytes` promote its vector to the shared form, an allocation that stays.
+  let mut value = bytes::Bytes::from(Bytes::from(original));
+  let turns = allocation_counter::measure(|| {
+    for _ in 1..ROUND_TRIPS {
+      value = bytes::Bytes::from(Bytes::from(core::mem::take(&mut value)));
+    }
+  });
+  // A turn adopts the value in one owner and frees that owner when it takes the value out again.
+  // A turn that nested would leave two allocations live: that owner, and the box in which `bytes`
+  // wraps the packvec handle.
+  assert_eq!(turns.count_current, 0, "{turns:?}");
+  assert!(turns.count_max <= 1, "{turns:?}");
+  assert_eq!(value.as_ptr(), base);
+  assert_eq!(value, payload());
+  // The value is `bytes`' own handle on the original buffer, held once, so it is unique, which a
+  // `bytes::Bytes` wrapped around a packvec handle never is.
+  assert!(value.is_unique());
+  drop_on_a_small_stack(value);
+}
+
+#[cfg(packvec_atomic)]
+#[test]
+fn round_trips_from_packvec_keep_two_levels() {
+  let original = Bytes::from(payload());
+  let base = original.as_ptr();
+  // The first turn puts the packvec handle in one `bytes` box and that `bytes::Bytes` in one packvec
+  // owner: the two levels that stay.
+  let mut value = Bytes::from(bytes::Bytes::from(original));
+  let turns = allocation_counter::measure(|| {
+    for _ in 1..ROUND_TRIPS {
+      value = Bytes::from(bytes::Bytes::from(core::mem::take(&mut value)));
+    }
+  });
+  // A later turn takes the `bytes::Bytes` out of its owner, frees that owner, and adopts the
+  // `bytes::Bytes` in a new one. A turn that nested would leave two more allocations live.
+  assert_eq!(turns.count_current, 0, "{turns:?}");
+  assert!(turns.count_max <= 1, "{turns:?}");
+  assert_eq!(value.as_ptr(), base);
+  assert_eq!(value.as_slice(), &payload()[..]);
+  drop_on_a_small_stack(value);
+}
+
+#[cfg(packvec_atomic)]
+#[test]
+fn a_strip_keeps_the_window_and_its_offset() {
+  let original = bytes::Bytes::from(payload());
+  let base = original.as_ptr();
+  let mut handle = Bytes::from(original);
+  handle.advance(10);
+  handle.truncate(200);
+  let middle = handle.slice(5..150);
+  let frame = handle.split_to(40);
+  let windows = [
+    (bytes::Bytes::from(middle), 15..160),
+    (bytes::Bytes::from(frame), 10..50),
+    (bytes::Bytes::from(handle), 50..210),
+  ];
+  for (stripped, range) in &windows {
+    assert_eq!(stripped.as_ptr(), base.wrapping_add(range.start));
+    assert_eq!(stripped[..], payload()[range.clone()]);
+  }
+  // Each is `bytes`' own handle on the original buffer, so the last one left is unique.
+  let [(first, _), (second, _), (last, _)] = windows;
+  drop((first, second));
+  assert!(last.is_unique());
+}
+
+#[cfg(packvec_atomic)]
+#[test]
+fn a_slice_that_came_out_crosses_again_on_the_same_buffer() {
+  let original = bytes::Bytes::from(payload());
+  let base = original.as_ptr();
+  let handle = Bytes::from(original);
+  // A packvec slice of a `bytes` buffer comes out as a slice of that buffer.
+  let out = bytes::Bytes::from(handle.slice(32..96));
+  assert_eq!(out.as_ptr(), base.wrapping_add(32));
+  assert_eq!(out[..], payload()[32..96]);
+  // A `bytes` slice of that crosses in, is sliced again, and comes out on the same buffer.
+  let again = bytes::Bytes::from(Bytes::from(out.slice(8..40)).slice(4..20));
+  assert_eq!(again.as_ptr(), base.wrapping_add(44));
+  assert_eq!(again[..], payload()[44..60]);
+  drop((handle, out));
+  assert!(again.is_unique());
+}
+
+#[cfg(packvec_atomic)]
+#[test]
+fn a_bytes_mut_source_comes_back_as_bytes_own_handle() {
+  let mut source = bytes::BytesMut::with_capacity(512);
+  source.extend_from_slice(&payload());
+  let base = source.as_ptr();
+  let handle = Bytes::from(source);
+  let out = bytes::Bytes::from(handle.slice(1..));
+  assert_eq!(out.as_ptr(), base.wrapping_add(1));
+  assert_eq!(out[..], payload()[1..]);
+  drop(handle);
+  // Unique once the packvec handle is gone, `bytes`' own handle thaws where it is.
+  let thawed = out.try_into_mut().expect("bytes' own handle thaws");
+  assert_eq!(thawed.as_ptr(), base.wrapping_add(1));
+
+  // A frame that packvec's `Buf` takes from a `bytes::BytesMut` comes back the same way.
+  let mut source = bytes::BytesMut::from(&payload()[..]);
+  let base = source.as_ptr();
+  let frame = <bytes::BytesMut as Buf>::try_copy_to_bytes(&mut source, 100).unwrap();
+  let out = bytes::Bytes::from(frame);
+  assert_eq!(out.as_ptr(), base);
+  assert_eq!(out[..], payload()[..100]);
+  drop(source);
+  assert!(out.is_unique());
+}
+
+#[cfg(packvec_atomic)]
+#[test]
+fn frames_taken_through_either_buf_come_back_as_bytes_own_handles() {
+  // `bytes::Buf::copy_to_bytes` on a packvec handle that adopted a `bytes` buffer.
+  let original = bytes::Bytes::from(payload());
+  let base = original.as_ptr();
+  let mut handle = Bytes::from(original);
+  let frame = bytes::Buf::copy_to_bytes(&mut handle, 64);
+  assert_eq!(frame.as_ptr(), base);
+  let mut wrapped = PackvecBuf::new(handle);
+  let second = bytes::Buf::copy_to_bytes(&mut wrapped, 64);
+  assert_eq!(second.as_ptr(), base.wrapping_add(64));
+  assert_eq!(second[..], payload()[64..128]);
+  let rest = bytes::Bytes::from(wrapped.into_inner());
+  assert_eq!(rest.as_ptr(), base.wrapping_add(128));
+  drop((rest, second));
+  assert!(frame.is_unique());
+
+  // `packvec::Buf::try_copy_to_bytes` on a `bytes::Bytes`, and back.
+  let mut source = bytes::Bytes::from(payload());
+  let base = source.as_ptr();
+  let frame = <bytes::Bytes as Buf>::try_copy_to_bytes(&mut source, 100).unwrap();
+  let out = bytes::Bytes::from(frame);
+  assert_eq!(out.as_ptr(), base);
+  drop(source);
+  assert!(out.is_unique());
+}
+
+#[cfg(packvec_atomic)]
+#[test]
+fn utf8_handles_come_back_as_bytes_own_handles() {
+  let text = "packvec, bytes, é and 🦀 ".repeat(8);
+  let original = bytes::Bytes::from(text.clone().into_bytes());
+  let base = original.as_ptr();
+  let handle = Utf8Bytes::try_from(original).unwrap();
+  let start = text.find('é').unwrap();
+  let out = bytes::Bytes::from(handle.slice(start..));
+  assert_eq!(out.as_ptr(), base.wrapping_add(start));
+  assert_eq!(out[..], text.as_bytes()[start..]);
+  drop(handle);
+  assert!(out.is_unique());
+
+  // A `bytes::BytesMut` that `TryFrom` freezes and adopts comes back the same way.
+  let source = bytes::BytesMut::from(text.as_bytes());
+  let base = source.as_ptr();
+  let handle = Utf8Bytes::try_from(source).unwrap();
+  let mut value = bytes::Bytes::from(handle.clone());
+  assert_eq!(value.as_ptr(), base);
+  drop(handle);
+  assert!(value.is_unique());
+
+  // Round trips through the UTF-8 handles keep one level, as through the byte handles.
+  let turns = allocation_counter::measure(|| {
+    for _ in 0..ROUND_TRIPS {
+      let utf8 = Utf8Bytes::try_from(core::mem::take(&mut value)).unwrap();
+      value = bytes::Bytes::from(utf8);
+    }
+  });
+  assert_eq!(turns.count_current, 0, "{turns:?}");
+  assert_eq!(value.as_ptr(), base);
+  assert!(value.is_unique());
+  drop_on_a_small_stack(value);
 }

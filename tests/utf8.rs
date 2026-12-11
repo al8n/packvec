@@ -285,6 +285,14 @@ fn comparisons_indexing_borrow_and_conversions_match_str() {
     Utf8BytesMutN::<WORD>::try_from(b"12345678".as_slice()),
     Err(FromBytesError::Capacity(_))
   ));
+  assert!(matches!(
+    Utf8BytesN::<WORD>::try_from(b"1234567\xff".as_slice()),
+    Err(FromBytesError::Capacity(_))
+  ));
+  assert!(matches!(
+    Utf8BytesMutN::<WORD>::try_from(b"1234567\xff".as_slice()),
+    Err(FromBytesError::Capacity(_))
+  ));
   assert_eq!(
     Utf8BytesN::<8>::try_from(b"a\xc3\xa9".as_slice()).unwrap(),
     "aé"
@@ -408,6 +416,129 @@ fn shared_ownership_from_owner_and_freeze_thaw_round_trips() {
   assert_eq!(recovered.as_ptr(), buf_ptr);
 }
 
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[test]
+fn short_owned_strings_and_vecs_copy_inline_and_drop_large_allocations() {
+  const WORD: usize = size_of::<usize>();
+  let huge_cap: usize = if cfg!(miri) { 4096 } else { 1 << 20 };
+
+  fn lives_inline<H>(handle: &H, bytes: &[u8]) -> bool {
+    let base = core::ptr::from_ref(handle).addr();
+    let addr = bytes.as_ptr().addr();
+    (base..base + size_of::<H>()).contains(&addr)
+  }
+
+  let make_short_string = || {
+    let mut s = String::with_capacity(huge_cap);
+    s.push('x');
+    s
+  };
+  let make_short_vec = || {
+    let mut v = Vec::with_capacity(huge_cap);
+    v.push(b'x');
+    v
+  };
+
+  let mut_try = Utf8BytesMut::try_from_string(make_short_string()).unwrap();
+  assert_eq!(mut_try.as_str(), "x");
+  assert!(lives_inline(&mut_try, mut_try.as_bytes()));
+  assert_eq!(mut_try.capacity(), Utf8BytesMut::INLINE_CAPACITY);
+
+  let mut_from = Utf8BytesMut::from(make_short_string());
+  assert_eq!(mut_from.as_str(), "x");
+  assert!(lives_inline(&mut_from, mut_from.as_bytes()));
+  assert_eq!(mut_from.capacity(), Utf8BytesMut::INLINE_CAPACITY);
+
+  let mut_box = Utf8BytesMut::from(Box::<str>::from("x"));
+  assert_eq!(mut_box.as_str(), "x");
+  assert!(lives_inline(&mut_box, mut_box.as_bytes()));
+
+  let mut_cow = Utf8BytesMut::from(Cow::<str>::Owned(make_short_string()));
+  assert_eq!(mut_cow.as_str(), "x");
+  assert!(lives_inline(&mut_cow, mut_cow.as_bytes()));
+  assert_eq!(mut_cow.capacity(), Utf8BytesMut::INLINE_CAPACITY);
+
+  let mut_vec = Utf8BytesMut::try_from(make_short_vec()).unwrap();
+  assert_eq!(mut_vec.as_str(), "x");
+  assert!(lives_inline(&mut_vec, mut_vec.as_bytes()));
+  assert_eq!(mut_vec.capacity(), Utf8BytesMut::INLINE_CAPACITY);
+
+  let mut_u0_empty =
+    Utf8VecMut::<packvec::typenum::U0>::try_from_string(String::with_capacity(huge_cap)).unwrap();
+  assert!(mut_u0_empty.is_empty());
+  assert_eq!(mut_u0_empty.capacity(), 0);
+
+  let mut_u0_from_empty = Utf8VecMut::<packvec::typenum::U0>::from(String::with_capacity(huge_cap));
+  assert!(mut_u0_from_empty.is_empty());
+  assert_eq!(mut_u0_from_empty.capacity(), 0);
+
+  // Strings exceeding `INLINE_CAPACITY` still adopt their heap allocation and spare capacity.
+  let mut long_mut_s = String::with_capacity(huge_cap);
+  long_mut_s.push_str(&"y".repeat(Utf8BytesMut::INLINE_CAPACITY + 1));
+  let long_mut_ptr = long_mut_s.as_ptr();
+  let long_mut_cap = long_mut_s.capacity();
+  let adopted_mut = Utf8BytesMut::try_from_string(long_mut_s).unwrap();
+  assert_eq!(adopted_mut.as_bytes().as_ptr(), long_mut_ptr);
+  assert_eq!(adopted_mut.capacity(), long_mut_cap);
+
+  // Oversized bounded `try_from_string` returns the original `String` untouched.
+  let mut over_word = String::with_capacity(huge_cap);
+  over_word.push_str(&"z".repeat(Utf8BytesMutN::<WORD>::INLINE_CAPACITY + 1));
+  let over_ptr = over_word.as_ptr();
+  let over_cap = over_word.capacity();
+  let err_mut = Utf8BytesMutN::<WORD>::try_from_string(over_word).unwrap_err();
+  assert_eq!(err_mut.as_ptr(), over_ptr);
+  assert_eq!(err_mut.capacity(), over_cap);
+
+  #[cfg(packvec_atomic)]
+  {
+    let ro_try = Utf8Bytes::try_from_string(make_short_string()).unwrap();
+    assert_eq!(ro_try.as_str(), "x");
+    assert!(lives_inline(&ro_try, ro_try.as_bytes()));
+    assert!(ro_try.into_string().capacity() < huge_cap);
+
+    let ro_from = Utf8Bytes::from(make_short_string());
+    assert_eq!(ro_from.as_str(), "x");
+    assert!(lives_inline(&ro_from, ro_from.as_bytes()));
+    assert!(ro_from.into_string().capacity() < huge_cap);
+
+    let ro_box = Utf8Bytes::from(Box::<str>::from("x"));
+    assert_eq!(ro_box.as_str(), "x");
+    assert!(lives_inline(&ro_box, ro_box.as_bytes()));
+
+    let ro_cow = Utf8Bytes::from(Cow::<str>::Owned(make_short_string()));
+    assert_eq!(ro_cow.as_str(), "x");
+    assert!(lives_inline(&ro_cow, ro_cow.as_bytes()));
+
+    let ro_vec = Utf8Bytes::try_from(make_short_vec()).unwrap();
+    assert_eq!(ro_vec.as_str(), "x");
+    assert!(lives_inline(&ro_vec, ro_vec.as_bytes()));
+    assert!(ro_vec.into_string().capacity() < huge_cap);
+
+    let ro_u0_empty = Utf8Vec::<packvec::typenum::U0>::from(String::with_capacity(huge_cap));
+    assert!(ro_u0_empty.is_empty());
+    assert_eq!(ro_u0_empty.into_string().capacity(), 0);
+
+    let ro_u0_vec_empty =
+      Utf8Vec::<packvec::typenum::U0>::try_from(Vec::<u8>::with_capacity(huge_cap)).unwrap();
+    assert!(ro_u0_vec_empty.is_empty());
+    assert_eq!(ro_u0_vec_empty.into_string().capacity(), 0);
+
+    let non_empty_u0 = make_short_string();
+    let non_empty_u0_ptr = non_empty_u0.as_ptr();
+    let ro_u0_one = Utf8Vec::<packvec::typenum::U0>::from(non_empty_u0);
+    assert_eq!(ro_u0_one.as_bytes().as_ptr(), non_empty_u0_ptr);
+
+    let mut over_ro_word = String::with_capacity(huge_cap);
+    over_ro_word.push_str(&"z".repeat(Utf8BytesN::<WORD>::INLINE_CAPACITY + 1));
+    let over_ro_ptr = over_ro_word.as_ptr();
+    let over_ro_cap = over_ro_word.capacity();
+    let err_ro = Utf8BytesN::<WORD>::try_from_string(over_ro_word).unwrap_err();
+    assert_eq!(err_ro.as_ptr(), over_ro_ptr);
+    assert_eq!(err_ro.capacity(), over_ro_cap);
+  }
+}
+
 #[test]
 fn verify_budget_helper_bounds() {
   fn check<const N: usize>()
@@ -517,13 +648,27 @@ fn check_public_utf8_parity(bytes: &[u8]) {
   }
 
   if let Err(exp) = expected {
-    match Utf8Bytes::try_from(bytes) {
-      Err(FromBytesError::InvalidUtf8(got)) => assert_public_utf8_error_eq(got, exp),
-      other => panic!("expected InvalidUtf8 from Utf8Bytes::try_from, got {other:?}"),
+    if Bytes::try_copy_from_slice(bytes).is_ok() {
+      match Utf8Bytes::try_from(bytes) {
+        Err(FromBytesError::InvalidUtf8(got)) => assert_public_utf8_error_eq(got, exp),
+        other => panic!("expected InvalidUtf8 from Utf8Bytes::try_from, got {other:?}"),
+      }
+    } else {
+      assert!(matches!(
+        Utf8Bytes::try_from(bytes),
+        Err(FromBytesError::Capacity(_))
+      ));
     }
-    match Utf8BytesMut::try_from(bytes) {
-      Err(FromBytesError::InvalidUtf8(got)) => assert_public_utf8_error_eq(got, exp),
-      other => panic!("expected InvalidUtf8 from Utf8BytesMut::try_from, got {other:?}"),
+    if BytesMut::try_copy_from_slice(bytes).is_ok() {
+      match Utf8BytesMut::try_from(bytes) {
+        Err(FromBytesError::InvalidUtf8(got)) => assert_public_utf8_error_eq(got, exp),
+        other => panic!("expected InvalidUtf8 from Utf8BytesMut::try_from, got {other:?}"),
+      }
+    } else {
+      assert!(matches!(
+        Utf8BytesMut::try_from(bytes),
+        Err(FromBytesError::Capacity(_))
+      ));
     }
   }
 

@@ -321,8 +321,13 @@ fn owned_split_edges_and_clear_release_exactly_the_expected_owner() {
   data.clear();
   assert_eq!(drops.load(SeqCst), 6);
 
+  // An empty range holds no storage, and an advanced window keeps the elements until it is
+  // cleared.
   let data = tracked(&drops);
-  let mut empty_window = data.slice(..0);
+  assert!(data.slice(..0).is_empty());
+  assert_eq!(drops.load(SeqCst), 6);
+  let mut empty_window = data.clone();
+  empty_window.advance(empty_window.len());
   drop(data);
   assert_eq!(drops.load(SeqCst), 6);
   empty_window.clear();

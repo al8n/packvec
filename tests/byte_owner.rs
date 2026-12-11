@@ -10,7 +10,6 @@ fn byte_owner_error_kind_implements_standard_traits_without_alloc() {
     ByteOwnerErrorKind::Misaligned,
     ByteOwnerErrorKind::LengthNotMultiple,
     ByteOwnerErrorKind::HandleTooSmall,
-    ByteOwnerErrorKind::LengthOverflow,
   ];
   for (i, &kind) in kinds.iter().enumerate() {
     assert!(!format!("{kind:?}").is_empty());
