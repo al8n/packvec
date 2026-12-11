@@ -10,11 +10,13 @@ yanked = "deny"
 
 [licenses]
 # The template's own licenses, criterion's (`unicode-ident` is "(MIT OR Apache-2.0) AND
-# Unicode-3.0"), and pyo3-build-config's (`target-lexicon` is "Apache-2.0 WITH LLVM-exception").
-# The list is derived from `cargo metadata`: each package's `license` field, read as an SPDX
-# expression. Every other package in the tree is MIT, Apache-2.0, or an OR that includes one of the
-# two. A crate adds the licenses its own dependencies need.
-allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "Unicode-3.0"]
+# Unicode-3.0"), pyo3-build-config's (`target-lexicon` is "Apache-2.0 WITH LLVM-exception"), and
+# sqlx's and async-graphql's (`Inflector` is BSD-2-Clause, `encoding_rs` is "(Apache-2.0 OR MIT)
+# AND BSD-3-Clause", and `foldhash` is Zlib). The list is derived from `cargo metadata`: each
+# package's `license` field, read as an SPDX expression. Every other package in the tree is MIT,
+# Apache-2.0, or an OR that includes one of the two. A crate adds the licenses its own dependencies
+# need.
+allow = ["MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "Unicode-3.0", "BSD-2-Clause", "BSD-3-Clause", "Zlib"]
 # criterion is a dev-dependency, which the tool skips by default because no consumer receives it.
 # Contributors and CI build it, so its tree is checked as well.
 include-dev = true

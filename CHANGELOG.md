@@ -9,6 +9,23 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+- Optional `sqlx` (0.9, requiring Rust 1.94) and `async-graphql` (7.2, requiring
+  Rust 1.89) features (while keeping the crate's 1.85 MSRV when neither is
+  enabled):
+  - `sqlx`: generic `Type<DB>`, `Encode<'_, DB>`, and `Decode<'r, DB>` across
+    every `DB: Database` supporting borrowed byte and string slices for
+    `Vec<u8, S>`, `VecMut<u8, S>`, `LocalVec<u8, S>` (with `alloc` or `std`,
+    decoding on budgets of three machine words or more), `Utf8Vec<S>`, and
+    `Utf8VecMut<S>`. Decoding borrows directly from the row so inline values
+    allocate nothing on the heap and bounded budgets return `TryPutError`
+    boxed in `BoxDynError` without panicking.
+  - `async-graphql`: `ScalarType`, `InputType`, and `OutputType` across every
+    budget for `Vec<u8, S>` and `VecMut<u8, S>` under the `Bytes` scalar
+    (`Value::Binary`, with zero-copy `bytes::Bytes` adoption and static/heap
+    sharing on shared external-capable handles) and for `Utf8Vec<S>` and
+    `Utf8VecMut<S>` under GraphQL's built-in `String` scalar (`Value::String`,
+    never redeclared in SDL, copying short strings inline and moving longer
+    `String` allocations into heap storage where supported).
 - Optional `wasm` feature (integrating with `wasm-bindgen` and `js-sys`, forwarding `std` weakly
   without pulling `std` or `alloc` into core-only feature combinations):
   - Strict UTF-16 validation and single-scalar decoding (`wasm::validate_utf16`,

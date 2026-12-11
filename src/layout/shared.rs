@@ -1277,7 +1277,7 @@ const _: () = {
 
 impl<S: InlineSize> Vec<u8, S> {
   /// Returns the borrowed `'static` slice when this handle was built from static storage.
-  #[cfg(feature = "bytes")]
+  #[cfg(any(feature = "bytes", feature = "async-graphql"))]
   pub(crate) fn as_static_slice(&self) -> Option<&'static [u8]> {
     if self.layout.is_inline() {
       return None;
