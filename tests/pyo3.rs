@@ -1,6 +1,6 @@
 //! Integration tests for the optional `pyo3` feature.
 
-#![cfg(all(feature = "pyo3", not(miri)))]
+#![cfg(all(feature = "pyo3", feature = "std", not(miri)))]
 
 use pyo3::{
   buffer::PyBuffer,
@@ -19,7 +19,7 @@ use packvec::{
   TryGetError, TryGetIntegerError, TryPutError, TryPutIntegerCheckedError, TryPutIntegerError,
   TryReserveError, Utf8Bytes, Utf8BytesMut, Utf8BytesMutN, Utf8BytesN, Utf8EditError,
   Utf8FormatError, Utf8IndexError, Utf8Vec, Vec,
-  python::{PyBytes, PyBytesMut, PyUtf8Bytes, PyUtf8BytesMut},
+  python::{PyBytesMut, PySharedBytes, PySharedUtf8Bytes, PyUtf8BytesMut},
   register_classes,
   typenum::U0,
 };
@@ -173,7 +173,7 @@ fn direct_bytes_and_bytearray_conversions() {
 fn rust_wrapper_types_and_from_py_object_api() {
   with_py(|py| {
     // PyBytes
-    let mut wb = PyBytes::from(Bytes::copy_from_slice(b"abcdef"));
+    let mut wb = PySharedBytes::from(Bytes::copy_from_slice(b"abcdef"));
     assert_eq!(wb.as_slice(), b"abcdef");
     assert_eq!(AsRef::<[u8]>::as_ref(&wb), b"abcdef");
     assert_eq!(AsRef::<Bytes>::as_ref(&wb).as_slice(), b"abcdef");
@@ -181,11 +181,11 @@ fn rust_wrapper_types_and_from_py_object_api() {
     wb.as_inner_mut().advance(2);
     assert_eq!(&*wb, b"cdef");
     let py_wb = Py::new(py, wb.clone()).unwrap();
-    let extracted_wb: PyBytes = py_wb.bind(py).extract().unwrap();
+    let extracted_wb: PySharedBytes = py_wb.bind(py).extract().unwrap();
     assert_eq!(extracted_wb, wb);
     let unwrapped_b: Bytes = extracted_wb.into_inner();
     assert_eq!(unwrapped_b.as_slice(), b"cdef");
-    assert_eq!(Bytes::from(PyBytes::default()).as_slice(), b"");
+    assert_eq!(Bytes::from(PySharedBytes::default()).as_slice(), b"");
 
     // PyBytesMut
     let mut wbm = PyBytesMut::from(BytesMut::try_copy_from_slice(b"hello").unwrap());
@@ -205,7 +205,7 @@ fn rust_wrapper_types_and_from_py_object_api() {
     assert_eq!(BytesMut::from(PyBytesMut::default()).as_slice(), b"");
 
     // PyUtf8Bytes
-    let mut wu = PyUtf8Bytes::from(Utf8Bytes::copy_from_str("rust-py"));
+    let mut wu = PySharedUtf8Bytes::from(Utf8Bytes::copy_from_str("rust-py"));
     assert_eq!(wu.as_str(), "rust-py");
     assert_eq!(wu.as_bytes(), b"rust-py");
     assert_eq!(AsRef::<str>::as_ref(&wu), "rust-py");
@@ -215,10 +215,10 @@ fn rust_wrapper_types_and_from_py_object_api() {
     wu.as_inner_mut().advance(5);
     assert_eq!(&*wu, "py");
     let py_wu = Py::new(py, wu.clone()).unwrap();
-    let extracted_wu: PyUtf8Bytes = py_wu.bind(py).extract().unwrap();
+    let extracted_wu: PySharedUtf8Bytes = py_wu.bind(py).extract().unwrap();
     assert_eq!(extracted_wu, wu);
     assert_eq!(extracted_wu.into_inner().as_str(), "py");
-    assert_eq!(Utf8Bytes::from(PyUtf8Bytes::default()).as_str(), "");
+    assert_eq!(Utf8Bytes::from(PySharedUtf8Bytes::default()).as_str(), "");
 
     // PyUtf8BytesMut
     let mut wum = PyUtf8BytesMut::from(Utf8BytesMut::try_copy_from_str("edit").unwrap());
@@ -341,17 +341,25 @@ fn bounded_handle_budgets_and_no_atomic_limits() {
       let um: Utf8BytesMut = py_str_over.extract().unwrap();
       assert_eq!(um.as_str(), str_over.as_str());
 
-      // PEP 3118 memoryview export on > INLINE_CAPACITY PyBytesMut / PyUtf8BytesMut works even
+      // `BytesMut` and `Utf8BytesMut` export no buffer, as in smol-bytes: `bytes(x)` copies, even
       // under packvec_no_atomic, and a failed freeze() preserves self.inner intact.
       let py_bm_heap = Py::new(py, PyBytesMut::new(bm)).unwrap();
-      let buf_bm = PyBuffer::<u8>::get(py_bm_heap.bind(py)).unwrap();
-      assert_eq!(buf_bm.to_vec(py).unwrap(), over_inline);
-      drop(buf_bm);
+      let no_export = PyBuffer::<u8>::get(py_bm_heap.bind(py)).unwrap_err();
+      assert!(no_export.is_instance_of::<PyTypeError>(py));
+      let bm_copy = py_bm_heap.bind(py).call_method0("__bytes__").unwrap();
+      assert_eq!(
+        bm_copy.cast::<RawPyBytes>().unwrap().as_bytes(),
+        over_inline.as_slice()
+      );
 
       let py_um_heap = Py::new(py, PyUtf8BytesMut::new(um)).unwrap();
-      let buf_um = PyBuffer::<u8>::get(py_um_heap.bind(py)).unwrap();
-      assert_eq!(buf_um.to_vec(py).unwrap(), str_over.as_bytes());
-      drop(buf_um);
+      let no_export = PyBuffer::<u8>::get(py_um_heap.bind(py)).unwrap_err();
+      assert!(no_export.is_instance_of::<PyTypeError>(py));
+      let um_copy = py_um_heap.bind(py).call_method0("__bytes__").unwrap();
+      assert_eq!(
+        um_copy.cast::<RawPyBytes>().unwrap().as_bytes(),
+        str_over.as_bytes()
+      );
 
       #[cfg(not(packvec_atomic))]
       {
@@ -371,8 +379,23 @@ fn bounded_handle_budgets_and_no_atomic_limits() {
 #[test]
 fn zero_copy_pybytes_and_pystring_via_from_owner_and_cross_thread_drop() {
   with_py(|py| {
-    // Both short and large non-empty PyBytes borrow zero-copy on 3+-word handles
-    for payload in [&b"short"[..], &[b'Q'; 4096][..]] {
+    // A short `bytes` is copied inline, as the crate copies a short frame, and keeps no object.
+    let short = RawPyBytes::new(py, b"short");
+    let short_ptr = short.as_bytes().as_ptr();
+    let short_extracted: Bytes = short.extract().unwrap();
+    assert_eq!(short_extracted.as_slice(), b"short");
+    assert_ne!(short_extracted.as_slice().as_ptr(), short_ptr);
+    assert!(short_extracted.is_unique());
+    assert!(Bytes::from(&short).is_unique());
+    let short_wide: BytesN<64> = short.extract().unwrap();
+    assert!(short_wide.is_unique());
+    // The zero budget has no inline room, so it adopts even a short value.
+    let short_zero: Vec<u8, U0> = short.extract().unwrap();
+    assert_eq!(short_zero.as_slice().as_ptr(), short_ptr);
+
+    // A longer one is adopted without copying on 3+-word handles.
+    {
+      let payload = &[b'Q'; 4096][..];
       let py_bytes = RawPyBytes::new(py, payload);
       let expected_ptr = py_bytes.as_bytes().as_ptr();
 
@@ -412,11 +435,15 @@ fn zero_copy_pybytes_and_pystring_via_from_owner_and_cross_thread_drop() {
     }
 
     // Zero-copy Utf8Bytes from PyBytes (TryFrom) and PyString (FromPyObject)
-    let utf8_py_bytes = RawPyBytes::new(py, "héllo 🦀 zero-copy".as_bytes());
+    let utf8_py_bytes =
+      RawPyBytes::new(py, "héllo 🦀 zero-copy past the inline capacity".as_bytes());
     let expected_b_ptr = utf8_py_bytes.as_bytes().as_ptr();
     let utf8_from_b = Utf8Bytes::try_from(utf8_py_bytes).unwrap();
     assert_eq!(utf8_from_b.as_bytes().as_ptr(), expected_b_ptr);
-    assert_eq!(utf8_from_b.as_str(), "héllo 🦀 zero-copy");
+    assert_eq!(
+      utf8_from_b.as_str(),
+      "héllo 🦀 zero-copy past the inline capacity"
+    );
 
     let py_str = PyString::new(py, "ascii_zero_copy_pystring_payload_1234567890");
     let expected_s_ptr = py_str.to_str().unwrap().as_ptr();
@@ -491,7 +518,7 @@ fn utf8_validation_and_surrogate_rejection() {
         .is_instance_of::<PyUnicodeEncodeError>(py)
     );
 
-    // Invalid UTF-8 bytes in TryFrom<&Bound<PyByteArray>> and TryFrom<&Bound<PyBytes>>
+    // Invalid UTF-8 bytes in TryFrom<&Bound<PyByteArray>> and TryFrom<&Bound<PySharedBytes>>
     let bad = b"ok\xff\xfeend";
     let bad_py_bytes = RawPyBytes::new(py, bad);
     let bad_py_ba = PyByteArray::new(py, bad);
@@ -507,12 +534,20 @@ fn utf8_validation_and_surrogate_rejection() {
 
     #[cfg(packvec_atomic)]
     {
-      let expected_ptr = bad_py_bytes.as_bytes().as_ptr();
-      let from_utf8_err = Utf8Bytes::try_from(bad_py_bytes.clone()).unwrap_err();
+      // A long value is adopted, so the error hands back a handle on the same object.
+      let long_bad = [&b"ok\xff\xfe"[..], &[b'e'; 64][..]].concat();
+      let long_bad_py = RawPyBytes::new(py, &long_bad);
+      let expected_ptr = long_bad_py.as_bytes().as_ptr();
+      let from_utf8_err = Utf8Bytes::try_from(long_bad_py).unwrap_err();
       assert_eq!(from_utf8_err.utf8_error().valid_up_to(), 2);
       let recovered = from_utf8_err.into_bytes();
       assert_eq!(recovered.as_slice().as_ptr(), expected_ptr);
-      assert_eq!(recovered.as_slice(), bad);
+      assert_eq!(recovered.as_slice(), long_bad.as_slice());
+
+      // A short one is copied inline, so the error hands back the copy.
+      let short_err = Utf8Bytes::try_from(bad_py_bytes.clone()).unwrap_err();
+      assert_eq!(short_err.utf8_error().valid_up_to(), 2);
+      assert_eq!(short_err.into_bytes().as_slice(), bad);
     }
   });
 }
@@ -542,13 +577,20 @@ bm = BytesMut.from_bytes(b'abc')
 for mut_op in [
     lambda: bm.reserve(HUGE),
     lambda: bm.resize(HUGE, 0),
-    lambda: bm.put_bytes(0, HUGE),
+    lambda: bm.put_bytes(0, HUGE - 3),
 ]:
     try:
         mut_op()
         raise AssertionError('expected MemoryError')
     except MemoryError:
         assert bytes(bm) == b'abc'
+
+# Past `remaining_mut()`, a stated limit, a put is refused before it allocates.
+try:
+    bm.put_bytes(0, HUGE)
+    raise AssertionError('expected BufferError')
+except BufferError:
+    assert bytes(bm) == b'abc'
 
 um = Utf8BytesMut.from_str('abc')
 try:
@@ -564,11 +606,125 @@ except MemoryError:
   });
 }
 
+// ctypes writes a byte array's format with a byte order, `<B`, `<b` or `<c` on a little-endian
+// host, which a byte has no use for: each array copies every byte value, as a constructor's input
+// and as `put_slice`'s.
+#[test]
+fn ctypes_byte_arrays_copy_every_byte_value() {
+  with_py(|py| {
+    let m = setup_test_module(py, "packvec_ctypes_mod");
+    let locals = m.dict();
+    py.run(
+      cr#"
+import ctypes
+values = b'\x00\x80\xff'
+arrays = [
+    (ctypes.c_ubyte * 3)(0x00, 0x80, 0xff),
+    (ctypes.c_byte * 3)(0, -128, -1),
+    (ctypes.c_char * 3)(b'\x00', b'\x80', b'\xff'),
+]
+for array in arrays:
+    form = memoryview(array).format
+    assert bytes(Bytes.from_bytes(array)) == values, form
+    assert bytes(BytesMut.from_bytes(array)) == values, form
+    buf = BytesMut.from_bytes(b'')
+    buf.put_slice(array)
+    assert bytes(buf) == values, form
+"#,
+      Some(&locals),
+      Some(&locals),
+    )
+    .unwrap();
+  });
+}
+
+// `unsplit` appends a copy of `other`, which keeps its contents. Passing the receiver itself is
+// refused by PyO3's borrow rules, and the refused call leaves the receiver as it was.
+#[test]
+fn unsplit_keeps_both_buffers_and_a_refused_one_changes_nothing() {
+  with_py(|py| {
+    let m = setup_test_module(py, "packvec_unsplit_mod");
+    let locals = m.dict();
+    py.run(
+      c"
+for make, read in (
+    (lambda: BytesMut.from_bytes(b'abc'), bytes),
+    (lambda: Utf8BytesMut.from_str('abc'), str),
+):
+    buf = make()
+    try:
+        buf.unsplit(buf)
+        raise AssertionError('expected RuntimeError')
+    except RuntimeError:
+        pass
+    assert read(buf) == read(make())
+    other = make()
+    buf.unsplit(other)
+    assert read(other) == read(make())
+    assert read(buf) == read(make()) * 2
+",
+      Some(&locals),
+      Some(&locals),
+    )
+    .unwrap();
+  });
+}
+
+// A second registration keeps the canonical module of the first, so an instance made through
+// the second module's classes unpickles with only the canonical module importable. Other tests
+// register in parallel, so the canonical module is whichever registered first, and it is read.
+#[test]
+fn a_second_registration_keeps_the_canonical_pickle_module() {
+  with_py(|py| {
+    let modules = || -> std::vec::Vec<String> {
+      [
+        py.get_type::<PySharedBytes>(),
+        py.get_type::<PyBytesMut>(),
+        py.get_type::<PySharedUtf8Bytes>(),
+        py.get_type::<PyUtf8BytesMut>(),
+      ]
+      .iter()
+      .map(|class| class.getattr("__module__").unwrap().extract().unwrap())
+      .collect()
+    };
+    setup_test_module(py, "packvec_pickle_first");
+    let canonical = modules();
+    let second = setup_test_module(py, "packvec_pickle_second");
+    assert_eq!(modules(), canonical);
+
+    let locals = second.dict();
+    py.run(
+      c"
+import pickle, sys
+values = [
+    Bytes.from_bytes(b'abc'),
+    BytesMut.from_bytes(b'def'),
+    Utf8Bytes.from_str('ghi'),
+    Utf8BytesMut.from_str('jkl'),
+]
+blobs = [pickle.dumps(value) for value in values]
+del sys.modules['packvec_pickle_second']
+for value, blob in zip(values, blobs):
+    restored = pickle.loads(blob)
+    assert type(restored) is type(value)
+    assert bytes(restored) == bytes(value)
+",
+      Some(&locals),
+      Some(&locals),
+    )
+    .unwrap();
+  });
+}
+
 #[test]
 fn pep3118_buffer_protocol_zero_copy_and_mutation_safety() {
   with_py(|py| {
-    // Inline PyBytes & PyUtf8Bytes buffer protocol + mutation/drop safety while view is open
-    let py_b = Py::new(py, PyBytes::new(Bytes::copy_from_slice(b"inline-view"))).unwrap();
+    // Inline `Bytes` and `Utf8Bytes` buffer protocol + mutation/drop safety while view is open
+    let py_b = Py::new(
+      py,
+      PySharedBytes::new(Bytes::copy_from_slice(b"inline-view")),
+    )
+    .unwrap();
     let buf = PyBuffer::<u8>::get(py_b.bind(py)).unwrap();
     assert!(buf.readonly());
     assert_eq!(buf.dimensions(), 1);
@@ -583,7 +739,7 @@ fn pep3118_buffer_protocol_zero_copy_and_mutation_safety() {
     drop(buf);
 
     // Writable buffer request (`PyBUF_WRITABLE`) must fail with BufferError without leaking
-    let ro_obj = Py::new(py, PyBytes::new(Bytes::copy_from_slice(b"readonly"))).unwrap();
+    let ro_obj = Py::new(py, PySharedBytes::new(Bytes::copy_from_slice(b"readonly"))).unwrap();
     let mut raw_view = ffi::Py_buffer::new();
     // SAFETY: `ro_obj` is a valid Python object and `raw_view` is stack-allocated for GetBuffer.
     let rc =
@@ -592,7 +748,8 @@ fn pep3118_buffer_protocol_zero_copy_and_mutation_safety() {
     let err = PyErr::fetch(py);
     assert!(err.is_instance_of::<PyBufferError>(py));
 
-    // Mutable wrappers (`PyBytesMut`, `PyUtf8BytesMut`) isolate open memoryviews from resize/clear
+    // The immutable classes' views outlive a later `clear`, and the mutable classes export no
+    // buffer, as in smol-bytes.
     let m = setup_test_module(py, "packvec_buf_mod");
     let locals = m.dict();
     py.run(
@@ -618,19 +775,20 @@ assert bytes(mv_u) == 'caf\xe9'.encode('utf-8')
 mv_u.release()
 
 bm = BytesMut(b'12345')
-mv_bm = memoryview(bm)
-assert mv_bm.readonly
-bm[0] = ord('9')
-bm.clear()
-assert bytes(mv_bm) == b'12345'
-mv_bm.release()
+try:
+    memoryview(bm)
+    raise AssertionError('expected TypeError')
+except TypeError:
+    pass
+assert bytes(bm) == b'12345'
 
 um = Utf8BytesMut('hello')
-mv_um = memoryview(um)
-um.push_str('!')
-um.clear()
-assert bytes(mv_um) == b'hello'
-mv_um.release()
+try:
+    memoryview(um)
+    raise AssertionError('expected TypeError')
+except TypeError:
+    pass
+assert bytes(um) == b'hello'
 "#,
       Some(&locals),
       Some(&locals),
@@ -639,10 +797,10 @@ mv_um.release()
 
     #[cfg(packvec_atomic)]
     {
-      // Verify zero-copy pointer identity on external PyBytes and PyUtf8Bytes buffer exports
+      // Verify zero-copy pointer identity on external `Bytes` and `Utf8Bytes` buffer exports
       let backing = RawPyBytes::new(py, &[b'Z'; 512]);
       let expected_ptr = backing.as_bytes().as_ptr();
-      let wrapped = Py::new(py, PyBytes::new(Bytes::from(&backing))).unwrap();
+      let wrapped = Py::new(py, PySharedBytes::new(Bytes::from(&backing))).unwrap();
       let view = PyBuffer::<u8>::get(wrapped.bind(py)).unwrap();
       assert_eq!(view.buf_ptr().cast_const().cast::<u8>(), expected_ptr);
       drop(view);
@@ -654,13 +812,122 @@ mv_um.release()
       let expected_u_ptr = utf8_backing.as_bytes().as_ptr();
       let wrapped_u = Py::new(
         py,
-        PyUtf8Bytes::new(Utf8Bytes::try_from(utf8_backing).unwrap()),
+        PySharedUtf8Bytes::new(Utf8Bytes::try_from(utf8_backing).unwrap()),
       )
       .unwrap();
       let view_u = PyBuffer::<u8>::get(wrapped_u.bind(py)).unwrap();
       assert_eq!(view_u.buf_ptr().cast_const().cast::<u8>(), expected_u_ptr);
       drop(view_u);
     }
+  });
+}
+
+#[test]
+fn failed_buffer_requests_leave_view_obj_null() {
+  with_py(|py| {
+    // A failing `bf_getbuffer` must leave `view->obj` null, and a consumer's `Py_buffer` may hold
+    // anything there before the call. Each view starts with a non-null `obj`, which a slot that
+    // did not clear it would leave behind.
+    let shared = Py::new(py, PySharedBytes::new(Bytes::copy_from_slice(b"read-only")))
+      .unwrap()
+      .into_any();
+    let utf8 = Py::new(py, PySharedUtf8Bytes::new(Utf8Bytes::from("read-only")))
+      .unwrap()
+      .into_any();
+    for object in [&shared, &utf8] {
+      // A writable request against a read-only export.
+      let mut view = ffi::Py_buffer::new();
+      view.obj = object.as_ptr();
+      // SAFETY: `object` is alive, and `view` is a `Py_buffer` on this stack, released by nobody
+      // after the request fails.
+      let rc =
+        unsafe { ffi::PyObject_GetBuffer(object.as_ptr(), &raw mut view, ffi::PyBUF_WRITABLE) };
+      assert_eq!(rc, -1);
+      assert!(PyErr::fetch(py).is_instance_of::<PyBufferError>(py));
+      assert!(view.obj.is_null());
+    }
+
+    // A request while the object is mutably borrowed fails as `BufferError`, with `obj` null.
+    let busy = Py::new(py, PySharedBytes::new(Bytes::copy_from_slice(b"busy"))).unwrap();
+    let guard = busy.borrow_mut(py);
+    let mut view = ffi::Py_buffer::new();
+    view.obj = busy.as_ptr();
+    // SAFETY: as above.
+    let rc = unsafe { ffi::PyObject_GetBuffer(busy.as_ptr(), &raw mut view, ffi::PyBUF_SIMPLE) };
+    assert_eq!(rc, -1);
+    assert!(PyErr::fetch(py).is_instance_of::<PyBufferError>(py));
+    assert!(view.obj.is_null());
+    drop(guard);
+
+    let busy = Py::new(py, PySharedUtf8Bytes::new(Utf8Bytes::from("busy"))).unwrap();
+    let guard = busy.borrow_mut(py);
+    let mut view = ffi::Py_buffer::new();
+    view.obj = busy.as_ptr();
+    // SAFETY: as above.
+    let rc = unsafe { ffi::PyObject_GetBuffer(busy.as_ptr(), &raw mut view, ffi::PyBUF_SIMPLE) };
+    assert_eq!(rc, -1);
+    assert!(PyErr::fetch(py).is_instance_of::<PyBufferError>(py));
+    assert!(view.obj.is_null());
+    drop(guard);
+
+    // Once the borrow ends, the same request succeeds and fills `obj`.
+    let mut view = ffi::Py_buffer::new();
+    // SAFETY: as above; the view is released below.
+    let rc = unsafe { ffi::PyObject_GetBuffer(busy.as_ptr(), &raw mut view, ffi::PyBUF_SIMPLE) };
+    assert_eq!(rc, 0);
+    assert!(!view.obj.is_null());
+    // SAFETY: `view` was filled by the successful request above and is released once.
+    unsafe { ffi::PyBuffer_Release(&raw mut view) };
+  });
+}
+
+/// Taking a handle from a `Bytes` or `Utf8Bytes` object shares the object's own handle at the
+/// default budget and copies at any other, so a value that crosses back and forth nests no owner.
+#[cfg(packvec_atomic)]
+#[test]
+fn wrapper_objects_share_at_the_default_budget_and_copy_at_others() {
+  with_py(|py| {
+    let payload: std::vec::Vec<u8> = (0..=255).collect();
+    let original = Bytes::from(payload.clone());
+    let ptr = original.as_ptr();
+    let mut object = Bound::new(py, PySharedBytes::new(original)).unwrap();
+
+    let copied: BytesN<{ 8 * WORD }> = object.extract().unwrap();
+    assert_ne!(copied.as_ptr(), ptr);
+    assert_eq!(copied.as_slice(), &payload[..]);
+    drop(copied);
+
+    // Each turn takes the object's handle and wraps it in a new object. A turn that nested would
+    // put an owner under the handle, and the handle would stay shared after every object is gone.
+    for _ in 0..1000 {
+      let shared: Bytes = object.extract().unwrap();
+      assert_eq!(shared.as_ptr(), ptr);
+      object = Bound::new(py, PySharedBytes::new(shared)).unwrap();
+    }
+    let last: Bytes = object.extract().unwrap();
+    drop(object);
+    assert_eq!(last.as_ptr(), ptr);
+    assert!(last.is_unique());
+
+    let text = "packvec, é and 🦀 ".repeat(16);
+    let original = Utf8Bytes::from(text.clone());
+    let ptr = original.as_ptr();
+    let mut object = Bound::new(py, PySharedUtf8Bytes::new(original)).unwrap();
+
+    let copied: Utf8BytesN<{ 8 * WORD }> = object.extract().unwrap();
+    assert_ne!(copied.as_ptr(), ptr);
+    assert_eq!(copied.as_str(), text);
+    drop(copied);
+
+    for _ in 0..1000 {
+      let shared: Utf8Bytes = object.extract().unwrap();
+      assert_eq!(shared.as_ptr(), ptr);
+      object = Bound::new(py, PySharedUtf8Bytes::new(shared)).unwrap();
+    }
+    let last: Utf8Bytes = object.extract().unwrap();
+    drop(object);
+    assert_eq!(last.as_ptr(), ptr);
+    assert!(last.as_inner().is_unique());
   });
 }
 
@@ -724,6 +991,14 @@ assert bytes(b) == b'de' and bytes(tail) == b'fgh'
 assert bytes(tail.slice(1, 3)) == b'gh'
 mut_from_b = tail.to_mutable()
 assert isinstance(mut_from_b, BytesMut) and bytes(mut_from_b) == b'fgh'
+# `to_mutable` copies, as in smol-bytes, and leaves its source as it was.
+assert bytes(tail) == b'fgh'
+mut_from_b.clear()
+assert bytes(tail) == b'fgh'
+
+# A `repr` names the class around the bytes in the `b"..."` form.
+assert repr(Bytes(b'hi\n')) == 'Bytes(b"hi\\n")'
+assert repr(BytesMut(b'\x00"')) == 'BytesMut(b"\\0\\"")'
 
 # Bad UTF-8 decode raises UnicodeDecodeError
 bad_b = Bytes(b'\xff\xfe')
@@ -747,7 +1022,7 @@ assert bytes(bm) == b'ABCDeF'
 bm[::-1] = bm
 assert bytes(bm) == b'FeDCBA'
 
-# Extended-step slice assignment and size mismatch error
+# Extended-step slice assignment, unbounded iterables, and size mismatch error
 bm[::2] = b'xyz'
 assert bytes(bm) == b'xeyCzA'
 try:
@@ -755,6 +1030,30 @@ try:
     raise AssertionError('expected ValueError')
 except ValueError:
     pass
+try:
+    bm[0:2] = bm
+    raise AssertionError('expected ValueError')
+except ValueError:
+    pass
+import itertools, sys
+try:
+    bm[0:2] = itertools.repeat(1)
+    raise AssertionError('expected ValueError')
+except ValueError:
+    pass
+if sys.version_info >= (3, 12):
+    class ChangingExporter:
+        def __init__(self):
+            self.calls = 0
+        def __buffer__(self, flags):
+            self.calls += 1
+            if self.calls == 1:
+                return memoryview(b'xe\x00\x00').cast('H')[::2]
+            return memoryview(b'Z' * 1024)
+    exp = ChangingExporter()
+    bm[0:2] = exp
+    assert exp.calls == 1
+assert bytes(bm) == b'xeyCzA'
 
 assert bytes(pickle.loads(pickle.dumps(bm))) == b'xeyCzA'
 assert bytes(copy.copy(bm)) == b'xeyCzA'
@@ -797,6 +1096,12 @@ assert list(u) == ['a', '\xe9', '\U0001f980', 'z']
 assert '\U0001f980' in u and 'x' not in u
 assert u == 'a\xe9\U0001f980z' and u == Utf8BytesMut('a\xe9\U0001f980z')
 assert str(pickle.loads(pickle.dumps(u))) == 'a\xe9\U0001f980z'
+assert u.remaining_bytes() == 8
+assert repr(Utf8Bytes('hi')) == 'Utf8Bytes("hi")'
+assert repr(Utf8BytesMut('hi')) == 'Utf8BytesMut("hi")'
+u_mut = u.to_mutable()
+u_mut.push('!')
+assert str(u) == 'a\xe9\U0001f980z' and str(u_mut) == 'a\xe9\U0001f980z!'
 
 # Boundary-checked byte read on Utf8Bytes: 'a' is 1 byte, '\xe9' is 2 bytes -> get_u16(2 bytes)
 # would land in the middle of '\xe9' (byte offset 2 of 'a\xc3\xa9...'), so it MUST raise ValueError
@@ -951,5 +1256,379 @@ fn error_to_pyerr_mappings() {
       PyErr::from(FromBytesError::Capacity(TryReserveError::Bounded(put_err)))
         .is_instance_of::<PyBufferError>(py)
     );
+  });
+}
+
+#[test]
+fn put_bytes_and_numeric_putters_reserve_fallibly_on_full_buffer() {
+  with_py(|py| {
+    let mut inner = BytesMut::with_capacity(64);
+    let cap = inner.capacity();
+    inner.resize(cap, b'Z');
+    assert_eq!(inner.len(), inner.capacity());
+
+    let py_buf = Py::new(py, PyBytesMut::new(inner)).unwrap();
+    let bound = py_buf.bind(py);
+
+    // Requesting `isize::MAX - len` bytes fits within `remaining_mut()` (`isize::MAX - len`), so
+    // on 64-bit targets it reaches `try_reserve` on the actual destination, fails allocation with
+    // `MemoryError` rather than aborting, and leaves the receiver untouched.
+    let max_rem = (isize::MAX as usize) - cap;
+    #[cfg(target_pointer_width = "64")]
+    {
+      let oom_err = bound
+        .call_method1("put_bytes", (0xAAu8, max_rem))
+        .unwrap_err();
+      assert!(oom_err.is_instance_of::<PyMemoryError>(py));
+      assert_eq!(py_buf.borrow(py).as_slice(), vec![b'Z'; cap].as_slice());
+    }
+
+    // Requesting past `remaining_mut()` raises `BufferError` before attempting any reservation.
+    let buf_err = bound
+      .call_method1("put_bytes", (0xAAu8, max_rem + 1))
+      .unwrap_err();
+    assert!(buf_err.is_instance_of::<PyBufferError>(py));
+    assert_eq!(py_buf.borrow(py).as_slice(), vec![b'Z'; cap].as_slice());
+
+    // Invalid variable integer widths > 8 raise `ValueError` without reserving or mutating.
+    for method in ["put_uint", "put_uint_le", "put_int", "put_int_le"] {
+      let err = bound.call_method1(method, (1i64, 9usize)).unwrap_err();
+      assert!(err.is_instance_of::<PyValueError>(py));
+      assert_eq!(py_buf.borrow(py).as_slice(), vec![b'Z'; cap].as_slice());
+    }
+
+    // Appending via `put_bytes` and numeric putters when `len == capacity` grows cleanly.
+    let fill_to_capacity = |obj: &Bound<'_, PyBytesMut>| {
+      let current_cap = obj.borrow().as_inner().capacity();
+      let current_len = obj.borrow().as_inner().len();
+      if current_cap > current_len {
+        obj
+          .call_method1("put_bytes", (0u8, current_cap - current_len))
+          .unwrap();
+      }
+      assert_eq!(
+        obj.borrow().as_inner().len(),
+        obj.borrow().as_inner().capacity()
+      );
+    };
+
+    bound.call_method1("put_bytes", (0x11u8, 3usize)).unwrap();
+    assert_eq!(&py_buf.borrow(py).as_slice()[cap..], &[0x11, 0x11, 0x11]);
+
+    fill_to_capacity(bound);
+    let before = py_buf.borrow(py).as_inner().len();
+    bound.call_method1("put_u8", (0x12u8,)).unwrap();
+    bound.call_method1("put_i8", (-2i8,)).unwrap();
+    assert_eq!(&py_buf.borrow(py).as_slice()[before..], &[0x12, 0xFE]);
+
+    fill_to_capacity(bound);
+    let before = py_buf.borrow(py).as_inner().len();
+    bound.call_method1("put_u16", (0x1234u16,)).unwrap();
+    bound.call_method1("put_u16_le", (0x1234u16,)).unwrap();
+    bound.call_method1("put_i16", (-2i16,)).unwrap();
+    bound.call_method1("put_i16_le", (-2i16,)).unwrap();
+    assert_eq!(
+      &py_buf.borrow(py).as_slice()[before..],
+      &[0x12, 0x34, 0x34, 0x12, 0xFF, 0xFE, 0xFE, 0xFF]
+    );
+
+    fill_to_capacity(bound);
+    let before = py_buf.borrow(py).as_inner().len();
+    bound.call_method1("put_u32", (0x0102_0304u32,)).unwrap();
+    bound.call_method1("put_u32_le", (0x0102_0304u32,)).unwrap();
+    bound.call_method1("put_i32", (-2i32,)).unwrap();
+    bound.call_method1("put_i32_le", (-2i32,)).unwrap();
+    bound.call_method1("put_f32", (1.5f32,)).unwrap();
+    bound.call_method1("put_f32_le", (1.5f32,)).unwrap();
+    assert_eq!(py_buf.borrow(py).as_inner().len() - before, 24);
+
+    fill_to_capacity(bound);
+    let before = py_buf.borrow(py).as_inner().len();
+    bound
+      .call_method1("put_u64", (0x0102_0304_0506_0708u64,))
+      .unwrap();
+    bound
+      .call_method1("put_u64_le", (0x0102_0304_0506_0708u64,))
+      .unwrap();
+    bound.call_method1("put_i64", (-2i64,)).unwrap();
+    bound.call_method1("put_i64_le", (-2i64,)).unwrap();
+    bound.call_method1("put_f64", (2.25f64,)).unwrap();
+    bound.call_method1("put_f64_le", (2.25f64,)).unwrap();
+    assert_eq!(py_buf.borrow(py).as_inner().len() - before, 48);
+
+    fill_to_capacity(bound);
+    let before = py_buf.borrow(py).as_inner().len();
+    bound.call_method1("put_u128", (1u128,)).unwrap();
+    bound.call_method1("put_u128_le", (1u128,)).unwrap();
+    bound.call_method1("put_i128", (-1i128,)).unwrap();
+    bound.call_method1("put_i128_le", (-1i128,)).unwrap();
+    assert_eq!(py_buf.borrow(py).as_inner().len() - before, 64);
+
+    fill_to_capacity(bound);
+    let before = py_buf.borrow(py).as_inner().len();
+    bound
+      .call_method1("put_uint", (0x0001_0203_u64, 3usize))
+      .unwrap();
+    bound
+      .call_method1("put_uint_le", (0x0001_0203_u64, 3usize))
+      .unwrap();
+    bound.call_method1("put_int", (-2i64, 3usize)).unwrap();
+    bound.call_method1("put_int_le", (-2i64, 3usize)).unwrap();
+    assert_eq!(
+      &py_buf.borrow(py).as_slice()[before..],
+      &[
+        0x01, 0x02, 0x03, 0x03, 0x02, 0x01, 0xFF, 0xFF, 0xFE, 0xFE, 0xFF, 0xFF
+      ]
+    );
+  });
+}
+
+#[cfg(packvec_atomic)]
+#[test]
+fn python_bytes_and_str_subclasses_are_copied_and_do_not_form_uncollectable_cycles() {
+  with_py(|py| {
+    let module = setup_test_module(py, "_packvec_subclass_cycle_test");
+    let locals = PyDict::new(py);
+    locals.set_item("mod", &module).unwrap();
+
+    py.run(
+      cr#"
+import gc
+import weakref
+
+class Marker:
+    pass
+
+freed = []
+
+class SubBytes(bytes):
+    def __del__(self):
+        freed.append("bytes")
+
+class SubStr(str):
+    def __del__(self):
+        freed.append("str")
+
+sub_b = SubBytes(b"B" * 256)
+sub_s = SubStr("S" * 256)
+
+def check_cycle(make_obj, make_wrapper, label):
+    before = len(freed)
+    obj = make_obj()
+    marker = Marker()
+    obj.marker = marker
+    marker.owner = obj
+    obj.wrapper = make_wrapper(obj)
+    ref = weakref.ref(marker)
+    del obj, marker
+    gc.collect()
+    assert ref() is None, f"{label} cycle survived gc.collect()"
+    assert len(freed) == before + 1, f"{label} finalizer did not run"
+
+check_cycle(lambda: SubBytes(b"X" * 256), mod.Bytes, "SubBytes Bytes()")
+check_cycle(lambda: SubBytes(b"Y" * 256), mod.Bytes.from_bytes, "SubBytes Bytes.from_bytes()")
+check_cycle(lambda: SubBytes(b"Z" * 256), mod.Utf8Bytes.from_bytes, "SubBytes Utf8Bytes.from_bytes()")
+check_cycle(lambda: SubStr("W" * 256), mod.Utf8Bytes, "SubStr Utf8Bytes()")
+check_cycle(lambda: SubStr("V" * 256), mod.Utf8Bytes.from_str, "SubStr Utf8Bytes.from_str()")
+"#,
+      Some(&locals),
+      Some(&locals),
+    )
+    .unwrap();
+
+    let sub_b_any = locals.get_item("sub_b").unwrap().unwrap();
+    let sub_b = sub_b_any.cast::<RawPyBytes>().unwrap();
+    let sub_b_ptr = sub_b.as_bytes().as_ptr();
+
+    let extracted_b: Bytes = sub_b_any.extract().unwrap();
+    assert_eq!(extracted_b.as_slice(), &[b'B'; 256]);
+    assert_ne!(extracted_b.as_slice().as_ptr(), sub_b_ptr);
+    assert!(extracted_b.is_unique());
+
+    let extracted_u0: Vec<u8, U0> = sub_b_any.extract().unwrap();
+    assert_eq!(extracted_u0.as_slice(), &[b'B'; 256]);
+    assert_ne!(extracted_u0.as_slice().as_ptr(), sub_b_ptr);
+    assert!(extracted_u0.is_unique());
+
+    let from_ref = Bytes::from(sub_b);
+    assert_eq!(from_ref.as_slice(), &[b'B'; 256]);
+    assert_ne!(from_ref.as_slice().as_ptr(), sub_b_ptr);
+    assert!(from_ref.is_unique());
+
+    let from_owned = Bytes::from(sub_b.clone());
+    assert_eq!(from_owned.as_slice(), &[b'B'; 256]);
+    assert_ne!(from_owned.as_slice().as_ptr(), sub_b_ptr);
+    assert!(from_owned.is_unique());
+
+    let utf8_from_ref = Utf8Bytes::try_from(sub_b).unwrap();
+    assert_eq!(utf8_from_ref.as_bytes(), &[b'B'; 256]);
+    assert_ne!(utf8_from_ref.as_bytes().as_ptr(), sub_b_ptr);
+    assert!(utf8_from_ref.as_inner().is_unique());
+
+    let utf8_from_owned = Utf8Bytes::try_from(sub_b.clone()).unwrap();
+    assert_eq!(utf8_from_owned.as_bytes(), &[b'B'; 256]);
+    assert_ne!(utf8_from_owned.as_bytes().as_ptr(), sub_b_ptr);
+    assert!(utf8_from_owned.as_inner().is_unique());
+
+    let sub_s_any = locals.get_item("sub_s").unwrap().unwrap();
+    let sub_s = sub_s_any.cast::<PyString>().unwrap();
+    let sub_s_ptr = sub_s.to_str().unwrap().as_ptr();
+
+    let extracted_s: Utf8Bytes = sub_s_any.extract().unwrap();
+    assert_eq!(extracted_s.as_bytes(), &[b'S'; 256]);
+    assert_ne!(extracted_s.as_str().as_ptr(), sub_s_ptr);
+    assert!(extracted_s.as_inner().is_unique());
+
+    let extracted_s_u0: Utf8Vec<U0> = sub_s_any.extract().unwrap();
+    assert_eq!(extracted_s_u0.as_bytes(), &[b'S'; 256]);
+    assert_ne!(extracted_s_u0.as_str().as_ptr(), sub_s_ptr);
+    assert!(extracted_s_u0.as_inner().is_unique());
+
+    let try_from_s = Utf8Bytes::try_from(sub_s).unwrap();
+    assert_eq!(try_from_s.as_bytes(), &[b'S'; 256]);
+    assert_ne!(try_from_s.as_str().as_ptr(), sub_s_ptr);
+    assert!(try_from_s.as_inner().is_unique());
+  });
+}
+
+#[test]
+fn utf8_bytes_lossy_constructors_store_short_results_inline_and_decode_chunks() {
+  with_py(|py| {
+    let m = setup_test_module(py, "packvec_lossy_mod");
+    let locals = m.dict();
+
+    py.run(
+      c"
+u_valid_ba = Utf8Bytes.from_bytes_lossy(bytearray(b'a'))
+assert str(u_valid_ba) == 'a'
+assert u_valid_ba.is_inline() and not u_valid_ba.is_heap()
+
+u_bad_bytes = Utf8Bytes.from_bytes_lossy(b'\\xff')
+assert str(u_bad_bytes) == '\\ufffd'
+assert u_bad_bytes.is_inline() and not u_bad_bytes.is_heap()
+
+u_bad_ba = Utf8Bytes.from_bytes_lossy(bytearray(b'\\xff'))
+assert str(u_bad_ba) == '\\ufffd'
+assert u_bad_ba.is_inline() and not u_bad_ba.is_heap()
+
+um_bad_bytes = Utf8BytesMut.from_bytes_lossy(b'\\xff')
+assert str(um_bad_bytes) == '\\ufffd'
+assert um_bad_bytes.is_inline() and not um_bad_bytes.is_heap()
+
+um_bad_ba = Utf8BytesMut.from_bytes_lossy(bytearray(b'a\\xffb'))
+assert str(um_bad_ba) == 'a\\ufffdb'
+assert um_bad_ba.is_inline() and not um_bad_ba.is_heap()
+
+long_raw = b'x' * 64 + b'\\xff\\xfe\\xf0\\x9f' + b'y' * 64
+expected = 'x' * 64 + '\\ufffd\\ufffd\\ufffd' + 'y' * 64
+assert str(Utf8BytesMut.from_bytes_lossy(long_raw)) == expected
+assert str(Utf8BytesMut.from_bytes_lossy(bytearray(long_raw))) == expected
+
+# Exercise exact-reservation repr and extended-step string/byte slicing.
+assert repr(Bytes(b'\\xff' * 8)) == 'Bytes(b\"' + '\\\\xff' * 8 + '\")'
+assert repr(Utf8Bytes('\\x01' * 8)) == 'Utf8Bytes(\"' + '\\\\u{1}' * 8 + '\")'
+assert repr(BytesMut(b'\\xff' * 40)) == 'BytesMut(b\"' + '\\\\xff' * 40 + '\")'
+assert repr(Utf8BytesMut('\\x01' * 40)) == 'Utf8BytesMut(\"' + '\\\\u{1}' * 40 + '\")'
+assert Utf8Bytes('a\\U0001f980b\\U0001f680c')[::-2] == 'cba'
+assert bytes(Bytes(b'abcdef')[::-2]) == b'fdb'
+assert str(Bytes(b'\\xff\\na')) == str(b'\\xff\\na')
+assert str(BytesMut(b'\\xff\\na')) == str(b'\\xff\\na')
+assert list(Utf8Bytes('a\\U0001f680b')) == ['a', '\\U0001f680', 'b']
+assert list(Utf8BytesMut('a\\U0001f680b')) == ['a', '\\U0001f680', 'b']
+u_pop = Utf8Bytes('a\\U0001f680')
+assert u_pop.pop() == '\\U0001f680' and str(u_pop) == 'a'
+um_pop = Utf8BytesMut('a\\U0001f680')
+assert um_pop.pop() == '\\U0001f680' and str(um_pop) == 'a'
+",
+      Some(&locals),
+      Some(&locals),
+    )
+    .unwrap();
+
+    #[cfg(packvec_atomic)]
+    py.run(
+      c"
+assert str(Utf8Bytes.from_bytes_lossy(long_raw)) == expected
+assert str(Utf8Bytes.from_bytes_lossy(bytearray(long_raw))) == expected
+assert repr(Bytes(b'\\xff' * 40)) == 'Bytes(b\"' + '\\\\xff' * 40 + '\")'
+assert repr(Utf8Bytes('\\x01' * 40)) == 'Utf8Bytes(\"' + '\\\\u{1}' * 40 + '\")'
+",
+      Some(&locals),
+      Some(&locals),
+    )
+    .unwrap();
+
+    #[cfg(not(packvec_atomic))]
+    py.run(
+      c"
+for src in (long_raw, bytearray(long_raw)):
+    try:
+        Utf8Bytes.from_bytes_lossy(src)
+    except BufferError:
+        pass
+    else:
+        raise AssertionError('expected BufferError without shared ownership')
+",
+      Some(&locals),
+      Some(&locals),
+    )
+    .unwrap();
+
+    // `From<FromUtf8Error<B>> for PyErr` matches `PyUnicodeDecodeError::new_utf8`'s `start..end`
+    // calculation on both truncated trailing prefixes and interior invalid sequences.
+    for &(input, expected_start, expected_end) in &[
+      (&b"\xe2\x82"[..], 0_usize, 2_usize),
+      (&b"hi\xf0\x9f\x9a"[..], 2, 5),
+      (&b"a\xffb"[..], 1, 2),
+      (&b"a\xe2\x28\xa1"[..], 1, 2),
+    ] {
+      let utf8_err = Utf8Bytes::from_utf8(Bytes::copy_from_slice(input)).unwrap_err();
+      let py_err = PyErr::from(utf8_err);
+      let val = py_err.value(py);
+      assert_eq!(
+        val.getattr("start").unwrap().extract::<usize>().unwrap(),
+        expected_start
+      );
+      assert_eq!(
+        val.getattr("end").unwrap().extract::<usize>().unwrap(),
+        expected_end
+      );
+      assert_eq!(
+        val
+          .getattr("object")
+          .unwrap()
+          .cast::<RawPyBytes>()
+          .unwrap()
+          .as_bytes(),
+        input
+      );
+    }
+
+    // Bounded `TryFrom<&Bound<'_, PyBytes>> for Utf8VecMut<S>` rejects oversized malformed input
+    // with `BufferError` before UTF-8 decoding.
+    let oversized_invalid = RawPyBytes::new(py, &[0xFF_u8; 64]);
+    let bounded_err = Utf8BytesMutN::<WORD>::try_from(&oversized_invalid).unwrap_err();
+    assert!(
+      bounded_err.is_instance_of::<pyo3::exceptions::PyBufferError>(py),
+      "expected BufferError, got {bounded_err:?}"
+    );
+
+    // Stepped UTF-8 slices support zero-length, positive-step, and negative-step traversal on
+    // multi-byte strings without materializing full-string scratch vectors.
+    py.run(
+      c"
+s_imm = Utf8Bytes('a🚀b✨c')
+s_mut = Utf8BytesMut('a🚀b✨c')
+for s in (s_imm, s_mut):
+    assert s[0:0:2] == ''
+    assert s[0:0:-2] == ''
+    assert s[1:4:2] == '🚀✨'
+    assert s[::-1] == 'c✨b🚀a'
+    assert s[3:0:-2] == '✨🚀'
+",
+      Some(&locals),
+      Some(&locals),
+    )
+    .unwrap();
   });
 }

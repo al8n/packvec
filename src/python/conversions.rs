@@ -1,15 +1,18 @@
 use core::convert::Infallible;
 
-#[cfg(packvec_atomic)]
-use pyo3::pybacked::{PyBackedBytes, PyBackedStr};
 use pyo3::{
   Borrowed, Bound, FromPyObject, IntoPyObject, PyAny, PyErr, PyResult, Python,
   exceptions::{PyTypeError, PyUnicodeDecodeError},
   types::{PyByteArray, PyBytes as RawPyBytes, PyBytesMethods, PyString, PyStringMethods},
 };
+#[cfg(packvec_atomic)]
+use pyo3::{
+  pybacked::{PyBackedBytes, PyBackedStr},
+  types::PyAnyMethods,
+};
 
 use super::{
-  PyBytes, PyUtf8Bytes, PyUtf8BytesMut, py_check_alloc, py_readable_buffer_snapshot_bounded,
+  PySharedBytes, PySharedUtf8Bytes, PyUtf8BytesMut, py_readable_buffer_snapshot_bounded,
 };
 #[cfg(packvec_atomic)]
 use crate::{Bytes, FromUtf8Error, Utf8Bytes};
@@ -17,34 +20,39 @@ use crate::{
   InlineSize, TryPutError, TryReserveError, Utf8Vec, Utf8VecMut, Vec, VecMut, WritableSize,
 };
 
-/// Extracts a [`Vec<u8, S>`] from any Python `bytes`, `bytearray`, [`PyBytes`], or 1D
-/// C-contiguous byte buffer, adopting `PyBytes` zero-copy via `from_owner` on three-or-more-word
-/// handles when shared ownership is enabled.
+/// Extracts a [`Vec<u8, S>`] from any Python `bytes`, `bytearray`, [`PySharedBytes`], or 1D
+/// C-contiguous byte buffer. A value that fits inline is copied inline. A longer exact built-in
+/// Python `bytes` is adopted without copying via `from_owner` on three-or-more-word handles when
+/// shared ownership is enabled, while a `bytes` subclass is copied so it cannot form an
+/// untraversed reference cycle. A longer [`PySharedBytes`] gives its own handle at the default
+/// budget, sharing its storage, and a copy at any other.
 pub(crate) fn extract_vec_u8<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResult<Vec<u8, S>> {
   if let Ok(py_bytes) = obj.cast::<RawPyBytes>() {
     let slice = py_bytes.as_bytes();
-    if slice.is_empty() {
-      return Ok(Vec::new());
+    // A short value is copied inline, as the crate copies a short frame: it allocates no owner and
+    // keeps no Python object alive.
+    if let Some(inline) = Vec::<u8, S>::try_from_slice(slice) {
+      return Ok(inline);
     }
     #[cfg(packvec_atomic)]
     {
-      let backed = PyBackedBytes::from(py_bytes.clone());
-      return match Vec::<u8, S>::try_from_owner(backed) {
-        Ok(vec) => Ok(vec),
-        Err(backed) => {
-          if backed.len() > Vec::<u8, S>::copy_limit() {
-            return Err(
-              TryPutError {
-                requested: backed.len(),
-                available: Vec::<u8, S>::copy_limit(),
-              }
-              .into(),
-            );
-          }
-          py_check_alloc(backed.len())?;
-          Vec::<u8, S>::try_copy_from_slice(&backed).map_err(Into::into)
+      // Only an exact built-in `bytes` is adopted: a subclass can store its wrapper in an
+      // attribute across an untraversed Rust owner and create an uncollectable cycle.
+      if py_bytes.is_exact_instance_of::<RawPyBytes>() {
+        let backed = PyBackedBytes::from(py_bytes.clone());
+        if let Ok(vec) = Vec::<u8, S>::try_from_owner(backed) {
+          return Ok(vec);
         }
-      };
+      }
+      let limit = Vec::<u8, S>::copy_limit();
+      let copy = super::bounded_copy(slice, limit)?;
+      return Vec::<u8, S>::try_from_vec(copy).map_err(|left| {
+        TryPutError {
+          requested: left.len(),
+          available: limit,
+        }
+        .into()
+      });
     }
     #[cfg(not(packvec_atomic))]
     {
@@ -52,7 +60,7 @@ pub(crate) fn extract_vec_u8<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResult<
     }
   }
 
-  if let Ok(wrapper) = obj.cast::<PyBytes>() {
+  if let Ok(wrapper) = obj.cast::<PySharedBytes>() {
     let guard = wrapper.try_borrow()?;
     let inner = guard.as_inner();
     if inner.is_empty() {
@@ -61,28 +69,35 @@ pub(crate) fn extract_vec_u8<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResult<
     if inner.len() <= Vec::<u8, S>::INLINE_CAPACITY {
       return Vec::<u8, S>::try_copy_from_slice(inner.as_slice()).map_err(Into::into);
     }
+    // The default budget takes the wrapper's own handle, which shares its storage and adds no
+    // owner, so a handle that crosses into Python and back any number of times nests nothing.
+    let mut shared = Vec::<u8, S>::new();
+    if let Some(slot) = S::as_default_vec(&mut shared) {
+      *slot = inner.clone();
+      return Ok(shared);
+    }
+    // Any other budget copies (D11 Q6): wrapping the handle as an owner would nest one per crossing.
+    let limit = Vec::<u8, S>::copy_limit();
     #[cfg(packvec_atomic)]
     {
-      return match Vec::<u8, S>::try_from_owner(inner.clone()) {
-        Ok(vec) => Ok(vec),
-        Err(owned) => {
-          if owned.len() > Vec::<u8, S>::copy_limit() {
-            return Err(
-              TryPutError {
-                requested: owned.len(),
-                available: Vec::<u8, S>::copy_limit(),
-              }
-              .into(),
-            );
-          }
-          py_check_alloc(owned.len())?;
-          Vec::<u8, S>::try_copy_from_slice(owned.as_slice()).map_err(Into::into)
+      let copy = super::bounded_copy(inner.as_slice(), limit)?;
+      return Vec::<u8, S>::try_from_vec(copy).map_err(|left| {
+        TryPutError {
+          requested: left.len(),
+          available: limit,
         }
-      };
+        .into()
+      });
     }
     #[cfg(not(packvec_atomic))]
     {
-      return Vec::<u8, S>::try_copy_from_slice(inner.as_slice()).map_err(Into::into);
+      return Err(
+        TryPutError {
+          requested: inner.len(),
+          available: limit,
+        }
+        .into(),
+      );
     }
   }
 
@@ -132,7 +147,6 @@ pub(crate) fn extract_vec_mut_u8<S: WritableSize<u8>>(
         .into(),
       );
     }
-    py_check_alloc(slice.len())?;
     return VecMut::<u8, S>::try_copy_from_slice(slice).map_err(Into::into);
   }
 
@@ -153,35 +167,35 @@ pub(crate) fn extract_vec_mut_u8<S: WritableSize<u8>>(
   VecMut::<u8, S>::try_copy_from_slice(&snapshot).map_err(Into::into)
 }
 
-/// Extracts a [`Utf8Vec<S>`] from a Python `str`, [`PyUtf8Bytes`], or [`PyUtf8BytesMut`],
-/// adopting `PyString` zero-copy via `from_owner(PyBackedStr)` on three-or-more-word handles when
-/// shared ownership is enabled.
+/// Extracts a [`Utf8Vec<S>`] from a Python `str`, [`PySharedUtf8Bytes`], or [`PyUtf8BytesMut`]. A
+/// string that fits inline is copied inline. A longer exact built-in Python `str` is adopted
+/// without copying via `from_owner(PyBackedStr)` on three-or-more-word handles when shared
+/// ownership is enabled, while a `str` subclass is copied. A longer [`PySharedUtf8Bytes`] gives
+/// its own handle at the default budget, sharing its storage, and a copy at any other.
 pub(crate) fn extract_utf8_vec<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResult<Utf8Vec<S>> {
   if let Ok(py_str) = obj.cast::<PyString>() {
     let s = py_str.to_str()?;
-    if s.is_empty() {
-      return Ok(Utf8Vec::new());
+    // A short string is copied inline, as for `bytes`.
+    if let Some(inline) = Utf8Vec::<S>::try_from_str(s) {
+      return Ok(inline);
     }
     #[cfg(packvec_atomic)]
     {
-      let backed = PyBackedStr::try_from(py_str.clone())?;
-      return match Utf8Vec::<S>::try_from_owner(backed) {
-        Ok(utf8) => Ok(utf8),
-        Err(backed) => {
-          let limit = Vec::<u8, S>::copy_limit();
-          if backed.len() > limit {
-            return Err(
-              TryPutError {
-                requested: backed.len(),
-                available: limit,
-              }
-              .into(),
-            );
-          }
-          py_check_alloc(backed.len())?;
-          Utf8Vec::<S>::try_copy_from_str(&backed).map_err(Into::into)
+      if py_str.is_exact_instance_of::<PyString>() {
+        let backed = PyBackedStr::try_from(py_str.clone())?;
+        if let Ok(utf8) = Utf8Vec::<S>::try_from_owner(backed) {
+          return Ok(utf8);
         }
-      };
+      }
+      let limit = Utf8Vec::<S>::copy_limit();
+      let copy = super::bounded_copy_str(s, limit)?;
+      return Utf8Vec::<S>::try_from_string(copy).map_err(|left| {
+        TryPutError {
+          requested: left.len(),
+          available: limit,
+        }
+        .into()
+      });
     }
     #[cfg(not(packvec_atomic))]
     {
@@ -189,7 +203,7 @@ pub(crate) fn extract_utf8_vec<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResul
     }
   }
 
-  if let Ok(wrapper) = obj.cast::<PyUtf8Bytes>() {
+  if let Ok(wrapper) = obj.cast::<PySharedUtf8Bytes>() {
     let guard = wrapper.try_borrow()?;
     let inner = guard.as_inner();
     if inner.is_empty() {
@@ -198,37 +212,54 @@ pub(crate) fn extract_utf8_vec<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResul
     if inner.len() <= Utf8Vec::<S>::INLINE_CAPACITY {
       return Utf8Vec::<S>::try_copy_from_str(inner.as_str()).map_err(Into::into);
     }
+    // As for `Bytes`: the default budget shares the wrapper's own handle, and any other copies.
+    if let Some(shared) = Utf8Vec::<S>::share_default(inner) {
+      return Ok(shared);
+    }
+    let limit = Utf8Vec::<S>::copy_limit();
     #[cfg(packvec_atomic)]
     {
-      return match Utf8Vec::<S>::try_from_owner(inner.clone()) {
-        Ok(utf8) => Ok(utf8),
-        Err(owned) => {
-          let limit = Utf8Vec::<S>::copy_limit();
-          if owned.len() > limit {
-            return Err(
-              TryPutError {
-                requested: owned.len(),
-                available: limit,
-              }
-              .into(),
-            );
-          }
-          py_check_alloc(owned.len())?;
-          Utf8Vec::<S>::try_copy_from_str(owned.as_str()).map_err(Into::into)
+      let copy = super::bounded_copy_str(inner.as_str(), limit)?;
+      return Utf8Vec::<S>::try_from_string(copy).map_err(|left| {
+        TryPutError {
+          requested: left.len(),
+          available: limit,
         }
-      };
+        .into()
+      });
     }
     #[cfg(not(packvec_atomic))]
     {
-      return Utf8Vec::<S>::try_copy_from_str(inner.as_str()).map_err(Into::into);
+      return Err(
+        TryPutError {
+          requested: inner.len(),
+          available: limit,
+        }
+        .into(),
+      );
     }
   }
 
   if let Ok(wrapper) = obj.cast::<PyUtf8BytesMut>() {
     let guard = wrapper.try_borrow()?;
     let s = guard.as_str();
+    if let Some(inline) = Utf8Vec::<S>::try_from_str(s) {
+      return Ok(inline);
+    }
     let limit = Utf8Vec::<S>::copy_limit();
-    if s.len() > limit {
+    #[cfg(packvec_atomic)]
+    {
+      let copy = super::bounded_copy_str(s, limit)?;
+      return Utf8Vec::<S>::try_from_string(copy).map_err(|left| {
+        TryPutError {
+          requested: left.len(),
+          available: limit,
+        }
+        .into()
+      });
+    }
+    #[cfg(not(packvec_atomic))]
+    {
       return Err(
         TryPutError {
           requested: s.len(),
@@ -237,14 +268,12 @@ pub(crate) fn extract_utf8_vec<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResul
         .into(),
       );
     }
-    py_check_alloc(s.len())?;
-    return Utf8Vec::<S>::try_copy_from_str(s).map_err(Into::into);
   }
 
   Err(PyTypeError::new_err("expected str"))
 }
 
-/// Extracts a [`Utf8VecMut<S>`] by copying from a Python `str`, [`PyUtf8Bytes`], or
+/// Extracts a [`Utf8VecMut<S>`] by copying from a Python `str`, [`PySharedUtf8Bytes`], or
 /// [`PyUtf8BytesMut`].
 pub(crate) fn extract_utf8_vec_mut<S: WritableSize<u8>>(
   obj: &Bound<'_, PyAny>,
@@ -265,14 +294,13 @@ pub(crate) fn extract_utf8_vec_mut<S: WritableSize<u8>>(
         .into(),
       );
     }
-    py_check_alloc(s.len())?;
     Utf8VecMut::<S>::try_copy_from_str(s).map_err(Into::into)
   };
 
   if let Ok(py_str) = obj.cast::<PyString>() {
     return copy_checked(py_str.to_str()?);
   }
-  if let Ok(wrapper) = obj.cast::<PyUtf8Bytes>() {
+  if let Ok(wrapper) = obj.cast::<PySharedUtf8Bytes>() {
     let guard = wrapper.try_borrow()?;
     return copy_checked(guard.as_str());
   }
@@ -420,27 +448,52 @@ impl<'py, S: InlineSize> IntoPyObject<'py> for &Utf8VecMut<S> {
 
 // ── Explicit Rust From / TryFrom with PyO3 Bound types ───────────────────────
 
+/// Converts a Python `bytes` object into [`Bytes`].
+///
+/// A value that fits inline is copied inline, as the crate copies a short frame, and keeps no
+/// Python object alive. A longer exact built-in `bytes` is adopted without copying through
+/// [`Bytes::from_owner`](crate::Vec::from_owner): the handle holds a reference to the object until
+/// its last clone or subrange is dropped. A `bytes` subclass is copied so it cannot form an
+/// untraversed reference cycle. Without shared ownership there is no such conversion:
+/// `obj.extract::<Bytes>()` copies a value that fits inline and refuses a longer one.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "pyo3", packvec_atomic))))]
 impl From<Bound<'_, RawPyBytes>> for Bytes {
   #[inline]
   fn from(py_bytes: Bound<'_, RawPyBytes>) -> Self {
-    if py_bytes.as_bytes().is_empty() {
-      return Self::new();
+    let slice = py_bytes.as_bytes();
+    if let Some(inline) = Self::try_from_slice(slice) {
+      return inline;
     }
-    Self::from_owner(PyBackedBytes::from(py_bytes))
+    if py_bytes.is_exact_instance_of::<RawPyBytes>() {
+      Self::from_owner(PyBackedBytes::from(py_bytes))
+    } else {
+      Self::copy_from_slice(slice)
+    }
   }
 }
 
+/// Converts a Python `bytes` object into [`Bytes`], as `From<Bound<'_, PyBytes>>` does.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "pyo3", packvec_atomic))))]
 impl From<&Bound<'_, RawPyBytes>> for Bytes {
   #[inline]
   fn from(py_bytes: &Bound<'_, RawPyBytes>) -> Self {
-    Self::from(py_bytes.clone())
+    let slice = py_bytes.as_bytes();
+    if let Some(inline) = Self::try_from_slice(slice) {
+      return inline;
+    }
+    if py_bytes.is_exact_instance_of::<RawPyBytes>() {
+      Self::from_owner(PyBackedBytes::from(py_bytes.clone()))
+    } else {
+      Self::copy_from_slice(slice)
+    }
   }
 }
 
+/// Validates a Python `bytes` object as UTF-8 and converts it as `From<Bound<'_, PyBytes>>` for
+/// [`Bytes`] does: copied inline where it fits, adopted for a longer exact `bytes`, and copied for
+/// a `bytes` subclass.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "pyo3", packvec_atomic))))]
 impl TryFrom<Bound<'_, RawPyBytes>> for Utf8Bytes {
@@ -452,6 +505,8 @@ impl TryFrom<Bound<'_, RawPyBytes>> for Utf8Bytes {
   }
 }
 
+/// Validates a Python `bytes` object as UTF-8 and converts it as `TryFrom<Bound<'_, PyBytes>>`
+/// does.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "pyo3", packvec_atomic))))]
 impl TryFrom<&Bound<'_, RawPyBytes>> for Utf8Bytes {
@@ -524,23 +579,22 @@ impl<S: WritableSize<u8>> TryFrom<&Bound<'_, RawPyBytes>> for Utf8VecMut<S> {
   fn try_from(py_bytes: &Bound<'_, RawPyBytes>) -> Result<Self, Self::Error> {
     let py = py_bytes.py();
     let slice = py_bytes.as_bytes();
-    let text = crate::utf8::validate_utf8(slice)
-      .map_err(|err| PyUnicodeDecodeError::new_err_from_utf8(py, slice, err))?;
     let max_len = if VecMut::<u8, S>::GROWS {
       isize::MAX as usize
     } else {
       Utf8VecMut::<S>::INLINE_CAPACITY
     };
-    if text.len() > max_len {
+    if slice.len() > max_len {
       return Err(
         TryReserveError::Bounded(TryPutError {
-          requested: text.len(),
+          requested: slice.len(),
           available: max_len,
         })
         .into(),
       );
     }
-    py_check_alloc(text.len())?;
+    let text = crate::utf8::validate_utf8(slice)
+      .map_err(|err| PyUnicodeDecodeError::new_err_from_utf8(py, slice, err))?;
     Utf8VecMut::try_copy_from_str(text).map_err(Into::into)
   }
 }
