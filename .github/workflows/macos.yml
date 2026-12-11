@@ -70,6 +70,9 @@ jobs:
             ${{ runner.os }}-clippy-
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
       - name: Install cargo-hack
         uses: taiki-e/install-action@v2
         with:
@@ -103,6 +106,9 @@ jobs:
             ${{ runner.os }}-build-
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
       - name: Install cargo-hack
         uses: taiki-e/install-action@v2
         with:
@@ -132,9 +138,12 @@ jobs:
             ${{ runner.os }}-test-
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
       - name: Install cargo-hack
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-hack
       - name: cargo hack test --feature-powerset --group-features <the integrations>
-        run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy,bytes --keep-going
+        run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy,bytes,pyo3 --keep-going
