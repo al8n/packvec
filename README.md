@@ -319,10 +319,7 @@ CAS the application must configure a `portable-atomic` backend, for example
 `features = ["critical-section"]` plus a critical-section provider such as
 `cortex-m`'s `critical-section-single-core` on a single-core part.
 
-Rust 1.85 is the MSRV. Enabling `async-graphql` (7.2) raises it to 1.89 and
-`sqlx` (0.9) to 1.94. `proptest` needs 1.88 under a resolution that ignores
-`rust-version` and may take proptest 1.12; an MSRV-aware resolver takes 1.11,
-which builds at 1.85.
+Rust 1.95 is the MSRV.
 
 ## Integrations
 
