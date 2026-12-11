@@ -35,6 +35,9 @@ pub use error::{
   TryCopyToBytesError, TryGetError, TryGetIntegerError, TryPutError, TryPutIntegerCheckedError,
   TryPutIntegerError, TryReserveError,
 };
+#[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "bytemuck", feature = "zerocopy"))))]
+pub use error::{ByteOwnerError, ByteOwnerErrorKind};
 use layout::Layout;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use layout::local::{LocalVec, LocalVecN};

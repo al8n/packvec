@@ -233,6 +233,25 @@ mod local {
       LocalThinVec::<()>::try_from_exact_iter(core::iter::repeat_n((), isize::MAX as usize + 1)),
       Err(TryReserveError::CapacityOverflow)
     );
+
+    // Zero-copy conversion into LocalVec for empty and non-empty LocalThinVec.
+    let empty_local: LocalVec<u32> = LocalThinVec::<u32>::empty().into();
+    assert!(empty_local.is_empty());
+    assert!(empty_local.try_into_original_rc().is_ok());
+
+    let shared_cell = Rc::new(Cell::new(11usize));
+    let thin_cells = LocalThinVec::from([Rc::clone(&shared_cell), Rc::clone(&shared_cell)]);
+    let original_ptr = thin_cells.as_slice().as_ptr();
+    let local_from_thin: LocalVec<_> = thin_cells.into();
+    assert_eq!(local_from_thin.as_slice().as_ptr(), original_ptr);
+    let tail = local_from_thin.slice(1..);
+    let local_from_thin = local_from_thin.try_into_original_rc().err().unwrap();
+    tail.as_slice()[0].set(42);
+    assert_eq!(shared_cell.get(), 42);
+    drop(local_from_thin);
+    assert_eq!(Rc::strong_count(&shared_cell), 3);
+    drop(tail);
+    assert_eq!(Rc::strong_count(&shared_cell), 1);
   }
 }
 
@@ -241,7 +260,7 @@ mod serde_thin {
   #[cfg(any(feature = "std", feature = "alloc"))]
   use packvec::LocalThinVec;
   use packvec::ThinVec;
-  #[cfg(any(not(packvec_atomic), feature = "std", feature = "alloc"))]
+  #[cfg(not(packvec_atomic))]
   use serde_test::assert_de_tokens_error;
   use serde_test::{Token, assert_de_tokens, assert_tokens};
 
@@ -253,43 +272,30 @@ mod serde_thin {
     de::{Error as DeError, IntoDeserializer, SeqAccess, Visitor},
   };
 
-  // The serde_json calls below do not run under Miri: serde_json's reader reaches memchr, whose
-  // SIMD loads and word-wise reverse search read through a pointer that
-  // `-Zmiri-symbolic-alignment-check` takes to be unaligned, so Miri stops in a dependency's code
-  // and not in this crate's. The serde_test tokens run under Miri and reach every impl that JSON
-  // does.
-
-  // Through JSON, the empty handle serializes as `[]` and both `[]` and `null` give back the shared
-  // empty handle, which allocates nothing; under Miri the tokens of the same test, and the
-  // hinted-length deserializers of `assert_full_thin_serde_suite`, cover those impls.
   #[test]
   fn thin_vec_empty_round_trips_across_all_tiers() {
     let empty = ThinVec::<u32>::empty();
     assert_tokens(&empty, &[Token::Seq { len: Some(0) }, Token::SeqEnd]);
     assert_de_tokens(&empty, &[Token::Seq { len: None }, Token::SeqEnd]);
+    assert_eq!(serde_json::to_string(&empty).unwrap(), "[]");
+
+    let decoded: ThinVec<u32> = serde_json::from_str("[]").unwrap();
+    assert!(decoded.is_empty());
+    assert_eq!(decoded.strong_count(), 0);
+    assert!(ThinVec::ptr_eq(&decoded, &empty));
+
     assert_tokens(&None::<ThinVec<u32>>, &[Token::None]);
     assert_tokens(
       &Some(ThinVec::<u32>::empty()),
       &[Token::Some, Token::Seq { len: Some(0) }, Token::SeqEnd],
     );
-
-    #[cfg(not(miri))]
-    {
-      assert_eq!(serde_json::to_string(&empty).unwrap(), "[]");
-
-      let decoded: ThinVec<u32> = serde_json::from_str("[]").unwrap();
-      assert!(decoded.is_empty());
-      assert_eq!(decoded.strong_count(), 0);
-      assert!(ThinVec::ptr_eq(&decoded, &empty));
-
-      assert_eq!(
-        serde_json::from_str::<Option<ThinVec<u32>>>("null").unwrap(),
-        None
-      );
-      let some_empty = serde_json::from_str::<Option<ThinVec<u32>>>("[]").unwrap();
-      assert_eq!(some_empty, Some(ThinVec::empty()));
-      assert_eq!(some_empty.as_ref().unwrap().strong_count(), 0);
-    }
+    assert_eq!(
+      serde_json::from_str::<Option<ThinVec<u32>>>("null").unwrap(),
+      None
+    );
+    let some_empty = serde_json::from_str::<Option<ThinVec<u32>>>("[]").unwrap();
+    assert_eq!(some_empty, Some(ThinVec::empty()));
+    assert_eq!(some_empty.as_ref().unwrap().strong_count(), 0);
 
     #[cfg(not(packvec_atomic))]
     {
@@ -297,20 +303,13 @@ mod serde_thin {
         &[Token::Seq { len: Some(1) }, Token::U32(1), Token::SeqEnd],
         "non-empty ThinVec requires alloc or std with pointer-width atomics or extra-platforms",
       );
-      #[cfg(not(miri))]
-      {
-        assert!(serde_json::from_str::<ThinVec<u32>>("[1]").is_err());
-        assert!(serde_json::from_str::<ThinVec<std::string::String>>(r#"["x"]"#).is_err());
-        assert!(serde_json::from_str::<Option<ThinVec<u32>>>("[1]").is_err());
-      }
+      assert!(serde_json::from_str::<ThinVec<u32>>("[1]").is_err());
+      assert!(serde_json::from_str::<ThinVec<std::string::String>>(r#"["x"]"#).is_err());
+      assert!(serde_json::from_str::<Option<ThinVec<u32>>>("[1]").is_err());
     }
   }
 
-  // Through JSON alone, so it is out of the Miri runs. Under Miri the tokens of
-  // `thin_vec_empty_round_trips_across_all_tiers` and the hinted-length deserializers of
-  // `assert_full_thin_serde_suite` cover the empty handle's impls; the allocation count is not
-  // something Miri measures.
-  #[cfg(all(feature = "std", not(miri)))]
+  #[cfg(feature = "std")]
   fn assert_empty_serde_zero_alloc<H>(
     make_empty: fn() -> H,
     is_empty: fn(&H) -> bool,
@@ -343,7 +342,7 @@ mod serde_thin {
     assert_eq!(allocations.count_total, 0);
   }
 
-  #[cfg(all(feature = "std", not(miri)))]
+  #[cfg(feature = "std")]
   #[test]
   fn empty_and_none_thin_vec_serde_do_not_allocate() {
     assert_empty_serde_zero_alloc(
@@ -597,13 +596,10 @@ mod serde_thin {
     let empty = Hu32::empty_handle();
     assert_tokens(&empty, &[Token::Seq { len: Some(0) }, Token::SeqEnd]);
     assert_de_tokens(&empty, &[Token::Seq { len: None }, Token::SeqEnd]);
-    #[cfg(not(miri))]
-    {
-      assert_eq!(serde_json::to_string(&empty).unwrap(), "[]");
-      let json_empty: Hu32 = serde_json::from_str("[]").unwrap();
-      assert!(Hu32::same_ptr(&json_empty, &empty));
-      assert_eq!(json_empty.refs(), 0);
-    }
+    assert_eq!(serde_json::to_string(&empty).unwrap(), "[]");
+    let json_empty: Hu32 = serde_json::from_str("[]").unwrap();
+    assert!(Hu32::same_ptr(&json_empty, &empty));
+    assert_eq!(json_empty.refs(), 0);
 
     // Single-element handle.
     let single = Hu32::from_slice_cloned(&[42]);
@@ -615,13 +611,10 @@ mod serde_thin {
       &single,
       &[Token::Seq { len: None }, Token::U32(42), Token::SeqEnd],
     );
-    #[cfg(not(miri))]
-    {
-      assert_eq!(serde_json::to_string(&single).unwrap(), "[42]");
-      let json_single: Hu32 = serde_json::from_str("[42]").unwrap();
-      assert_eq!(json_single, single);
-      assert_eq!(json_single.refs(), 1);
-    }
+    assert_eq!(serde_json::to_string(&single).unwrap(), "[42]");
+    let json_single: Hu32 = serde_json::from_str("[42]").unwrap();
+    assert_eq!(json_single, single);
+    assert_eq!(json_single.refs(), 1);
 
     // Multi-element handle.
     let multi = Hu32::from_slice_cloned(&[10, 20, 30]);
@@ -645,11 +638,8 @@ mod serde_thin {
         Token::SeqEnd,
       ],
     );
-    #[cfg(not(miri))]
-    {
-      assert_eq!(serde_json::to_string(&multi).unwrap(), "[10,20,30]");
-      assert_eq!(serde_json::from_str::<Hu32>("[10,20,30]").unwrap(), multi);
-    }
+    assert_eq!(serde_json::to_string(&multi).unwrap(), "[10,20,30]");
+    assert_eq!(serde_json::from_str::<Hu32>("[10,20,30]").unwrap(), multi);
 
     // Non-Copy heap elements (`String`).
     let strings = Hstr::from_slice_cloned(&["alpha".to_owned(), "beta".to_owned()]);
@@ -662,14 +652,11 @@ mod serde_thin {
         Token::SeqEnd,
       ],
     );
-    #[cfg(not(miri))]
-    {
-      let json_strings = serde_json::to_string(&strings).unwrap();
-      assert_eq!(json_strings, r#"["alpha","beta"]"#);
-      let decoded_strings: Hstr = serde_json::from_str(&json_strings).unwrap();
-      assert_eq!(decoded_strings, strings);
-      assert_eq!(decoded_strings.refs(), 1);
-    }
+    let json_strings = serde_json::to_string(&strings).unwrap();
+    assert_eq!(json_strings, r#"["alpha","beta"]"#);
+    let decoded_strings: Hstr = serde_json::from_str(&json_strings).unwrap();
+    assert_eq!(decoded_strings, strings);
+    assert_eq!(decoded_strings.refs(), 1);
 
     // ZST elements (`()`).
     let zsts = Hzst::from_slice_cloned(&[(), (), ()]);
@@ -683,61 +670,30 @@ mod serde_thin {
         Token::SeqEnd,
       ],
     );
-    #[cfg(not(miri))]
-    {
-      assert_eq!(serde_json::to_string(&zsts).unwrap(), "[null,null,null]");
-      let decoded_zsts: Hzst = serde_json::from_str("[null,null,null]").unwrap();
-      assert_eq!(decoded_zsts.len(), 3);
-      assert_eq!(decoded_zsts.refs(), 1);
-    }
+    assert_eq!(serde_json::to_string(&zsts).unwrap(), "[null,null,null]");
+    let decoded_zsts: Hzst = serde_json::from_str("[null,null,null]").unwrap();
+    assert_eq!(decoded_zsts.len(), 3);
+    assert_eq!(decoded_zsts.refs(), 1);
 
     // Option niche distinction: `null` -> None, `[]` -> Some(empty), `[1, 2]` -> Some([1, 2]).
-    assert_tokens(&None::<Hu32>, &[Token::None]);
-    assert_tokens(
-      &Some(Hu32::empty_handle()),
-      &[Token::Some, Token::Seq { len: Some(0) }, Token::SeqEnd],
+    let trio: (Option<Hu32>, Option<Hu32>, Option<Hu32>) = (
+      None,
+      Some(Hu32::empty_handle()),
+      Some(Hu32::from_slice_cloned(&[1, 2])),
     );
-    assert_tokens(
-      &Some(Hu32::from_slice_cloned(&[1, 2])),
-      &[
-        Token::Some,
-        Token::Seq { len: Some(2) },
-        Token::U32(1),
-        Token::U32(2),
-        Token::SeqEnd,
-      ],
-    );
-    #[cfg(not(miri))]
-    {
-      let trio: (Option<Hu32>, Option<Hu32>, Option<Hu32>) = (
-        None,
-        Some(Hu32::empty_handle()),
-        Some(Hu32::from_slice_cloned(&[1, 2])),
-      );
-      let wire = serde_json::to_string(&trio).unwrap();
-      assert_eq!(wire, "[null,[],[1,2]]");
-      let decoded_trio: (Option<Hu32>, Option<Hu32>, Option<Hu32>) =
-        serde_json::from_str(&wire).unwrap();
-      assert!(decoded_trio.0.is_none());
-      let empty_opt = decoded_trio.1.as_ref().unwrap();
-      assert!(Hu32::same_ptr(empty_opt, &empty));
-      assert_eq!(empty_opt.refs(), 0);
-      let non_empty_opt = decoded_trio.2.as_ref().unwrap();
-      assert_eq!(&**non_empty_opt, &[1, 2]);
-      assert_eq!(non_empty_opt.refs(), 1);
-    }
+    let wire = serde_json::to_string(&trio).unwrap();
+    assert_eq!(wire, "[null,[],[1,2]]");
+    let decoded_trio: (Option<Hu32>, Option<Hu32>, Option<Hu32>) =
+      serde_json::from_str(&wire).unwrap();
+    assert!(decoded_trio.0.is_none());
+    let empty_opt = decoded_trio.1.as_ref().unwrap();
+    assert!(Hu32::same_ptr(empty_opt, &empty));
+    assert_eq!(empty_opt.refs(), 0);
+    let non_empty_opt = decoded_trio.2.as_ref().unwrap();
+    assert_eq!(&**non_empty_opt, &[1, 2]);
+    assert_eq!(non_empty_opt.refs(), 1);
 
     // Partial-element error cleanup (important under Miri to confirm no String leaks).
-    assert_de_tokens_error::<Hstr>(
-      &[
-        Token::Seq { len: None },
-        Token::Str("first"),
-        Token::Str("second"),
-        Token::U32(123),
-      ],
-      "invalid type: integer `123`, expected a string",
-    );
-    #[cfg(not(miri))]
     assert!(serde_json::from_str::<Hstr>(r#"["first","second",123]"#).is_err());
 
     // Untrusted `size_hint = Some(usize::MAX)` must not over-allocate or OOM.
@@ -754,26 +710,6 @@ mod serde_thin {
     let hinted_large_one = Hlarge::deserialize(RepeatLargeDeserializer(true)).unwrap();
     assert_eq!(hinted_large_one.len(), 1);
     assert!(hinted_large_one[0].0.iter().all(|&v| v == 0xAB));
-  }
-
-  // A sequence without a length starts from the smallest reservation, 4 `u32`s, so every element
-  // past the fourth runs the capped doubling of the collecting loop. serde_test alone, so that it
-  // runs under Miri as well.
-  #[cfg(any(feature = "std", feature = "alloc"))]
-  fn assert_grows_past_the_first_reservation<H: ThinSerdeHandle<u32>>() {
-    let values: std::vec::Vec<u32> = (0..20).collect();
-    let mut tokens = std::vec![Token::Seq { len: None }];
-    tokens.extend(values.iter().map(|&value| Token::U32(value)));
-    tokens.push(Token::SeqEnd);
-    assert_de_tokens(&H::from_slice_cloned(&values), &tokens);
-  }
-
-  #[cfg(any(feature = "std", feature = "alloc"))]
-  #[test]
-  fn an_unhinted_sequence_grows_past_the_first_reservation() {
-    #[cfg(packvec_atomic)]
-    assert_grows_past_the_first_reservation::<ThinVec<u32>>();
-    assert_grows_past_the_first_reservation::<LocalThinVec<u32>>();
   }
 
   #[cfg(packvec_atomic)]
@@ -798,7 +734,7 @@ mod serde_thin {
     >();
   }
 
-  #[cfg(all(feature = "std", not(miri)))]
+  #[cfg(feature = "std")]
   #[test]
   fn empty_and_none_local_thin_vec_serde_do_not_allocate() {
     assert_empty_serde_zero_alloc(

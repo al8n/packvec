@@ -361,6 +361,41 @@ impl<T> Vec<T> {
   /// Borrows an owner's slice without copying and drops the owner after all
   /// clones and subranges are gone.
   ///
+  /// The owner is moved into its heap allocation before calling `AsRef::as_ref`,
+  /// so address-sensitive owners stay pinned at that address until final drop.
+  /// Available with `alloc` or `std` on targets with pointer-width atomics, or
+  /// with the `extra-platforms` feature; `from_static` handles static slices
+  /// without allocation. For handle budgets other than
+  /// [`DefaultSize`](crate::DefaultSize), use [`Self::try_from_owner`].
+  ///
+  /// ```
+  /// # #[cfg(all(any(feature = "std", feature = "alloc"), any(target_has_atomic = "ptr", feature = "extra-platforms")))]
+  /// # {
+  /// use packvec::Bytes;
+  ///
+  /// let data = Bytes::from_owner(b"hello owner".to_vec());
+  /// assert_eq!(data.slice(6..).as_slice(), b"owner");
+  /// assert!(!data.is_unique());
+  /// # }
+  /// ```
+  ///
+  /// ```no_run
+  /// # #[cfg(all(feature = "std", any(unix, windows)))]
+  /// # fn run() -> std::io::Result<()> {
+  /// use memmap2::Mmap;
+  /// use packvec::Bytes;
+  ///
+  /// let file = std::fs::File::open("blob.bin")?;
+  /// // SAFETY: callers ensure the mapped file is not truncated or modified while handles live.
+  /// let mmap = unsafe { Mmap::map(&file)? };
+  /// let bytes = Bytes::from_owner(mmap);
+  /// assert!(!bytes.is_empty());
+  /// # Ok(())
+  /// # }
+  /// # #[cfg(all(feature = "std", any(unix, windows)))]
+  /// # let _ = run;
+  /// ```
+  ///
   /// # Panics
   ///
   /// Panics if the owner exposes more than `isize::MAX` elements.

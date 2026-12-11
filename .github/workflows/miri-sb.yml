@@ -40,7 +40,7 @@ env:
 
 jobs:
   miri:
-    name: miri-sb-${{ matrix.target }}-${{ matrix.pass }}
+    name: miri-sb-${{ matrix.target }}
     strategy:
       fail-fast: false
       matrix:
@@ -51,12 +51,6 @@ jobs:
           - powerpc64-unknown-linux-gnu
           - s390x-unknown-linux-gnu
           - riscv64gc-unknown-linux-gnu
-        # Each target is two cells, one per `cargo miri test` invocation in `ci/miri_sb.sh`: the
-        # all-features pass and the no-default-features pass, about half of the work each. As one
-        # cell, Tree Borrows on powerpc64 and s390x was cancelled at GitHub's 360-minute job ceiling.
-        pass:
-          - all-features
-          - no-default-features
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -67,8 +61,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-miri-${{ matrix.target }}-${{ matrix.pass }}-${{ hashFiles('**/Cargo.toml') }}
+          key: ${{ runner.os }}-miri-${{ matrix.target }}-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: |
-            ${{ runner.os }}-miri-${{ matrix.target }}-${{ matrix.pass }}-
+            ${{ runner.os }}-miri-${{ matrix.target }}-
       - name: Miri
-        run: bash ci/miri_sb.sh "${{ matrix.target }}" "${{ matrix.pass }}"
+        run: bash ci/miri_sb.sh "${{ matrix.target }}"
