@@ -312,6 +312,7 @@ own dependency, and the tiers forward to its `std`/`alloc` weakly.
 | `sqlx` | `sqlx` `Type`/`Encode`/`Decode`; links `std` |
 | `async-graphql` | GraphQL scalars; links `std` and `bytes` |
 | `simdutf8` | SIMD UTF-8 validation; `std` adds runtime CPU detection |
+| `vitrina` | `vitrina` `Viewable` and `ViewableMut` impls for every handle type |
 
 With `extra-platforms`, `try_from_arc` takes `alloc::sync::Arc` where native
 atomics exist and `portable_atomic_util::Arc` elsewhere. On a target without native
@@ -383,6 +384,13 @@ allocation aborts, as in `std`.
   the other integrations (`AVX2`/`SSE4.2`, `NEON`, `simd128`; scalar elsewhere and
   under Miri). A malformed input falls back to `core::str::from_utf8`, so
   `Utf8Error` details are exact.
+- **`vitrina`** (0.1): `Viewable` and `ViewableMut` (with `ConstViewableMut` and
+  `ConstOptionViewableMut` on immutable handles) across every budget: `Vec<T, S>`,
+  `ThinVec<T>`, `LocalVec<T, S>` and `LocalThinVec<T>` project to `&[T]` on read
+  and `&mut Self` on write; `Utf8Vec<S>` projects to `&str` and `&mut Self`;
+  `VecMut<T, S>` and `Utf8VecMut<S>` project to `&[T]` / `&mut [T]` and `&str` /
+  `&mut str`. Compatible with `core`-only `no_std` builds; `alloc` and `std`
+  forward weakly to `vitrina`.
 
 ## Development
 

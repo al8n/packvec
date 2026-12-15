@@ -45,6 +45,8 @@ mod thin;
 mod traits;
 mod utf8;
 mod vector;
+#[cfg(feature = "vitrina")]
+mod vitrina_interop;
 #[cfg(feature = "wasm")]
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
 pub mod wasm;
