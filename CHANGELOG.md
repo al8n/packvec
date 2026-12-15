@@ -9,6 +9,18 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+- Optional `vitrina` feature (integrating with `vitrina` 0.1, compatible with
+  `core`-only `no_std` builds and the crate's Rust 1.95 MSRV, and forwarding
+  `alloc` and `std` weakly to `vitrina`):
+  - Implements `vitrina::Viewable`, `vitrina::ViewableMut`,
+    `vitrina::ConstViewableMut`, and `vitrina::ConstOptionViewableMut` for the
+    immutable handles `Vec<T, S>`, `ThinVec<T>`, `Utf8Vec<S>`, and (with `alloc`
+    or `std`) `LocalVec<T, S>` and `LocalThinVec<T>` across every budget,
+    projecting to `&[T]` or `&str` on read and `&mut Self` on write.
+  - Implements `vitrina::Viewable` and `vitrina::ViewableMut` for the mutable
+    handles `VecMut<T, S>` and `Utf8VecMut<S>`, projecting to `&[T]` /
+    `&mut [T]` and `&str` / `&mut str`.
+
 - Optional `simdutf8` feature (integrating with `simdutf8` 0.1.5, compatible
   with `core`-only `no_std` builds and the crate's Rust 1.85 MSRV, and forwarding
   `simdutf8/std` under `std` for runtime CPU feature detection on `x86` and

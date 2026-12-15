@@ -127,7 +127,7 @@ mod atomic {
     let from_slice = ThinVec::try_from_slice(b"packvec").unwrap();
     assert_eq!(from_slice, *b"packvec");
 
-    let from_iter = ThinVec::try_from_iter((0..10u8).filter(|v| v % 2 == 0)).unwrap();
+    let from_iter = ThinVec::try_from_iter((0..10u8).filter(|v| v.is_multiple_of(2))).unwrap();
     assert_eq!(from_iter, [0, 2, 4, 6, 8]);
 
     let from_boxed =

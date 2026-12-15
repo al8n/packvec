@@ -1098,10 +1098,10 @@ impl<T, S: InlineSize> VecMut<T, S> {
     #[cfg(packvec_atomic)]
     {
       let mut other = other;
-      if let (Some(left), Some(right)) = (self.window_mut(), other.window_mut()) {
-        if left.try_unsplit(right) {
-          return Ok(());
-        }
+      if let (Some(left), Some(right)) = (self.window_mut(), other.window_mut())
+        && left.try_unsplit(right)
+      {
+        return Ok(());
       }
       Err(other)
     }

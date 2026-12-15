@@ -174,9 +174,11 @@ jobs:
       # and with none, 16 runs where the whole powerset would be 131072. Each integration's tests
       # are gated on its own feature, and `build` and `clippy` take each integration alone.
       - name: cargo hack test --feature-powerset --group-features <the integrations>
-        run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy,bytes,pyo3,wasm,sqlx,async-graphql,simdutf8 --keep-going
+        run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy,bytes,pyo3,wasm,sqlx,async-graphql,simdutf8,vitrina --keep-going
       - name: cargo test --no-default-features --features simdutf8
         run: cargo test --no-default-features --features simdutf8
+      - name: cargo test --no-default-features --features vitrina
+        run: cargo test --no-default-features --features vitrina
       # The profile users ship. `debug_assertions` and overflow checks are what separate the two
       # profiles, and a suite that only runs in debug cannot see a divergence between them.
       - name: cargo test --release --all-features
@@ -308,10 +310,14 @@ jobs:
         run: cargo build --target ${{ matrix.target }} --no-default-features
       - name: cargo build --target ${{ matrix.target }} --no-default-features --features simdutf8
         run: cargo build --target ${{ matrix.target }} --no-default-features --features simdutf8
+      - name: cargo build --target ${{ matrix.target }} --no-default-features --features vitrina
+        run: cargo build --target ${{ matrix.target }} --no-default-features --features vitrina
       - name: cargo build --target ${{ matrix.target }} --no-default-features --features alloc
         run: cargo build --target ${{ matrix.target }} --no-default-features --features alloc
       - name: cargo build --target ${{ matrix.target }} --no-default-features --features alloc,simdutf8
         run: cargo build --target ${{ matrix.target }} --no-default-features --features alloc,simdutf8
+      - name: cargo build --target ${{ matrix.target }} --no-default-features --features alloc,vitrina
+        run: cargo build --target ${{ matrix.target }} --no-default-features --features alloc,vitrina
       # Model privileged, single-core Cortex-M0 firmware for this compile check only.
       - name: Check extra-platforms on single-core Cortex-M0
         if: matrix.target == 'thumbv6m-none-eabi'
@@ -384,6 +390,7 @@ jobs:
         run: |
           cargo "+$MSRV" check --lib --no-default-features
           cargo "+$MSRV" check --lib --no-default-features --features simdutf8
+          cargo "+$MSRV" check --lib --no-default-features --features vitrina
           cargo "+$MSRV" check --lib --no-default-features --features alloc
           cargo "+$MSRV" check --lib --no-default-features --features std
           features=$(cargo "+$MSRV" metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "sqlx", "async-graphql"] | join(",")')

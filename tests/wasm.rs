@@ -1461,43 +1461,40 @@ fn wasm_js_boundary_rejects_wrapping_sizes_and_imports_resizable_buffers() {
 
   if let Ok(sab_ctor_val) =
     js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("SharedArrayBuffer"))
+    && let Ok(sab_ctor) = sab_ctor_val.dyn_into::<js_sys::Function>()
+    && let Ok(sab) =
+      js_sys::Reflect::construct(&sab_ctor, &js_sys::Array::of2(&JsValue::from(8), &opts))
   {
-    if let Ok(sab_ctor) = sab_ctor_val.dyn_into::<js_sys::Function>() {
-      if let Ok(sab) =
-        js_sys::Reflect::construct(&sab_ctor, &js_sys::Array::of2(&JsValue::from(8), &opts))
-      {
-        let u8_ctor = js_sys::Object::constructor(Uint8Array::new_with_length(0).as_ref());
-        let full = Uint8Array::new(&sab);
-        full.copy_from(b"abcdefgh");
-        let tracking: Uint8Array =
-          js_sys::Reflect::construct(&u8_ctor, &js_sys::Array::of2(&sab, &JsValue::from(2)))
-            .unwrap()
-            .dyn_into()
-            .unwrap();
-        assert_eq!(
-          Bytes::try_from_uint8_array(&tracking).unwrap().as_slice(),
-          b"cdefgh"
-        );
-        let _ = call_js(&sab, "grow", &js_sys::Array::of1(&JsValue::from(12))).unwrap();
-        assert_eq!(
-          BytesMut::try_from_uint8_array(&tracking)
-            .unwrap()
-            .as_slice(),
-          b"cdefgh\0\0\0\0"
-        );
-        let js_from_sab = call_js(
-          &wbm_ctor,
-          "fromBytes",
-          &js_sys::Array::of1(tracking.as_ref()),
-        )
+    let u8_ctor = js_sys::Object::constructor(Uint8Array::new_with_length(0).as_ref());
+    let full = Uint8Array::new(&sab);
+    full.copy_from(b"abcdefgh");
+    let tracking: Uint8Array =
+      js_sys::Reflect::construct(&u8_ctor, &js_sys::Array::of2(&sab, &JsValue::from(2)))
+        .unwrap()
+        .dyn_into()
         .unwrap();
-        let js_sab_out: Uint8Array = call_js(&js_from_sab, "toBytes", &js_sys::Array::new())
-          .unwrap()
-          .dyn_into()
-          .unwrap();
-        assert_eq!(js_sab_out.to_vec(), b"cdefgh\0\0\0\0");
-      }
-    }
+    assert_eq!(
+      Bytes::try_from_uint8_array(&tracking).unwrap().as_slice(),
+      b"cdefgh"
+    );
+    let _ = call_js(&sab, "grow", &js_sys::Array::of1(&JsValue::from(12))).unwrap();
+    assert_eq!(
+      BytesMut::try_from_uint8_array(&tracking)
+        .unwrap()
+        .as_slice(),
+      b"cdefgh\0\0\0\0"
+    );
+    let js_from_sab = call_js(
+      &wbm_ctor,
+      "fromBytes",
+      &js_sys::Array::of1(tracking.as_ref()),
+    )
+    .unwrap();
+    let js_sab_out: Uint8Array = call_js(&js_from_sab, "toBytes", &js_sys::Array::new())
+      .unwrap()
+      .dyn_into()
+      .unwrap();
+    assert_eq!(js_sab_out.to_vec(), b"cdefgh\0\0\0\0");
   }
 }
 
