@@ -43,17 +43,17 @@ mod with_alloc {
   impl AlignedPacket {
     fn sample_u32() -> Self {
       let mut bytes = [0u8; 32];
-      for (idx, chunk) in bytes.chunks_exact_mut(4).enumerate() {
-        chunk.copy_from_slice(&(0x1020_3040u32 + idx as u32).to_ne_bytes());
+      for (idx, chunk) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        *chunk = (0x1020_3040u32 + idx as u32).to_ne_bytes();
       }
       Self { bytes }
     }
 
     fn sample_f32() -> Self {
       let mut bytes = [0u8; 32];
-      for (idx, chunk) in bytes.chunks_exact_mut(4).enumerate() {
+      for (idx, chunk) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let val = (idx as f32) * 1.25 - 3.5;
-        chunk.copy_from_slice(&val.to_ne_bytes());
+        *chunk = val.to_ne_bytes();
       }
       Self { bytes }
     }
