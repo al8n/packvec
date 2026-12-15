@@ -9,6 +9,8 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+## 0.1.1 (2026-12-15)
+
 - Optional `vitrina` feature (integrating with `vitrina` 0.1, compatible with
   `core`-only `no_std` builds and the crate's Rust 1.95 MSRV, and forwarding
   `alloc` and `std` weakly to `vitrina`):
@@ -20,6 +22,10 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   - Implements `vitrina::Viewable` and `vitrina::ViewableMut` for the mutable
     handles `VecMut<T, S>` and `Utf8VecMut<S>`, projecting to `&[T]` /
     `&mut [T]` and `&str` / `&mut str`.
+- Satisfies Rust 1.100 clippy lints (`collapsible_if`, `manual_is_multiple_of`,
+  and `chunks_exact_to_as_chunks`) under `-D warnings`.
+
+## 0.1.0 (2026-12-11)
 
 - Optional `simdutf8` feature (integrating with `simdutf8` 0.1.5, compatible
   with `core`-only `no_std` builds and the crate's Rust 1.85 MSRV, and forwarding
