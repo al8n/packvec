@@ -26,7 +26,7 @@ const MASK: usize = (1 << BITS) - 1;
 pub(super) const AVAILABLE: bool = align_of::<*const ()>() >= 4
   && align_of::<usize>() >= align_of::<AtomicPtr<()>>()
   && size_of::<*mut ()>() == size_of::<AtomicPtr<()>>()
-  && size_of::<*mut ()>() % align_of::<AtomicPtr<()>>() == 0;
+  && size_of::<*mut ()>().is_multiple_of(align_of::<AtomicPtr<()>>());
 
 // An exact-capacity vector has no hidden elements at adoption. Caching its
 // length in the owner word lets consumption recover both raw parts from aligned

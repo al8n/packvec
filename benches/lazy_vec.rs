@@ -329,7 +329,7 @@ mod ownership {
         && align_of::<*const ()>() >= 4
         && align_of::<usize>() >= align_of::<AtomicPtr>()
         && size_of::<*mut ()>() == size_of::<AtomicPtr>()
-        && size_of::<*mut ()>() % align_of::<AtomicPtr>() == 0)
+        && size_of::<*mut ()>().is_multiple_of(align_of::<AtomicPtr>()))
   }
 
   fn short_vector_cases<S: InlineSize, const PAD: usize>(
