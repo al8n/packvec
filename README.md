@@ -122,6 +122,10 @@ byte. Generic code uses `S: InlineSize` (`S::USIZE`, `S::HANDLE_BYTES`),
 `U0` accepts any `T`), or `AssocInlineSize` to go from a `const N: usize` to its
 type-level size.
 
+`S: SharedSize` bounds code to the budgets on which `copy_from_slice` and `copy_from_str` never
+run out of capacity: `U0` and every budget of three words or more, where shared ownership is
+available. A smaller budget is then a compile error and not a panic.
+
 ```rust
 use packvec::{VecN, MAX_HANDLE_BYTES};
 

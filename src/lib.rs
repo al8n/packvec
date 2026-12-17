@@ -65,7 +65,7 @@ use layout::Layout;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use layout::local::{LocalVec, LocalVecN};
 pub use layout::mutable::WritableSize;
-pub use layout::{AssocInlineSize, InlineSize, MAX_HANDLE_BYTES};
+pub use layout::{AssocInlineSize, InlineSize, MAX_HANDLE_BYTES, SharedSize};
 #[cfg(all(feature = "pyo3", feature = "std"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "pyo3", feature = "std"))))]
 pub use python::register_classes;
