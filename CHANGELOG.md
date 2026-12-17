@@ -9,6 +9,13 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+- Added `SharedSize`, a sealed marker trait for the budgets on which `copy_from_slice`,
+  `try_copy_from_slice`, `from_slice`, `copy_from_str` and `try_copy_from_str` take shared storage
+  past the inline capacity, so that none fails for lack of capacity. It covers `U0` and every budget
+  of three machine words or more, where shared ownership is available, and no one- or two-word
+  budget. Code generic over the budget bounds it by `SharedSize`, so that a small budget is a
+  compile error and not a panic.
+
 ## 0.1.1 (2026-12-15)
 
 - Optional `vitrina` feature (integrating with `vitrina` 0.1, compatible with

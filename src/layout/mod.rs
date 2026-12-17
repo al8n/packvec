@@ -81,6 +81,68 @@ pub trait AssocInlineSize {
   type Size: InlineSize;
 }
 
+/// A budget on which the copying constructors take shared storage at any length, so that none of
+/// them fails for lack of capacity. The trait is sealed.
+///
+/// For `S: SharedSize`, [`Vec::copy_from_slice`](crate::Vec::copy_from_slice),
+/// [`Vec::from_slice`](crate::Vec::from_slice) and
+/// [`Utf8Vec::copy_from_str`](crate::Utf8Vec::copy_from_str) never panic, and
+/// [`Vec::try_copy_from_slice`](crate::Vec::try_copy_from_slice) and
+/// [`Utf8Vec::try_copy_from_str`](crate::Utf8Vec::try_copy_from_str) never return an error, for
+/// lack of capacity. An input that fits the inline capacity is stored inline, and a longer one is
+/// copied into shared storage, up to `isize::MAX` elements. No slice of non-zero-sized elements is
+/// longer than that. The promise is about capacity alone: a copy past the inline capacity
+/// allocates as `std::vec::Vec::to_vec` does, and an allocation failure follows that contract.
+///
+/// A budget without the trait refuses the longer input, by a panic or by a
+/// [`TryPutError`](crate::error::TryPutError). Generic code that builds handles from borrowed input
+/// bounds its budget by `SharedSize`, so that such a budget is a compile error and not a panic.
+///
+/// ```
+/// use packvec::{SharedSize, Utf8Vec};
+///
+/// fn copy<S: SharedSize>(text: &str) -> Utf8Vec<S> {
+///   Utf8Vec::copy_from_str(text)
+/// }
+/// ```
+///
+/// A budget of one or two words does not satisfy it. The same function refuses `U8`, which is one
+/// word on a 64-bit target and two on a 32-bit one:
+///
+/// ```compile_fail
+/// use packvec::{SharedSize, Utf8Vec, typenum::U8};
+///
+/// fn copy<S: SharedSize>(text: &str) -> Utf8Vec<S> {
+///   Utf8Vec::copy_from_str(text)
+/// }
+/// let _ = copy::<U8>("a text longer than eight bytes");
+/// ```
+///
+/// # The budgets
+///
+/// A handle holds an owner from three machine words. The trait is implemented for
+/// [`typenum::U0`], whose handle is four words, and for every positive budget of three words or
+/// more, through [`MAX_HANDLE_BYTES`]:
+///
+/// - On a 64-bit target: `U0`, and the multiples of 8 from 24, which include the default budget
+///   [`DefaultSize`](crate::DefaultSize).
+/// - On a 32-bit target: `U0`, and the multiples of 4 from 12, which include the default budget.
+///
+/// A one-word handle stores inline only. A two-word handle, 16 bytes on a 64-bit target and 8 on
+/// a 32-bit one, also holds a vector, but only one of non-zero-sized elements with at most
+/// 2,147,483,647 of them on a 64-bit target or 32,767 on a 32-bit one. It is not covered.
+///
+/// # Availability
+///
+/// Shared storage needs `std` or `alloc`, and either pointer-width atomics or the
+/// `extra-platforms` feature. Where a build has none of them, the copying constructors store
+/// inline only, and no budget implements the trait.
+///
+/// [`typenum::U0`]: crate::typenum::U0
+pub trait SharedSize: InlineSize + class::SharedStorage {}
+
+impl<S: InlineSize + class::SharedStorage> SharedSize for S {}
+
 // Sealed traits that mark the budgets on which a conversion cannot fail, and
 // those on which a `LocalVec` has values. `class!` implements them for each
 // budget by the class of its handle, and the impls that need a class take its
@@ -94,6 +156,10 @@ pub(crate) mod class {
   /// buffer converts from any slice with `From`.
   #[cfg(any(feature = "std", feature = "alloc"))]
   pub trait Growable {}
+
+  /// A budget whose copying constructors take shared storage at every length: a handle of three
+  /// machine words or more, where shared ownership is available. `SharedSize` is its public name.
+  pub trait SharedStorage {}
 
   /// A budget whose handle holds an external window. A `LocalVec` holds
   /// nothing else, so it has values on these budgets alone, and the
@@ -122,18 +188,29 @@ pub(crate) mod class {
 // external descriptor where shared ownership is available. With `alloc` or
 // `std` but without shared ownership, `freeze` refuses every heap window. Only
 // three or more words hold an external window, which a `LocalVec` needs.
+//
+// With shared ownership, `copy_from_slice` takes shared storage at any length where `FITS_EXTERNAL`
+// holds, so each budget's arm asserts that predicate, or its negation, and only the wide arm
+// implements `SharedStorage`, the trait behind `SharedSize`. A two-word handle also holds a vector,
+// but under a length limit, so it is not one.
 macro_rules! class {
   (one, $size:ty) => {
     const _: () = assert!(<$size as InlineSize>::HANDLE_BYTES == size_of::<usize>());
+    const _: () = assert!(!Layout::<u8, $size>::FITS_EXTERNAL);
     impl class::InfallibleFreeze for $size {}
   };
   (two, $size:ty) => {
     const _: () = assert!(<$size as InlineSize>::HANDLE_BYTES == 2 * size_of::<usize>());
+    const _: () = assert!(!Layout::<u8, $size>::FITS_EXTERNAL);
     #[cfg(any(feature = "std", feature = "alloc"))]
     impl class::Growable for $size {}
   };
   (wide, $size:ty) => {
     const _: () = assert!(<$size as InlineSize>::HANDLE_BYTES >= 3 * size_of::<usize>());
+    #[cfg(packvec_atomic)]
+    const _: () = assert!(Layout::<u8, $size>::FITS_EXTERNAL);
+    #[cfg(packvec_atomic)]
+    impl class::SharedStorage for $size {}
     #[cfg(any(feature = "std", feature = "alloc"))]
     impl class::Growable for $size {}
     #[cfg(any(packvec_atomic, not(any(feature = "std", feature = "alloc"))))]
