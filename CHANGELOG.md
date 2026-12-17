@@ -9,6 +9,8 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+## 0.1.2 (2026-12-17)
+
 - Added `SharedSize`, a sealed marker trait for the budgets on which `copy_from_slice`,
   `try_copy_from_slice`, `from_slice`, `copy_from_str` and `try_copy_from_str` take shared storage
   past the inline capacity, so that none fails for lack of capacity. It covers `U0` and every budget
