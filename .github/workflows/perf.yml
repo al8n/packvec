@@ -39,7 +39,7 @@ on:
   workflow_dispatch:
     inputs:
       base:
-        description: 'Git ref to A/B against on the same runner (optional; empty = head only)'
+        description: 'Git ref to compare with on the same runner: the timed A/B, and the Linux counts (optional; empty = head only)'
         required: false
         default: ''
         type: string
@@ -61,7 +61,7 @@ on:
       benches:
         description: 'Space-separated bench targets'
         required: false
-        default: 'budgets clone lazy_vec stages storage'
+        default: 'budgets clone lazy_vec stages storage thin'
         type: string
       control:
         description: "With base: run base, head and head again per round and target ('true' or 'false'), so that every A/B change has its own A/A band"
@@ -70,6 +70,11 @@ on:
         type: string
       codecheck:
         description: "Also run the code-check lane ('true' or 'false'): per-op counts and the code per target"
+        required: false
+        default: 'true'
+        type: string
+      timing:
+        description: "Run the timed matrix too ('true' or 'false')"
         required: false
         default: 'true'
         type: string
@@ -116,7 +121,7 @@ jobs:
   # ── bench-matrix: same-run ratios on five runner types ───────────────────────────────────────
   #
   # What it measures: the criterion bench targets named by `benches` (default: budgets, clone,
-  # lazy_vec, stages, storage) with the
+  # lazy_vec, stages, storage, thin) with the
   # settings the handoff uses (`--sample-size 60 --warm-up-time 0.25 --measurement-time 0.85
   # --nresamples 10000`), `rounds` times, on Linux x86_64, Linux ARM64, Windows x86_64, Windows
   # ARM64 and macOS (Apple silicon). Dispatch only:
@@ -139,7 +144,8 @@ jobs:
   # runs `--baseline-lenient base` right after it, both under one `CRITERION_HOME`, so the change
   # columns are criterion's own base -> head comparison. The lenient form is what lets a head id
   # that the base lacks run without a comparison instead of failing the run. A bench target the base lacks (e.g. `stages`
-  # before it existed) is skipped for the base and shows `—`.
+  # before it existed) is skipped for the base and shows `—`. `-f timing=false` leaves the matrix
+  # out, where only the counts of `code-check` are wanted.
   #
   # Timeout: the M1 run measured about 900 ids per round (220 each in budgets_native_stride and
   # budgets_padded_128, 338 in stages_native_stride, 114 in storage, plus clone and lazy_vec) at
@@ -172,7 +178,7 @@ jobs:
   # jobs, so that the timed binaries are the ones `code-check` lists.
   bench-matrix:
     name: bench matrix (${{ matrix.os }})
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.timing == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 350
     strategy:
@@ -268,9 +274,12 @@ jobs:
               if [ -f "$RUNNER_TEMP/base-src/benches/$b.rs" ]; then bases+=(--bench "$b"); fi
             done
             if [ "${#bases[@]}" -gt 0 ]; then
-              (cd "$RUNNER_TEMP/base-src" && cargo bench --locked --no-run "${bases[@]}" --message-format=json-render-diagnostics) > timed/base.jsonl 2> timed/base-build.log || status=$?
+              # Without --locked: the lock file records packvec's own version, which base and head
+              # may differ in. Cargo then rewrites that entry and keeps the dependencies.
+              (cd "$RUNNER_TEMP/base-src" && cargo bench --no-run "${bases[@]}" --message-format=json-render-diagnostics) > timed/base.jsonl 2> timed/base-build.log || status=$?
               cat timed/base-build.log
               if [ "$status" -ne 0 ]; then exit "$status"; fi
+              check_base_lock "$RUNNER_TEMP/base-src/Cargo.lock" Cargo.lock
               for b in $BENCHES; do
                 if [ ! -f "$RUNNER_TEMP/base-src/benches/$b.rs" ]; then continue; fi
                 bin=$(timed_collect timed/base.jsonl "$RUNNER_TEMP/base-src" "$b" timed/base)
@@ -387,7 +396,7 @@ jobs:
   bench-summary:
     name: bench summary
     needs: bench-matrix
-    if: ${{ always() && github.event_name == 'workflow_dispatch' }}
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.timing == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -429,6 +438,14 @@ jobs:
   # `ci/bench/callgrind_ops.py` turns each pair into a per-iteration count, which cancels the
   # process's fixed cost, and prints the iteration less its setup per label against `bytes`.
   #
+  # With `base` set, the two Linux runners also build the base's `opcount` with the same toolchain
+  # and dependencies, count it beside the head's, and fail where a count of the head is above the
+  # base's (`ci/bench/compare_ops.py` says the rule). A count alone is then
+  #   gh workflow run perf.yml --ref <branch> -f base=<branch or tag> -f timing=false
+  # The base counts its own `benches/opcount.rs`, so a case that it lacks is compared with nothing.
+  # The other three runners ignore the base. Valgrind does not run on macOS: the timed matrix is
+  # what covers it.
+  #
   # Dispatch only. `codecheck` defaults to 'true', so a dispatch that runs the matrix runs this too;
   # `-f codecheck=false` leaves it out:
   #   gh workflow run perf.yml --ref <branch> -f codecheck=true
@@ -445,9 +462,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest]
     env:
+      BASE_REF: ${{ inputs.base }}
       TOOLCHAIN: ${{ inputs.toolchain }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: Install Rust
         shell: bash
         run: |
@@ -493,6 +513,18 @@ jobs:
         run: |
           cargo generate-lockfile
           cp Cargo.lock codecheck/Cargo.lock
+      - name: Check out the base
+        if: ${{ runner.os == 'Linux' && inputs.base != '' }}
+        shell: bash
+        run: |
+          # A commit, not a branch: a branch that is checked out cannot be added a second time by
+          # name, and a branch may be compared with itself.
+          commit=$(git rev-parse --verify --quiet "origin/$BASE_REF^{commit}" || git rev-parse --verify "$BASE_REF^{commit}")
+          git worktree add --detach "$RUNNER_TEMP/base-src" "$commit"
+          git -C "$RUNNER_TEMP/base-src" log --format='base %h %s' -1
+          echo "base=$commit" >> codecheck/machine.txt
+          # Both sides build against the same resolved dependencies.
+          cp Cargo.lock "$RUNNER_TEMP/base-src/Cargo.lock"
       # Cargo's layout of `target/` changes between releases (the build-dir layout moved the bench
       # binaries out of `target/release/deps`), so no step guesses a path: the JSON messages of this
       # build say where each executable is and what the build script set.
@@ -503,6 +535,18 @@ jobs:
           cargo bench --locked --no-run --bench budgets --bench opcount --message-format=json-render-diagnostics > codecheck/build.jsonl 2> codecheck/build.log || status=$?
           cat codecheck/build.log
           exit "$status"
+      - name: Build the base's opcount
+        if: ${{ runner.os == 'Linux' && inputs.base != '' }}
+        shell: bash
+        run: |
+          source ci/bench/cargo_artifacts.sh
+          # Without --locked: the lock file records packvec's own version, which base and head may
+          # differ in. Cargo then rewrites that entry and keeps the dependencies.
+          status=0
+          (cd "$RUNNER_TEMP/base-src" && cargo bench --no-run --bench opcount --message-format=json-render-diagnostics) > codecheck/base-build.jsonl 2> codecheck/base-build.log || status=$?
+          cat codecheck/base-build.log
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          check_base_lock "$RUNNER_TEMP/base-src/Cargo.lock" Cargo.lock
       - name: Build-script cfgs
         shell: bash
         run: |
@@ -605,35 +649,60 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y valgrind
           valgrind --version
-          opcount="$PWD/codecheck/opcount"
-          mkdir -p codecheck/callgrind
-          failed=0
-          count() {
-            local out=$1
-            shift
-            if ! valgrind --tool=callgrind --callgrind-out-file="$out" -q "$opcount" "$@" > /dev/null 2> codecheck/callgrind/stderr.txt; then
-              failed=$((failed + 1))
-              echo "::warning::callgrind run failed: $*"
-              cat codecheck/callgrind/stderr.txt
-              rm -f "$out"
+          # The head's `opcount`, and the base's where there is one, run from paths of one length:
+          # a program's arguments lie on its stack, so their length could move a count.
+          mkdir -p "$RUNNER_TEMP/count/head" codecheck/callgrind
+          cp codecheck/opcount "$RUNNER_TEMP/count/head/opcount"
+          if [ -n "$BASE_REF" ]; then
+            source ci/bench/cargo_artifacts.sh
+            bin=$(cargo_json codecheck/base-build.jsonl exe opcount | tail -n 1)
+            if [ -z "$bin" ]; then
+              echo "no executable for opcount in codecheck/base-build.jsonl" >&2
+              exit 1
             fi
+            mkdir -p "$RUNNER_TEMP/count/base" codecheck/callgrind-base
+            cp "$bin" "$RUNNER_TEMP/count/base/opcount"
+          fi
+          # One run, in a process of its own, several of them side by side: a count under valgrind
+          # does not depend on its neighbours. A failed run leaves `<output file>.failed`.
+          count() {
+            local out=$1 bin=$2
+            shift 2
+            if ! valgrind --tool=callgrind --callgrind-out-file="$out" -q "$bin" "$@" > /dev/null 2> "$out.stderr"; then
+              echo "::warning::callgrind run failed: $*"
+              cat "$out.stderr"
+              rm -f "$out"
+              : > "$out.failed"
+            fi
+            rm -f "$out.stderr"
           }
+          export -f count
           # Every case and its setup alone, each at two values of k, so that the fixed cost of the
           # process cancels in the difference. Then the same with `--forget` (file name suffix
           # `@forget`), which leaks what the loop would drop, so that no drop is counted; the `drop`
           # op has no such variant.
-          for name in $("$opcount" --list); do
-            for variant in "$name" "$name@setup"; do
-              for k in 2000 4000; do
-                count "codecheck/callgrind/callgrind.$variant.$k.out" "$variant" "$k"
-                case "$name" in
-                  *-drop-*) ;;
-                  *) count "codecheck/callgrind/callgrind.$variant@forget.$k.out" --forget "$variant" "$k" ;;
-                esac
+          # One line a run: the output file, the binary and its arguments.
+          runs() {
+            local dir=$1 bin=$2 names name variant k
+            names=$("$bin" --list)
+            for name in $names; do
+              for variant in "$name" "$name@setup"; do
+                for k in 2000 4000; do
+                  echo "$dir/callgrind.$variant.$k.out $bin $variant $k"
+                  case "$name" in
+                    *-drop-*) ;;
+                    *) echo "$dir/callgrind.$variant@forget.$k.out $bin --forget $variant $k" ;;
+                  esac
+                done
               done
             done
-          done
-          rm -f codecheck/callgrind/stderr.txt
+          }
+          runs codecheck/callgrind "$RUNNER_TEMP/count/head/opcount" > "$RUNNER_TEMP/runs.txt"
+          if [ -n "$BASE_REF" ]; then
+            runs codecheck/callgrind-base "$RUNNER_TEMP/count/base/opcount" >> "$RUNNER_TEMP/runs.txt"
+          fi
+          xargs -r -P "$(nproc)" -L 1 bash -c 'count "$@"' count < "$RUNNER_TEMP/runs.txt"
+          failed=$(find codecheck -name '*.out.failed' | wc -l)
           echo "failed runs: $failed"
           if [ "$failed" -ne 0 ]; then exit 1; fi
       - name: Per-op counts
@@ -645,10 +714,32 @@ jobs:
             --platform "${{ matrix.os }}" --csv codecheck/callgrind_ops.csv \
             > codecheck/callgrind_table.md || status=$?
           cat codecheck/callgrind_table.md
-          if [ -d codecheck/callgrind ]; then
-            tar czf codecheck/callgrind.tar.gz -C codecheck callgrind
-            rm -rf codecheck/callgrind
+          if [ -n "$BASE_REF" ]; then
+            python3 -I ci/bench/callgrind_ops.py --dir codecheck/callgrind-base \
+              --platform "${{ matrix.os }}" --csv codecheck/callgrind_base.csv > /dev/null || status=$?
           fi
+          for dir in callgrind callgrind-base; do
+            if [ -d "codecheck/$dir" ]; then
+              tar czf "codecheck/$dir.tar.gz" -C codecheck "$dir"
+              rm -rf "codecheck/$dir"
+            fi
+          done
+          exit "$status"
+      - name: Compare with the base
+        if: ${{ always() && runner.os == 'Linux' && inputs.base != '' }}
+        shell: bash
+        run: |
+          status=0
+          python3 -I ci/bench/compare_ops.py codecheck/callgrind_base.csv codecheck/callgrind_ops.csv \
+            > codecheck/compare.txt || status=$?
+          cat codecheck/compare.txt
+          {
+            echo "### ${{ matrix.os }} against the base"
+            echo
+            echo '```'
+            cat codecheck/compare.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - name: Upload results
         if: always()
@@ -691,7 +782,7 @@ jobs:
               fi
               if [ -f "$dir/machine.txt" ]; then
                 echo '```'
-                grep -E '^(cpu|arch|os|head)=|^rustc |^host:|^release:' "$dir/machine.txt" || true
+                grep -E '^(cpu|arch|os|head|base)=|^rustc |^host:|^release:' "$dir/machine.txt" || true
                 echo '```'
                 echo
               fi

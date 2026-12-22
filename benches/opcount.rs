@@ -35,6 +35,32 @@
 //! - `put`: as `copy_to_bytes`, and the routine puts the whole handle into a new default-budget
 //!   buffer, which takes its storage over where it can.
 //!
+//! The other labels name handles that `budgets.rs` does not count: `thin` and `local_thin`
+//! (`ThinVec<u8>`, `LocalThinVec<u8>`), `mut_16` and `mut_32` (`VecMutN<u8, 16>`,
+//! `VecMutN<u8, 32>`), `local` (`LocalVec<u8>`) and `utf8` (`Utf8Bytes`, `Utf8BytesMut`). The `n_*`
+//! labels have more operations too. Here as above, a setup is per iteration. A source that a
+//! routine only reads is made once, before the loop, and its `@setup` loop does no more than
+//! `black_box`. A "heap buffer" is `with_capacity` and `extend_from_slice`, at a length past the
+//! inline capacity.
+//!
+//! - `from_slice`, `copy_from_slice`, `from_vec`, `from_owner`, `from_rc`, `with_capacity`,
+//!   `format`: the constructor of that name. The setup makes its input vector or `Rc`, where it
+//!   takes one.
+//! - `collect_vec`: a vector mapped through its own `into_iter`, which lets the handle keep the
+//!   buffer. `collect_filter`: every other byte of a slice, so that no length is known.
+//!   `collect_chars`: the `char`s of a string. `grow`: an empty buffer extended 64 bytes at a time.
+//! - `clone`, `clone_inline`, `clone_rc`, `clone_owner`: a clone of the source, a heap, inline,
+//!   `Rc`-backed or owner-backed one. `range`, on `local`, takes an owner-backed source.
+//! - `first_share`: the first clone of a handle over an exact vector. `thaw` and `thaw_frozen`:
+//!   `try_into_mut` of such a handle, never shared, and of a frozen buffer. `into_mut_shared`:
+//!   `into_mut` of a clone of the source, which copies.
+//! - `first_split`, `first_split_to`: `split_off` or `split_to` of a heap buffer. `next_split`,
+//!   `next_split_to`: the same of the left half of a buffer already split once.
+//! - `freeze`: a heap buffer, or a `Utf8BytesMut`. At `64c128` the buffer has spare capacity,
+//!   which can hold what the block needs. `freeze_half`: the right half of a split buffer.
+//! - `grow_shared`: `reserve` on the left half of a split buffer whose right half is gone.
+//!   `unsplit`, `into_vec`, `push_str`: the method of that name.
+//!
 //! Every iteration also drops what the routine produced, which criterion keeps out of its timing
 //! and a count cannot. A `@setup` iteration drops what the setup produced. The difference of the
 //! two is therefore the routine plus the output's drop less the setup product's drop.
@@ -51,13 +77,17 @@
 #[cfg(packvec_atomic)]
 mod driver {
   use bytes::Bytes;
-  use packvec::{InlineSize, Vec, VecN, typenum};
+  use packvec::{
+    InlineSize, LocalThinVec, LocalVec, ThinVec, Utf8Bytes, Utf8BytesMut, Vec, VecMut, VecN,
+    WritableSize, format_utf8bytes, typenum,
+  };
   use std::vec::Vec as StdVec;
   use std::{
     hint::black_box,
     ops::Range,
     panic::{AssertUnwindSafe, catch_unwind},
     process::ExitCode,
+    rc::Rc,
   };
 
   const CONTENTS: [u8; 64] = {
@@ -69,6 +99,10 @@ mod driver {
     }
     values
   };
+
+  // The text of the string rows.
+  const TEXT: &str = "the quick brown fox jumps over the lazy dog, then naps till noon";
+  const _: () = assert!(TEXT.len() == CONTENTS.len() && TEXT.is_ascii());
 
   const LABELS: [&str; 5] = ["bytes", "n_0", "n_16", "n_24", "n_32"];
   const OPS: [&str; 6] = [
@@ -82,6 +116,62 @@ mod driver {
   const LENS: [usize; 3] = [0, 7, 64];
   const FRAME_OPS: [&str; 2] = ["copy_to_bytes", "put"];
   const FRAME_LENS: [usize; 2] = [64, 4096];
+
+  // Each table below is the operations of one kind of handle, with the length of each one's input.
+  const THIN_LABELS: [&str; 2] = ["thin", "local_thin"];
+  const THIN_CASES: [(&str, usize); 7] = [
+    ("from_slice", 7),
+    ("from_slice", 64),
+    ("from_vec", 64),
+    ("collect_vec", 64),
+    ("collect_filter", 64),
+    ("clone", 64),
+    ("drop", 64),
+  ];
+  const MUT_LABELS: [&str; 2] = ["mut_16", "mut_32"];
+  const MUT_CASES: [(&str, usize); 14] = [
+    ("with_capacity", 64),
+    ("grow", 4096),
+    ("first_split", 64),
+    ("first_split_to", 64),
+    ("next_split", 64),
+    ("next_split_to", 64),
+    ("freeze", 64),
+    ("grow_shared", 64),
+    ("unsplit", 64),
+    ("into_vec", 64),
+    ("clone", 64),
+    ("collect_vec", 64),
+    ("collect_filter", 64),
+    ("drop", 64),
+  ];
+  // For the `n_*` labels, beside `OPS`.
+  const OWNED_CASES: [(&str, usize); 10] = [
+    ("copy_from_slice", 7),
+    ("copy_from_slice", 64),
+    ("from_owner", 64),
+    ("clone_inline", 7),
+    ("first_share", 64),
+    ("thaw", 64),
+    ("thaw_frozen", 64),
+    ("into_mut_shared", 64),
+    ("collect_vec", 64),
+    ("collect_filter", 64),
+  ];
+  const LOCAL_CASES: [(&str, usize); 6] = [
+    ("from_rc", 64),
+    ("from_owner", 64),
+    ("clone_rc", 64),
+    ("clone_owner", 64),
+    ("range", 64),
+    ("drop", 64),
+  ];
+  const UTF8_CASES: [(&str, usize); 4] = [
+    ("collect_chars", 64),
+    ("format", 64),
+    ("push_str", 64),
+    ("freeze", 64),
+  ];
   const USAGE: &str =
     "usage: opcount [--forget] <case> <k> | opcount [--forget] <case>@setup <k> | opcount --list";
 
@@ -193,6 +283,16 @@ mod driver {
     }
   }
 
+  // A case of each operation for `label`, from an input of exact capacity.
+  fn add(cases: &mut StdVec<Case>, label: &'static str, ops: &[(&'static str, usize)]) {
+    cases.extend(ops.iter().map(|&(op, len)| Case {
+      label,
+      op,
+      len,
+      cap: len,
+    }));
+  }
+
   fn cases() -> StdVec<Case> {
     let mut cases = StdVec::new();
     for label in LABELS {
@@ -235,6 +335,34 @@ mod driver {
         }
       }
     }
+    for label in THIN_LABELS {
+      add(&mut cases, label, &THIN_CASES);
+    }
+    for label in MUT_LABELS {
+      add(&mut cases, label, &MUT_CASES);
+    }
+    // Two rows that one budget alone has. A two-word buffer freezes only a window that owns its
+    // allocation alone, so it has no `freeze_half`.
+    cases.push(Case {
+      label: "mut_16",
+      op: "freeze",
+      len: 64,
+      cap: 128,
+    });
+    add(&mut cases, "mut_32", &[("freeze_half", 64)]);
+    for label in LABELS.into_iter().filter(|&label| label != "bytes") {
+      for (op, len) in OWNED_CASES {
+        // A two-word handle takes no owner, and a zero budget holds nothing inline.
+        if !matches!(
+          (label, op),
+          ("n_16", "from_owner") | ("n_0", "clone_inline")
+        ) {
+          add(&mut cases, label, &[(op, len)]);
+        }
+      }
+    }
+    add(&mut cases, "local", &LOCAL_CASES);
+    add(&mut cases, "utf8", &UTF8_CASES);
     cases
   }
 
@@ -425,6 +553,383 @@ mod driver {
     true
   }
 
+  // The loop of a row with nothing to set up: the routine reads what was made before the loop, if
+  // anything.
+  #[inline(never)]
+  fn run_fresh<O, const FORGET: bool>(routine: impl Fn() -> O, setup_only: bool, k: u64) {
+    for _ in 0..k {
+      if setup_only {
+        let _ = black_box(&routine);
+      } else {
+        dispose::<FORGET, _>(black_box(routine()));
+      }
+    }
+  }
+
+  // The loop of a row whose setup makes the routine's input in each iteration.
+  #[inline(never)]
+  fn run_made<I, O, const FORGET: bool>(
+    setup: impl Fn() -> I,
+    routine: impl Fn(I) -> O,
+    setup_only: bool,
+    k: u64,
+  ) {
+    for _ in 0..k {
+      let input = black_box(setup());
+      if setup_only {
+        dispose::<FORGET, _>(input);
+      } else {
+        dispose::<FORGET, _>(black_box(routine(input)));
+      }
+    }
+  }
+
+  // The loop of a `drop` row that `run_drop` does not cover. As there, the `@setup` loop forgets
+  // what the setup made.
+  #[inline(never)]
+  fn run_dropped<I>(setup: impl Fn() -> I, setup_only: bool, k: u64) {
+    for _ in 0..k {
+      let value = black_box(setup());
+      if setup_only {
+        std::mem::forget(value);
+      } else {
+        drop(value);
+      }
+    }
+  }
+
+  // The map keeps the item type, so the handle can take the vector's buffer.
+  fn collect_vec<T: FromIterator<u8>, const FORGET: bool>(len: usize, setup_only: bool, k: u64) {
+    run_made::<_, _, FORGET>(
+      move || input(len, len),
+      |values: StdVec<u8>| values.into_iter().map(|byte| byte ^ 1).collect::<T>(),
+      setup_only,
+      k,
+    );
+  }
+
+  fn collect_filter<T: FromIterator<u8>, const FORGET: bool>(len: usize, setup_only: bool, k: u64) {
+    run_fresh::<_, FORGET>(
+      move || {
+        black_box(&CONTENTS[..len])
+          .iter()
+          .copied()
+          .filter(|byte| byte & 1 == 0)
+          .collect::<T>()
+      },
+      setup_only,
+      k,
+    );
+  }
+
+  /// The two handles of one pointer.
+  trait Thin: Clone + From<StdVec<u8>> + FromIterator<u8> {
+    fn copy_of(values: &[u8]) -> Self;
+  }
+
+  impl Thin for ThinVec<u8> {
+    fn copy_of(values: &[u8]) -> Self {
+      Self::from_slice(values)
+    }
+  }
+
+  impl Thin for LocalThinVec<u8> {
+    fn copy_of(values: &[u8]) -> Self {
+      Self::from_slice(values)
+    }
+  }
+
+  fn thin<T: Thin, const FORGET: bool>(case: &Case, setup_only: bool, k: u64) -> bool {
+    let len = case.len;
+    match case.op {
+      "from_slice" => run_fresh::<_, FORGET>(
+        move || T::copy_of(black_box(&CONTENTS[..len])),
+        setup_only,
+        k,
+      ),
+      "from_vec" => run_made::<_, _, FORGET>(
+        move || input(len, len),
+        |values: StdVec<u8>| T::from(black_box(values)),
+        setup_only,
+        k,
+      ),
+      "collect_vec" => collect_vec::<T, FORGET>(len, setup_only, k),
+      "collect_filter" => collect_filter::<T, FORGET>(len, setup_only, k),
+      "clone" => {
+        let source = T::copy_of(&CONTENTS[..len]);
+        run_fresh::<_, FORGET>(|| T::clone(black_box(&source)), setup_only, k);
+      }
+      "drop" => run_dropped(move || T::copy_of(&CONTENTS[..len]), setup_only, k),
+      other => panic!("unknown operation {other}"),
+    }
+    true
+  }
+
+  // A buffer of `capacity` bytes that holds the first `len` of `CONTENTS`. Every length it is used
+  // with is past the inline capacity, so it is a heap buffer.
+  fn heap<S: WritableSize<u8>>(len: usize, capacity: usize) -> VecMut<u8, S> {
+    let mut buffer = VecMut::<u8, S>::with_capacity(capacity);
+    buffer.extend_from_slice(&CONTENTS[..len]);
+    buffer
+  }
+
+  // A heap buffer of `len` bytes split at `at`: the part before it, and the part from it.
+  fn split<S: WritableSize<u8>>(len: usize, at: usize) -> (VecMut<u8, S>, VecMut<u8, S>) {
+    let mut left = heap::<S>(len, len);
+    let right = left.split_off(at);
+    (left, right)
+  }
+
+  fn mutable<S: WritableSize<u8>, const FORGET: bool>(
+    case: &Case,
+    setup_only: bool,
+    k: u64,
+  ) -> bool {
+    let (len, cap) = (case.len, case.cap);
+    let half = len / 2;
+    match case.op {
+      "with_capacity" => run_fresh::<_, FORGET>(
+        move || VecMut::<u8, S>::with_capacity(black_box(len)),
+        setup_only,
+        k,
+      ),
+      "grow" => run_fresh::<_, FORGET>(
+        move || {
+          let mut buffer = VecMut::<u8, S>::new();
+          while buffer.len() < len {
+            buffer.extend_from_slice(black_box(&CONTENTS));
+          }
+          buffer
+        },
+        setup_only,
+        k,
+      ),
+      "first_split" => run_made::<_, _, FORGET>(
+        move || heap::<S>(len, len),
+        move |mut buffer: VecMut<u8, S>| {
+          let right = buffer.split_off(black_box(half));
+          (buffer, right)
+        },
+        setup_only,
+        k,
+      ),
+      "first_split_to" => run_made::<_, _, FORGET>(
+        move || heap::<S>(len, len),
+        move |mut buffer: VecMut<u8, S>| {
+          let front = buffer.split_to(black_box(half));
+          (front, buffer)
+        },
+        setup_only,
+        k,
+      ),
+      "next_split" => run_made::<_, _, FORGET>(
+        move || split::<S>(len, 3 * len / 4),
+        move |(mut left, right): (VecMut<u8, S>, VecMut<u8, S>)| {
+          let middle = left.split_off(black_box(len / 4));
+          (left, middle, right)
+        },
+        setup_only,
+        k,
+      ),
+      "next_split_to" => run_made::<_, _, FORGET>(
+        move || split::<S>(len, 3 * len / 4),
+        move |(mut left, right): (VecMut<u8, S>, VecMut<u8, S>)| {
+          let front = left.split_to(black_box(len / 4));
+          (front, left, right)
+        },
+        setup_only,
+        k,
+      ),
+      "freeze" => run_made::<_, _, FORGET>(
+        move || heap::<S>(len, cap),
+        |buffer: VecMut<u8, S>| buffer.freeze(),
+        setup_only,
+        k,
+      ),
+      "freeze_half" => run_made::<_, _, FORGET>(
+        move || split::<S>(len, half),
+        |(left, right): (VecMut<u8, S>, VecMut<u8, S>)| (left, right.freeze()),
+        setup_only,
+        k,
+      ),
+      "grow_shared" => run_made::<_, _, FORGET>(
+        // The right half is dropped here, in the setup.
+        move || split::<S>(len, half).0,
+        move |mut left: VecMut<u8, S>| {
+          left.reserve(black_box(4 * len));
+          left
+        },
+        setup_only,
+        k,
+      ),
+      "unsplit" => run_made::<_, _, FORGET>(
+        move || split::<S>(len, half),
+        |(mut left, right): (VecMut<u8, S>, VecMut<u8, S>)| {
+          left.unsplit(right);
+          left
+        },
+        setup_only,
+        k,
+      ),
+      "into_vec" => run_made::<_, _, FORGET>(
+        move || heap::<S>(len, len),
+        |buffer: VecMut<u8, S>| buffer.into_vec(),
+        setup_only,
+        k,
+      ),
+      "clone" => {
+        let source = heap::<S>(len, len);
+        run_fresh::<_, FORGET>(|| black_box(&source).clone(), setup_only, k);
+      }
+      "collect_vec" => collect_vec::<VecMut<u8, S>, FORGET>(len, setup_only, k),
+      "collect_filter" => collect_filter::<VecMut<u8, S>, FORGET>(len, setup_only, k),
+      "drop" => run_dropped(move || heap::<S>(len, len), setup_only, k),
+      other => panic!("unknown operation {other}"),
+    }
+    true
+  }
+
+  /// The `n_*` rows of `OWNED_CASES`.
+  fn owned<S: WritableSize<u8>, const FORGET: bool>(case: &Case, setup_only: bool, k: u64) -> bool {
+    let len = case.len;
+    // A handle over a vector of exact capacity, never shared.
+    let fresh =
+      move || <Vec<u8, S> as Handle>::from_vec(input(len, len)).expect("representable input");
+    match case.op {
+      "copy_from_slice" => run_fresh::<_, FORGET>(
+        move || Vec::<u8, S>::copy_from_slice(black_box(&CONTENTS[..len])),
+        setup_only,
+        k,
+      ),
+      "from_owner" => run_made::<_, _, FORGET>(
+        move || input(len, len),
+        |values: StdVec<u8>| {
+          Vec::<u8, S>::try_from_owner(values).expect("the handle takes an owner")
+        },
+        setup_only,
+        k,
+      ),
+      "clone_inline" => {
+        let source = Vec::<u8, S>::try_from_slice(&CONTENTS[..len]).expect("inline input");
+        run_fresh::<_, FORGET>(|| black_box(&source).clone(), setup_only, k);
+      }
+      "first_share" => run_made::<_, _, FORGET>(
+        fresh,
+        |handle: Vec<u8, S>| {
+          let other = handle.clone();
+          (handle, other)
+        },
+        setup_only,
+        k,
+      ),
+      "thaw" => run_made::<_, _, FORGET>(
+        fresh,
+        |handle: Vec<u8, S>| handle.try_into_mut().expect("a handle alone"),
+        setup_only,
+        k,
+      ),
+      "thaw_frozen" => run_made::<_, _, FORGET>(
+        move || heap::<S>(len, len).freeze(),
+        |handle: Vec<u8, S>| handle.try_into_mut().expect("a handle alone"),
+        setup_only,
+        k,
+      ),
+      "into_mut_shared" => {
+        let source = fresh();
+        let peer = source.clone();
+        run_made::<_, _, FORGET>(
+          || source.clone(),
+          |handle: Vec<u8, S>| handle.into_mut(),
+          setup_only,
+          k,
+        );
+        let _ = black_box(&peer);
+      }
+      "collect_vec" => collect_vec::<Vec<u8, S>, FORGET>(len, setup_only, k),
+      "collect_filter" => collect_filter::<Vec<u8, S>, FORGET>(len, setup_only, k),
+      other => panic!("unknown operation {other}"),
+    }
+    true
+  }
+
+  fn local<const FORGET: bool>(case: &Case, setup_only: bool, k: u64) -> bool {
+    let len = case.len;
+    let rc: Rc<[u8]> = Rc::from(&CONTENTS[..len]);
+    let owner_backed = move || LocalVec::<u8>::from_owner(input(len, len));
+    match case.op {
+      "from_rc" => run_made::<_, _, FORGET>(
+        || Rc::clone(&rc),
+        |values: Rc<[u8]>| LocalVec::from_rc(black_box(values)),
+        setup_only,
+        k,
+      ),
+      "from_owner" => run_made::<_, _, FORGET>(
+        move || input(len, len),
+        |values: StdVec<u8>| LocalVec::<u8>::from_owner(black_box(values)),
+        setup_only,
+        k,
+      ),
+      "clone_rc" => {
+        let source = LocalVec::from_rc(Rc::clone(&rc));
+        run_fresh::<_, FORGET>(|| black_box(&source).clone(), setup_only, k);
+      }
+      "clone_owner" => {
+        let source = owner_backed();
+        run_fresh::<_, FORGET>(|| black_box(&source).clone(), setup_only, k);
+      }
+      "range" => {
+        let source = owner_backed();
+        run_fresh::<_, FORGET>(
+          || black_box(&source).slice(black_box(1)..black_box(len - 1)),
+          setup_only,
+          k,
+        );
+      }
+      "drop" => run_dropped(owner_backed, setup_only, k),
+      other => panic!("unknown operation {other}"),
+    }
+    true
+  }
+
+  fn utf8<const FORGET: bool>(case: &Case, setup_only: bool, k: u64) -> bool {
+    let len = case.len;
+    let empty = move || Utf8BytesMut::with_capacity(len);
+    let filled = move || {
+      let mut string = empty();
+      string.push_str(&TEXT[..len]);
+      string
+    };
+    match case.op {
+      "collect_chars" => run_fresh::<_, FORGET>(
+        move || black_box(&TEXT[..len]).chars().collect::<Utf8Bytes>(),
+        setup_only,
+        k,
+      ),
+      "format" => run_fresh::<_, FORGET>(
+        move || format_utf8bytes!("{}/{}", black_box(&TEXT[..len]), black_box(7)),
+        setup_only,
+        k,
+      ),
+      "push_str" => run_made::<_, _, FORGET>(
+        empty,
+        move |mut string: Utf8BytesMut| {
+          string.push_str(black_box(&TEXT[..len]));
+          string
+        },
+        setup_only,
+        k,
+      ),
+      "freeze" => run_made::<_, _, FORGET>(
+        filled,
+        |string: Utf8BytesMut| string.freeze(),
+        setup_only,
+        k,
+      ),
+      other => panic!("unknown operation {other}"),
+    }
+    true
+  }
+
   /// How a run disposes of what it produces, and which half of the iteration it runs.
   #[derive(Clone, Copy)]
   struct Mode {
@@ -435,11 +940,11 @@ mod driver {
   fn run_case(case: &Case, mode: Mode, k: u64) -> bool {
     let setup_only = mode.setup_only;
     macro_rules! with_forget {
-      ($function:ident, $handle:ty) => {
+      ($function:ident $(, $handle:ty)?) => {
         if mode.forget {
-          $function::<$handle, true>(case, setup_only, k)
+          $function::<$($handle,)? true>(case, setup_only, k)
         } else {
-          $function::<$handle, false>(case, setup_only, k)
+          $function::<$($handle,)? false>(case, setup_only, k)
         }
       };
     }
@@ -448,6 +953,24 @@ mod driver {
         "bytes" => with_forget!(adopt, Bytes),
         "n_0" => with_forget!(adopt, VecN<u8, 0>),
         other => panic!("no try_from_vec case for {other}"),
+      };
+    }
+    match case.label {
+      "thin" => return with_forget!(thin, ThinVec<u8>),
+      "local_thin" => return with_forget!(thin, LocalThinVec<u8>),
+      "mut_16" => return with_forget!(mutable, typenum::U16),
+      "mut_32" => return with_forget!(mutable, typenum::U32),
+      "local" => return with_forget!(local),
+      "utf8" => return with_forget!(utf8),
+      _ => {}
+    }
+    if OWNED_CASES.iter().any(|&(op, _)| op == case.op) {
+      return match case.label {
+        "n_0" => with_forget!(owned, typenum::U0),
+        "n_16" => with_forget!(owned, typenum::U16),
+        "n_24" => with_forget!(owned, typenum::U24),
+        "n_32" => with_forget!(owned, typenum::U32),
+        other => panic!("no {} case for {other}", case.op),
       };
     }
     match case.label {
