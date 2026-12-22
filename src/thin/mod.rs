@@ -553,63 +553,6 @@ impl<T, A: Allocator> ThinRaw<T, A> {
       _marker: PhantomData,
     })
   }
-
-  /// Unwraps a uniquely owned non-empty block into `StdVec<T, A>` without cloning `T` or `A`.
-  ///
-  /// Allocates the target `[T; len]` buffer through `(*hdr).alloc` before tearing down the block,
-  /// so allocation failure leaves the block completely untouched and returns `Err(())`.
-  ///
-  /// # Safety
-  ///
-  /// `self` must own one strong reference to either `EMPTY_SENTINEL` or a live `Header<C, A>`
-  /// block holding `T` elements. On `Ok`, the caller must not run `drop_with` on `self`.
-  unsafe fn try_unwrap_into_vec<C: Count>(&self) -> Result<StdVec<T, A>, ()> {
-    if self.is_empty() {
-      return Err(());
-    }
-    // SAFETY: Caller guarantees `self.ptr` points to a live `Header<C, A>`.
-    if unsafe { self.strong_count::<C>() } != 1 {
-      return Err(());
-    }
-    let ptr = self.ptr;
-    let hdr = ptr.as_ptr().cast::<Header<C, A>>();
-    // SAFETY: `strong_count::<C>() == 1` (loaded with `Acquire` for atomics) establishes
-    // exclusive ownership of `hdr` and its elements.
-    let len = unsafe { (&raw const (*hdr).len).read() };
-    let layout = block_layout::<T, C, A>(len).expect("allocated block layout is valid");
-    if size_of::<T>() == 0 {
-      // SAFETY: `T` is zero-sized, so no element allocation is needed. Moving `alloc` onto the
-      // stack and freeing `hdr` via `&alloc` transfers ownership of all `len` ZST elements and
-      // `alloc` into the returned `StdVec`.
-      let vec = unsafe {
-        let alloc = (&raw const (*hdr).alloc).read();
-        alloc.deallocate(ptr.cast::<u8>(), layout);
-        StdVec::from_raw_parts_in(NonNull::dangling().as_ptr(), len, usize::MAX, alloc)
-      };
-      return Ok(vec);
-    }
-    let elem_layout = AllocLayout::array::<T>(len).expect("allocated slice layout is valid");
-    // SAFETY: Narrow borrow strictly to `alloc` while `hdr` is still live.
-    let alloc = unsafe {
-      let alloc = &raw const (*hdr).alloc;
-      &*alloc
-    };
-    let Ok(new_buf) = alloc.allocate(elem_layout) else {
-      return Err(());
-    };
-    let new_ptr = new_buf.cast::<T>().as_ptr();
-    // SAFETY: `new_ptr` was freshly allocated by `(*hdr).alloc` for `[T; len]` and is disjoint
-    // from `data`. Copying elements out, moving `alloc` onto the stack, and freeing `hdr` via
-    // `&alloc` transfers full ownership of `[T; len]` and `alloc` into the returned `StdVec`.
-    let vec = unsafe {
-      let data = ptr.as_ptr().byte_add(data_offset::<T, C, A>()).cast::<T>();
-      ptr::copy_nonoverlapping(data, new_ptr, len);
-      let alloc = (&raw const (*hdr).alloc).read();
-      alloc.deallocate(ptr.cast::<u8>(), layout);
-      StdVec::from_raw_parts_in(new_ptr, len, len, alloc)
-    };
-    Ok(vec)
-  }
 }
 
 /// A compact, reference-counted, immutable slice backed by a single-word thin pointer.
@@ -1119,39 +1062,6 @@ impl<T, A: Allocator> ThinVec<T, A> {
     Self::try_from_vec(values.into_vec()).map_err(StdVec::into_boxed_slice)
   }
 
-  /// Unwraps a uniquely owned non-empty `ThinVec<T, A>` into a `std::vec::Vec<T, A>` without
-  /// cloning `T` or `A`.
-  ///
-  /// # Errors
-  ///
-  /// Returns `Err(self)` unchanged if `self` is empty (no allocator is stored in the empty
-  /// sentinel), if `self.strong_count() != 1`, or if allocating the target element buffer fails.
-  pub fn try_unwrap_into_vec(self) -> Result<StdVec<T, A>, Self> {
-    let this = ManuallyDrop::new(self);
-    // SAFETY: `this` owns one strong reference to either `EMPTY_SENTINEL` or a live
-    // `Header<AtomicUsize, A>` block. On `Ok`, `this` remains inside `ManuallyDrop` so `Drop`
-    // does not run on the freed block; on `Err`, `ManuallyDrop::into_inner` returns `self`
-    // untouched.
-    match unsafe { this.raw.try_unwrap_into_vec::<AtomicUsize>() } {
-      Ok(vec) => Ok(vec),
-      Err(()) => Err(ManuallyDrop::into_inner(this)),
-    }
-  }
-
-  /// Converts this `ThinVec<T, A>` into a `std::vec::Vec<T, A>` allocated in `alloc`.
-  ///
-  /// Allocates zero bytes when `self` is empty.
-  pub fn into_vec_in(self, alloc: A) -> StdVec<T, A>
-  where
-    T: Clone,
-  {
-    let slice = self.as_slice();
-    let mut vec = StdVec::with_capacity_in(slice.len(), alloc);
-    vec.extend_from_slice(slice);
-    drop(self);
-    vec
-  }
-
   // `try_from_vec`, with the reason it refused the vector, which `From<Vec<T, A>>` reports.
   fn try_from_vec_inner(values: StdVec<T, A>) -> Result<Self, (StdVec<T, A>, TryReserveError)> {
     ThinRaw::try_from_vec::<AtomicUsize>(values).map(|raw| Self { raw })
@@ -1565,39 +1475,6 @@ impl<T, A: Allocator> LocalThinVec<T, A> {
   #[inline]
   pub fn try_from_boxed_slice(values: Box<[T], A>) -> Result<Self, Box<[T], A>> {
     Self::try_from_vec(values.into_vec()).map_err(StdVec::into_boxed_slice)
-  }
-
-  /// Unwraps a uniquely owned non-empty `LocalThinVec<T, A>` into a `std::vec::Vec<T, A>` without
-  /// cloning `T` or `A`.
-  ///
-  /// # Errors
-  ///
-  /// Returns `Err(self)` unchanged if `self` is empty (no allocator is stored in the empty
-  /// sentinel), if `self.strong_count() != 1`, or if allocating the target element buffer fails.
-  pub fn try_unwrap_into_vec(self) -> Result<StdVec<T, A>, Self> {
-    let this = ManuallyDrop::new(self);
-    // SAFETY: `this` owns one strong reference to either `EMPTY_SENTINEL` or a live
-    // `Header<Cell<usize>, A>` block. On `Ok`, `this` remains inside `ManuallyDrop` so `Drop`
-    // does not run on the freed block; on `Err`, `ManuallyDrop::into_inner` returns `self`
-    // untouched.
-    match unsafe { this.raw.try_unwrap_into_vec::<Cell<usize>>() } {
-      Ok(vec) => Ok(vec),
-      Err(()) => Err(ManuallyDrop::into_inner(this)),
-    }
-  }
-
-  /// Converts this `LocalThinVec<T, A>` into a `std::vec::Vec<T, A>` allocated in `alloc`.
-  ///
-  /// Allocates zero bytes when `self` is empty.
-  pub fn into_vec_in(self, alloc: A) -> StdVec<T, A>
-  where
-    T: Clone,
-  {
-    let slice = self.as_slice();
-    let mut vec = StdVec::with_capacity_in(slice.len(), alloc);
-    vec.extend_from_slice(slice);
-    drop(self);
-    vec
   }
 
   // `try_from_vec`, with the reason it refused the vector, which `From<Vec<T, A>>` reports.
