@@ -5,7 +5,7 @@
 #   cargo_json FILE cfgs NAME         `msg` once per build-script-executed message of the package that
 #                                     owns bench target NAME, then `cfg:<cfg>` for each cfg it set
 #
-# Also here: sha256_of, timed_collect and llvm_tools_dir, below.
+# Also here: check_base_lock, sha256_of, timed_collect and llvm_tools_dir, below.
 #
 # FILE is the stdout of `cargo ... --message-format=json-render-diagnostics`. Uses jq, or else
 # `ci/bench/cargo_artifacts.py` (python3 or python); fails when neither works. A path comes out as
@@ -45,6 +45,28 @@ cargo_json() {
   # jq.exe may end its lines with CR.
   out=${out//$'\r'/}
   if [ -n "$out" ]; then printf '%s\n' "$out"; fi
+}
+
+# locked FILE: the packages of a lock file, without packvec itself, one "name version" a line.
+locked() {
+  awk -F'"' '/^name = "/{n=$2} /^version = "/{if (n != "packvec") print n, $2}' "$1" | LC_ALL=C sort
+}
+
+# check_base_lock BASE_LOCK HEAD_LOCK: fails, naming them, where the lock file that a base was built
+# with holds a package that the head's does not. A package that the head alone holds is no
+# difference.
+check_base_lock() {
+  local extra
+  if [ ! -s "$1" ] || [ ! -s "$2" ]; then
+    echo "check_base_lock: $1 or $2 is missing or empty" >&2
+    return 1
+  fi
+  extra=$(LC_ALL=C comm -23 <(locked "$1") <(locked "$2")) || return $?
+  if [ -n "$extra" ]; then
+    echo "::error::the base was built from packages that the head was not:"
+    printf '%s\n' "$extra"
+    return 1
+  fi
 }
 
 # sha256_of FILE: the file's sha256, as bare hex.
