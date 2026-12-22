@@ -500,8 +500,6 @@ pub enum ByteOwnerErrorKind {
   LengthNotMultiple,
   /// The target handle budget is smaller than three machine words and cannot hold an owner.
   HandleTooSmall,
-  /// The allocator could not provide memory for the owner block.
-  AllocError,
 }
 
 #[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
@@ -517,9 +515,6 @@ impl fmt::Display for ByteOwnerErrorKind {
       }
       Self::HandleTooSmall => {
         f.write_str("handle budget is smaller than three words and cannot hold an owner")
-      }
-      Self::AllocError => {
-        f.write_str("memory allocation failed because the memory allocator returned an error")
       }
     }
   }

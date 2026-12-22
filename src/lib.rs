@@ -2,13 +2,6 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(docsrs, allow(unused_attributes))]
-#![cfg_attr(
-  not(any(feature = "std", feature = "alloc")),
-  allow(
-    private_interfaces,
-    reason = "DefaultAlloc resolves to private NoGlobal when neither `std` nor `alloc` is enabled"
-  )
-)]
 #![deny(missing_docs)]
 
 #[cfg(all(

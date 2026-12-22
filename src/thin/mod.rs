@@ -576,6 +576,15 @@ impl<T, A: Allocator> ThinRaw<T, A> {
 /// `extra-platforms` feature. Empty handles work with only `core`. On targets with an allocator
 /// but without pointer-width atomics, `LocalThinVec` provides a single-threaded non-atomic sibling.
 ///
+/// # The allocator
+///
+/// `A` lives in the heap block, beside the count and the length. An allocator with a size adds that
+/// size to each block, and nothing to the handle. An empty handle has no block, so it drops the
+/// allocator it is given, and [`Self::allocator`] is `None`.
+///
+/// In a build with neither `std` nor `alloc` the default allocator shows as `NoGlobal`, which
+/// refuses every request.
+///
 /// ```compile_fail
 /// fn send<T: Send>() {}
 /// send::<packvec::ThinVec<core::cell::Cell<u8>>>();
@@ -595,96 +604,6 @@ impl<T, A: Allocator> ThinRaw<T, A> {
 /// fn sync<T: Sync>() {}
 /// sync::<packvec::ThinVec<std::rc::Rc<()>>>();
 /// ```
-///
-/// ```compile_fail
-/// use core::{
-///   alloc::{AllocError, Allocator, Layout},
-///   cell::Cell,
-///   marker::PhantomData,
-///   ptr::NonNull,
-/// };
-///
-/// struct SendNotSync(PhantomData<Cell<u8>>);
-///
-/// unsafe impl Allocator for SendNotSync {
-///   fn allocate(&self, _layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-///     Err(AllocError)
-///   }
-///   unsafe fn deallocate(&self, _ptr: NonNull<u8>, _layout: Layout) {}
-/// }
-///
-/// fn assert_send<T: Send>() {}
-/// assert_send::<SendNotSync>();
-/// assert_send::<packvec::ThinVec<u8, SendNotSync>>();
-/// ```
-///
-/// ```compile_fail
-/// use core::{
-///   alloc::{AllocError, Allocator, Layout},
-///   cell::Cell,
-///   marker::PhantomData,
-///   ptr::NonNull,
-/// };
-///
-/// struct SendNotSync(PhantomData<Cell<u8>>);
-///
-/// unsafe impl Allocator for SendNotSync {
-///   fn allocate(&self, _layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-///     Err(AllocError)
-///   }
-///   unsafe fn deallocate(&self, _ptr: NonNull<u8>, _layout: Layout) {}
-/// }
-///
-/// fn assert_send<T: Send>() {}
-/// fn assert_sync<T: Sync>() {}
-/// assert_send::<SendNotSync>();
-/// assert_sync::<packvec::ThinVec<u8, SendNotSync>>();
-/// ```
-///
-/// ```compile_fail
-/// use core::{
-///   alloc::{AllocError, Allocator, Layout},
-///   marker::PhantomData,
-///   ptr::NonNull,
-/// };
-///
-/// struct SyncNotSend(PhantomData<*const u8>);
-/// unsafe impl Sync for SyncNotSend {}
-///
-/// unsafe impl Allocator for SyncNotSend {
-///   fn allocate(&self, _layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-///     Err(AllocError)
-///   }
-///   unsafe fn deallocate(&self, _ptr: NonNull<u8>, _layout: Layout) {}
-/// }
-///
-/// fn assert_sync<T: Sync>() {}
-/// fn assert_send<T: Send>() {}
-/// assert_sync::<SyncNotSend>();
-/// assert_send::<packvec::ThinVec<u8, SyncNotSend>>();
-/// ```
-///
-/// ```compile_fail
-/// use core::{
-///   alloc::{AllocError, Allocator, Layout},
-///   marker::PhantomData,
-///   ptr::NonNull,
-/// };
-///
-/// struct SyncNotSend(PhantomData<*const u8>);
-/// unsafe impl Sync for SyncNotSend {}
-///
-/// unsafe impl Allocator for SyncNotSend {
-///   fn allocate(&self, _layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
-///     Err(AllocError)
-///   }
-///   unsafe fn deallocate(&self, _ptr: NonNull<u8>, _layout: Layout) {}
-/// }
-///
-/// fn assert_sync<T: Sync>() {}
-/// assert_sync::<SyncNotSend>();
-/// assert_sync::<packvec::ThinVec<u8, SyncNotSend>>();
-/// ```
 #[repr(transparent)]
 pub struct ThinVec<T, A: Allocator = DefaultAlloc> {
   raw: ThinRaw<T, A>,
@@ -698,6 +617,150 @@ pub struct ThinVec<T, A: Allocator = DefaultAlloc> {
 //   concurrently, requiring `T: Send + Sync, A: Send + Sync`.
 unsafe impl<T: Send + Sync, A: Allocator + Send + Sync> Send for ThinVec<T, A> {}
 unsafe impl<T: Send + Sync, A: Allocator + Send + Sync> Sync for ThinVec<T, A> {}
+
+/// A `ThinVec` crosses threads, and is shared between them, only when its allocator is both `Send`
+/// and `Sync`: any handle may be the last, and frees the block where it is dropped. The two twins
+/// that compile differ from the blocks below them in the last line alone.
+///
+/// ```
+/// use core::{
+///   alloc::{AllocError, Allocator, Layout},
+///   cell::Cell,
+///   marker::PhantomData,
+///   ptr::NonNull,
+/// };
+/// use packvec::ThinVec;
+///
+/// struct SendNotSync(PhantomData<Cell<u8>>);
+///
+/// unsafe impl Allocator for SendNotSync {
+///   fn allocate(&self, _layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+///     Err(AllocError)
+///   }
+///   unsafe fn deallocate(&self, _ptr: NonNull<u8>, _layout: Layout) {}
+/// }
+///
+/// fn assert_send<T: Send>() {}
+/// fn assert_sync<T: Sync>() {}
+/// assert_send::<SendNotSync>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use core::{
+///   alloc::{AllocError, Allocator, Layout},
+///   cell::Cell,
+///   marker::PhantomData,
+///   ptr::NonNull,
+/// };
+/// use packvec::ThinVec;
+///
+/// struct SendNotSync(PhantomData<Cell<u8>>);
+///
+/// unsafe impl Allocator for SendNotSync {
+///   fn allocate(&self, _layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+///     Err(AllocError)
+///   }
+///   unsafe fn deallocate(&self, _ptr: NonNull<u8>, _layout: Layout) {}
+/// }
+///
+/// fn assert_send<T: Send>() {}
+/// fn assert_sync<T: Sync>() {}
+/// assert_send::<ThinVec<u8, SendNotSync>>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use core::{
+///   alloc::{AllocError, Allocator, Layout},
+///   cell::Cell,
+///   marker::PhantomData,
+///   ptr::NonNull,
+/// };
+/// use packvec::ThinVec;
+///
+/// struct SendNotSync(PhantomData<Cell<u8>>);
+///
+/// unsafe impl Allocator for SendNotSync {
+///   fn allocate(&self, _layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+///     Err(AllocError)
+///   }
+///   unsafe fn deallocate(&self, _ptr: NonNull<u8>, _layout: Layout) {}
+/// }
+///
+/// fn assert_send<T: Send>() {}
+/// fn assert_sync<T: Sync>() {}
+/// assert_sync::<ThinVec<u8, SendNotSync>>();
+/// ```
+///
+/// ```
+/// use core::{
+///   alloc::{AllocError, Allocator, Layout},
+///   marker::PhantomData,
+///   ptr::NonNull,
+/// };
+/// use packvec::ThinVec;
+///
+/// struct SyncNotSend(PhantomData<*const u8>);
+/// unsafe impl Sync for SyncNotSend {}
+///
+/// unsafe impl Allocator for SyncNotSend {
+///   fn allocate(&self, _layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+///     Err(AllocError)
+///   }
+///   unsafe fn deallocate(&self, _ptr: NonNull<u8>, _layout: Layout) {}
+/// }
+///
+/// fn assert_send<T: Send>() {}
+/// fn assert_sync<T: Sync>() {}
+/// assert_sync::<SyncNotSend>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use core::{
+///   alloc::{AllocError, Allocator, Layout},
+///   marker::PhantomData,
+///   ptr::NonNull,
+/// };
+/// use packvec::ThinVec;
+///
+/// struct SyncNotSend(PhantomData<*const u8>);
+/// unsafe impl Sync for SyncNotSend {}
+///
+/// unsafe impl Allocator for SyncNotSend {
+///   fn allocate(&self, _layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+///     Err(AllocError)
+///   }
+///   unsafe fn deallocate(&self, _ptr: NonNull<u8>, _layout: Layout) {}
+/// }
+///
+/// fn assert_send<T: Send>() {}
+/// fn assert_sync<T: Sync>() {}
+/// assert_sync::<ThinVec<u8, SyncNotSend>>();
+/// ```
+///
+/// ```compile_fail,E0277
+/// use core::{
+///   alloc::{AllocError, Allocator, Layout},
+///   marker::PhantomData,
+///   ptr::NonNull,
+/// };
+/// use packvec::ThinVec;
+///
+/// struct SyncNotSend(PhantomData<*const u8>);
+/// unsafe impl Sync for SyncNotSend {}
+///
+/// unsafe impl Allocator for SyncNotSend {
+///   fn allocate(&self, _layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+///     Err(AllocError)
+///   }
+///   unsafe fn deallocate(&self, _ptr: NonNull<u8>, _layout: Layout) {}
+/// }
+///
+/// fn assert_send<T: Send>() {}
+/// fn assert_sync<T: Sync>() {}
+/// assert_send::<ThinVec<u8, SyncNotSend>>();
+/// ```
+#[cfg(doctest)]
+mod must_not_compile {}
 
 impl<T: RefUnwindSafe, A: Allocator + UnwindSafe + RefUnwindSafe> UnwindSafe for ThinVec<T, A> {}
 impl<T: RefUnwindSafe, A: Allocator + RefUnwindSafe> RefUnwindSafe for ThinVec<T, A> {}
@@ -929,6 +992,8 @@ impl<T, A: Allocator> ThinVec<T, A> {
   /// Returns [`TryReserveError::CapacityOverflow`] if the block layout exceeds `isize::MAX`
   /// bytes or `values.len() > isize::MAX`, or [`TryReserveError::AllocError`] if allocation
   /// fails.
+  ///
+  /// The error drops `alloc`. To keep an arena, pass `&arena`.
   pub fn try_from_slice_in(values: &[T], alloc: A) -> Result<Self, TryReserveError>
   where
     T: Clone,
@@ -963,6 +1028,9 @@ impl<T, A: Allocator> ThinVec<T, A> {
   ///
   /// Returns [`TryReserveError::CapacityOverflow`] if the block layout exceeds `isize::MAX`
   /// bytes or `iter.len() > isize::MAX`, or [`TryReserveError::AllocError`] if allocation fails.
+  ///
+  /// The error drops `alloc`, and the iterator with the elements it yielded. To keep an arena, pass
+  /// `&arena`.
   ///
   /// # Panics
   ///
@@ -1013,6 +1081,9 @@ impl<T, A: Allocator> ThinVec<T, A> {
   ///
   /// Returns [`TryReserveError::CapacityOverflow`] if the element count exceeds the maximum
   /// block layout, or [`TryReserveError::AllocError`] if allocation fails.
+  ///
+  /// The error drops `alloc`, and the iterator with the elements it yielded. To keep an arena, pass
+  /// `&arena`.
   pub fn try_from_iter_in<I: IntoIterator<Item = T>>(
     iter: I,
     alloc: A,
@@ -1114,6 +1185,12 @@ impl<T, A: Allocator> Drop for ThinVec<T, A> {
 /// - Uses a non-atomic `Cell<usize>` reference count, so it is `!Send` and `!Sync` and works
 ///   whenever `alloc` or `std` is enabled, including on targets without pointer-width atomics.
 /// - Elements and allocators can contain borrowed data or use thread-local interior mutability.
+///
+/// # The allocator
+///
+/// `A` lives in the heap block, beside the count and the length. An allocator with a size adds that
+/// size to each block, and nothing to the handle. An empty handle has no block, so it drops the
+/// allocator it is given, and [`Self::allocator`] is `None`.
 ///
 /// ```compile_fail
 /// fn send<T: Send>() {}
@@ -1331,6 +1408,8 @@ impl<T, A: Allocator> LocalThinVec<T, A> {
   /// Returns [`TryReserveError::CapacityOverflow`] if the block layout exceeds `isize::MAX`
   /// bytes or `values.len() > isize::MAX`, or [`TryReserveError::AllocError`] if allocation
   /// fails.
+  ///
+  /// The error drops `alloc`. To keep an arena, pass `&arena`.
   pub fn try_from_slice_in(values: &[T], alloc: A) -> Result<Self, TryReserveError>
   where
     T: Clone,
@@ -1368,6 +1447,9 @@ impl<T, A: Allocator> LocalThinVec<T, A> {
   ///
   /// Returns [`TryReserveError::CapacityOverflow`] if the block layout exceeds `isize::MAX`
   /// bytes or `iter.len() > isize::MAX`, or [`TryReserveError::AllocError`] if allocation fails.
+  ///
+  /// The error drops `alloc`, and the iterator with the elements it yielded. To keep an arena, pass
+  /// `&arena`.
   ///
   /// # Panics
   ///
@@ -1424,6 +1506,9 @@ impl<T, A: Allocator> LocalThinVec<T, A> {
   ///
   /// Returns [`TryReserveError::CapacityOverflow`] if the element count exceeds the maximum
   /// block layout, or [`TryReserveError::AllocError`] if allocation fails.
+  ///
+  /// The error drops `alloc`, and the iterator with the elements it yielded. To keep an arena, pass
+  /// `&arena`.
   pub fn try_from_iter_in<I: IntoIterator<Item = T>>(
     iter: I,
     alloc: A,
