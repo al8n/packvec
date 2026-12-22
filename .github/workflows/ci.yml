@@ -582,3 +582,13 @@ jobs:
         run: bash ci/changelog.sh selftest
       - name: ci/changelog.sh check
         run: bash ci/changelog.sh check
+
+  # The comparison that decides `perf.yml`'s count against a base. Its self-test runs here, on every
+  # push, since that job runs only when it is dispatched.
+  compare-ops:
+    name: compare-ops
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: ci/bench/compare_ops.py selftest
+        run: python3 -I ci/bench/compare_ops.py selftest
