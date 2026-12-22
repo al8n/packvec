@@ -609,12 +609,14 @@ pub struct ThinVec<T, A: Allocator = DefaultAlloc> {
   raw: ThinRaw<T, A>,
 }
 
-// SAFETY: Matches `alloc::sync::Arc<[T], A>`:
-// - `Send`: moving a `ThinVec<T, A>` across threads may drop `T` and `A` on another thread and
-//   share reads of `&[T]` and `&A` with clones on other threads, requiring
-//   `T: Send + Sync, A: Send + Sync`.
-// - `Sync`: sharing `&ThinVec<T, A>` allows cloning to another thread and reading `&[T]` and `&A`
-//   concurrently, requiring `T: Send + Sync, A: Send + Sync`.
+// SAFETY: One `A` and the elements are in the block that every handle shares, so `Send` and `Sync`
+// each need both bounds on both types. A handle that is moved to another thread leaves its clones
+// behind, and a shared handle can be cloned there. Either way, handles on two threads lend `&[T]`,
+// and `&A` through `allocator()`, at the same time: that needs `Sync`. The last handle drops the
+// elements and the allocator on its own thread, whichever that is: that needs `Send`.
+//
+// The bounds are those of `Arc<[T], A>` in std 1.100. Older releases ask less of `A` there, and
+// that would not do here: an `Arc` has an allocator of its own in each handle.
 unsafe impl<T: Send + Sync, A: Allocator + Send + Sync> Send for ThinVec<T, A> {}
 unsafe impl<T: Send + Sync, A: Allocator + Send + Sync> Sync for ThinVec<T, A> {}
 
