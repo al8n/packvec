@@ -255,6 +255,32 @@ mod local {
   }
 }
 
+/// `collect` goes through std's vector, which reuses the buffer of a mapped `vec::IntoIter`. The one
+/// request is the thin block.
+#[cfg(all(feature = "std", not(miri)))]
+#[test]
+fn collecting_a_vector_takes_its_buffer() {
+  #[cfg(packvec_atomic)]
+  {
+    let values = vec![1u32; 64];
+    let requests = allocation_counter::measure(|| {
+      drop(values.into_iter().map(|x| x + 1).collect::<ThinVec<u32>>());
+    });
+    assert_eq!(requests.count_total, 1);
+  }
+
+  let values = vec![1u32; 64];
+  let requests = allocation_counter::measure(|| {
+    drop(
+      values
+        .into_iter()
+        .map(|x| x + 1)
+        .collect::<packvec::LocalThinVec<u32>>(),
+    );
+  });
+  assert_eq!(requests.count_total, 1);
+}
+
 #[cfg(feature = "serde")]
 mod serde_thin {
   #[cfg(any(feature = "std", feature = "alloc"))]
