@@ -188,12 +188,16 @@ struct CountingStats {
 
 impl CountingStats {
   fn new() -> Arc<Self> {
-    Arc::new(Self {
+    let stats = Arc::new(Self {
       table: Mutex::new(BlockTable::new()),
       live_handles: AtomicUsize::new(0),
       clones: AtomicUsize::new(0),
       drops: AtomicUsize::new(0),
-    })
+    });
+    // Warm the OS mutex before entering `assert_zero_global_allocs` (macOS lazily allocates
+    // `os_unfair_lock` on first lock).
+    drop(stats.table.lock().unwrap());
+    stats
   }
 
   fn assert_clean(&self) {
@@ -506,7 +510,7 @@ mod heap_allocators {
         .allocate(slab_layout())
         .expect("system slab allocation")
         .cast::<u8>();
-      Arc::new(Self {
+      let slab = Arc::new(Self {
         id: NEXT_SLAB_ID.fetch_add(1, Ordering::Relaxed),
         inner: Mutex::new(SlabInner {
           base,
@@ -514,7 +518,9 @@ mod heap_allocators {
           live: [None; 128],
           live_count: 0,
         }),
-      })
+      });
+      drop(slab.inner.lock().unwrap());
+      slab
     }
   }
 
@@ -574,10 +580,8 @@ mod heap_allocators {
         return Err(AllocError);
       }
       let mut inner = self.slab.inner.lock().unwrap();
-      let base_addr = inner.base.addr().get();
-      let cur = base_addr.checked_add(inner.offset).ok_or(AllocError)?;
-      let aligned = (cur + layout.align() - 1) & !(layout.align() - 1);
-      let delta = aligned - base_addr;
+      let align = layout.align();
+      let delta = inner.offset.checked_add(align - 1).ok_or(AllocError)? & !(align - 1);
       let end = delta.checked_add(layout.size()).ok_or(AllocError)?;
       if end > SLAB_BYTES {
         return Err(AllocError);
