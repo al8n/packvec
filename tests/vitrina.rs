@@ -1,5 +1,6 @@
 //! The `vitrina` integration: `Viewable`, `ViewableMut`, `ConstViewableMut`, and
-//! `ConstOptionViewableMut` across every vector, slice, and UTF-8 handle.
+//! `ConstOptionViewableMut` across every vector, slice, and UTF-8 handle, and `Layer` and `Nested`
+//! on the vector handles.
 
 #![cfg(feature = "vitrina")]
 
@@ -9,7 +10,7 @@ use packvec::{
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
 use packvec::{LocalThinVec, LocalVec, LocalVecN};
-use vitrina::{ConstOptionViewableMut, ConstViewableMut, Viewable, ViewableMut};
+use vitrina::{ConstOptionViewableMut, ConstViewableMut, Nested, Viewable, ViewableMut, layer};
 
 const WORD: usize = size_of::<usize>();
 
@@ -301,4 +302,140 @@ fn local_and_heap_mut_views() {
   let mut non_copy = VecMutN::<String, 0>::from(vec!["one".to_owned(), "two".to_owned()]);
   non_copy.view_mut()[0].push('!');
   assert_eq!(non_copy.view(), &["one!".to_owned(), "two".to_owned()]);
+}
+
+fn list_of<I, L: Nested<Kind = layer::List, Inside = I>>() {}
+
+#[test]
+fn vector_handles_are_lists_of_their_elements() {
+  list_of::<u8, Bytes>();
+  list_of::<u8, BytesN<0>>();
+  list_of::<u32, VecN<u32, 64>>();
+  list_of::<String, VecN<String, 0>>();
+  list_of::<u8, BytesMut>();
+  list_of::<String, VecMutN<String, 0>>();
+  list_of::<u16, ThinVec<u16>>();
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  {
+    list_of::<u8, LocalVec<u8>>();
+    list_of::<u16, LocalThinVec<u16>>();
+  }
+}
+
+/// Calls `$check` with each kind of handle that can hold `1, 2, 3, 4` in this tier, and with the
+/// elements of its window: all but the first, save for the thin handles, which have no `advance`.
+macro_rules! each_window {
+  ($check:ident) => {{
+    let mut inline = VecN::<u32, 64>::try_from_slice(&[1, 2, 3, 4]).unwrap();
+    inline.advance(1);
+    assert_eq!(inline.as_slice(), [2, 3, 4]);
+    $check(&inline, inline.as_slice());
+
+    let mut fixed = PackVec::<u32>::from_static(&[1, 2, 3, 4]);
+    fixed.advance(1);
+    assert_eq!(fixed.as_slice(), [2, 3, 4]);
+    $check(&fixed, fixed.as_slice());
+
+    let mut buffer = VecMutN::<u32, 64>::try_from_slice(&[1, 2, 3, 4]).unwrap();
+    buffer.advance(1);
+    assert_eq!(buffer.as_slice(), [2, 3, 4]);
+    $check(&buffer, buffer.as_slice());
+
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    {
+      let mut heap_buffer = VecMutN::<u32, 0>::from(vec![1, 2, 3, 4]);
+      heap_buffer.advance(1);
+      assert_eq!(heap_buffer.as_slice(), [2, 3, 4]);
+      $check(&heap_buffer, heap_buffer.as_slice());
+
+      let mut local = LocalVec::from_rc(std::rc::Rc::from(&[1_u32, 2, 3, 4][..]));
+      local.advance(1);
+      assert_eq!(local.as_slice(), [2, 3, 4]);
+      $check(&local, local.as_slice());
+
+      let local_thin = LocalThinVec::from([1_u32, 2, 3, 4]);
+      assert_eq!(local_thin.as_slice(), [1, 2, 3, 4]);
+      $check(&local_thin, local_thin.as_slice());
+    }
+
+    #[cfg(packvec_atomic)]
+    {
+      let mut shared = PackVec::<u32>::from(vec![1, 2, 3, 4]);
+      shared.advance(1);
+      assert_eq!(shared.as_slice(), [2, 3, 4]);
+      $check(&shared, shared.as_slice());
+
+      let thin = ThinVec::from([1_u32, 2, 3, 4]);
+      assert_eq!(thin.as_slice(), [1, 2, 3, 4]);
+      $check(&thin, thin.as_slice());
+    }
+  }};
+}
+
+fn walks_the_window<L: Nested<Inside = u32>>(handle: &L, window: &[u32]) {
+  let mut seen = Vec::new();
+  let stopped = Nested::visit(handle, &mut |&item| {
+    seen.push(item);
+    false
+  });
+  assert!(!stopped);
+  assert_eq!(seen, window);
+}
+
+#[test]
+fn visit_walks_the_window_front_to_back() {
+  each_window!(walks_the_window);
+}
+
+fn stops_at_three<L: Nested<Inside = u32>>(handle: &L, window: &[u32]) {
+  let mut seen = Vec::new();
+  let stopped = Nested::visit(handle, &mut |&item| {
+    seen.push(item);
+    item == 3
+  });
+  assert!(stopped);
+  let three = window.iter().position(|&item| item == 3).unwrap();
+  assert_eq!(seen, &window[..=three]);
+}
+
+#[test]
+fn visit_stops_at_the_first_true() {
+  each_window!(stops_at_three);
+}
+
+fn lends_the_window<L: Nested<Inside = u32>>(handle: &L, window: &[u32]) {
+  let mut seen = Vec::new();
+  Nested::visit(handle, &mut |item| {
+    seen.push(item);
+    false
+  });
+  assert_eq!(seen.len(), window.len());
+  for (lent, element) in seen.into_iter().zip(window) {
+    assert!(std::ptr::eq(lent, element));
+  }
+}
+
+#[test]
+fn visit_lends_the_elements_themselves() {
+  each_window!(lends_the_window);
+}
+
+fn visits_nothing<L: Nested>(handle: &L) {
+  let stopped = Nested::visit(handle, &mut |_| panic!("an empty handle has no element"));
+  assert!(!stopped);
+}
+
+#[test]
+fn an_empty_handle_visits_nothing() {
+  visits_nothing(&Bytes::new());
+  visits_nothing(&BytesMut::new());
+  visits_nothing(&ThinVec::<u8>::empty());
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  {
+    let mut local = LocalVec::from_rc(std::rc::Rc::from(&b"local"[..]));
+    local.truncate(0);
+    visits_nothing(&local);
+  }
 }
