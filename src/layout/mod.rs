@@ -334,10 +334,7 @@ size!(0, typenum::U0, 1, mutable::Spill<T, typenum::U0>);
 class!(wide, typenum::U0);
 include!(concat!(env!("OUT_DIR"), "/sizes.rs"));
 
-#[allow(
-  dead_code,
-  reason = "Rust 1.85 does not count calls from anonymous constants as use"
-)]
+#[allow(dead_code, reason = "called from anonymous constants alone")]
 const fn verify_size<S: InlineSize>(budget: usize) {
   use crate::{Vec, VecMut};
 

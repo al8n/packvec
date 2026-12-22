@@ -33,7 +33,7 @@ use crate::layout::DefaultAlloc;
 /// Every live heap block starts with [`Header`], whose alignment is at least
 /// `align_of::<usize>() >= 2`, so its base address is always even and can never
 /// equal `1`.
-// SAFETY: `1` is non-zero; `ptr::without_provenance_mut` is `const` since Rust 1.84.
+// SAFETY: `1` is non-zero.
 const EMPTY_SENTINEL: NonNull<()> =
   unsafe { NonNull::new_unchecked(ptr::without_provenance_mut(1)) };
 

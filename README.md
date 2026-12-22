@@ -324,7 +324,7 @@ CAS the application must configure a `portable-atomic` backend, for example
 `features = ["critical-section"]` plus a critical-section provider such as
 `cortex-m`'s `critical-section-single-core` on a single-core part.
 
-Rust 1.95 is the MSRV.
+Rust 1.100 is the MSRV.
 
 ## Integrations
 
@@ -396,11 +396,7 @@ allocation aborts, as in `std`.
   `&mut str`. Compatible with `core`-only `no_std` builds; `alloc` and `std`
   forward weakly to `vitrina`. `Vec`, `VecMut`, `LocalVec`, `ThinVec` and
   `LocalThinVec` are `Layer`s of the list kind and `Nested` over their elements,
-  and the UTF-8 handles state no layer. No release up to 0.1.2 has these two
-  traits. A project that takes them from git, with a `[patch.crates-io]` entry
-  pinned by `rev`, must not move `rev` to or past the commit that makes the
-  version 0.2.0: from there the patch no longer matches `0.1`, cargo only warns,
-  and the registry's packvec, without the traits, is built.
+  and the UTF-8 handles state no layer.
 
 ## Development
 

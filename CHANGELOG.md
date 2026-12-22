@@ -9,6 +9,16 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+- The minimum supported Rust version is 1.100, for `core::alloc::Allocator`.
+- `ThinVec<T, A>` and `LocalThinVec<T, A>` take an allocator `A`, `std::alloc::Global` by default.
+  The allocator lives in the heap block, so a handle stays one word for every `A`, and no operation
+  needs `A: Clone`. `new_in`, `from_slice_in`, `from_exact_iter_in`, `from_iter_in` and the `try_`
+  forms of the last three take the allocator, and `allocator()` borrows it from a handle that is not
+  empty.
+- `try_from_vec`, `try_from_boxed_slice`, `From<std::vec::Vec<T, A>>` and `From<Box<[T], A>>` of the
+  thin handles keep the allocator of the vector or box. The comparisons between thin handles, and of
+  a thin handle with a `std::vec::Vec`, take any allocator on each side. So do their `serde`
+  serialization, their `vitrina` traits and their `wasm` conversions.
 - With the `vitrina` feature, `Vec<T, S>`, `VecMut<T, S>`, `ThinVec<T>` and (with `alloc` or `std`)
   `LocalVec<T, S>` and `LocalThinVec<T>` implement `vitrina::Layer`, of the list kind, and
   `vitrina::Nested` over their elements, at every budget. The UTF-8 handles state no layer. The

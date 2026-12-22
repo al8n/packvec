@@ -32,10 +32,6 @@
 //! - [`Utf8Vec<S>`](Utf8Vec) and [`Utf8VecMut<S>`](Utf8VecMut): `parse` copies strings up to
 //!   `INLINE_CAPACITY` inline (releasing the incoming `String` buffer) and moves longer `String`
 //!   allocations directly into shared or mutable heap storage where supported.
-//!
-//! ## Minimum Supported Rust Version
-//!
-//! Enabling the `async-graphql` feature requires Rust 1.89 (the MSRV of `async-graphql` 7.2).
 
 use crate::{InlineSize, TryPutError, Utf8Vec, Utf8VecMut, Vec, VecMut, WritableSize};
 use async_graphql::{InputValueError, InputValueResult, Scalar, ScalarType, Value};
