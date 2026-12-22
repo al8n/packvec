@@ -9,6 +9,11 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+- With the `vitrina` feature, `Vec<T, S>`, `VecMut<T, S>`, `ThinVec<T>` and (with `alloc` or `std`)
+  `LocalVec<T, S>` and `LocalThinVec<T>` implement `vitrina::Layer`, of the list kind, and
+  `vitrina::Nested` over their elements, at every budget. The UTF-8 handles state no layer. The
+  feature now asks for `vitrina` 0.1.3.
+
 ## 0.1.2 (2026-12-17)
 
 - Added `SharedSize`, a sealed marker trait for the budgets on which `copy_from_slice`,
