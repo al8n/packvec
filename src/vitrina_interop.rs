@@ -6,6 +6,8 @@
 //! ([`VecMut`] and [`Utf8VecMut`]) project to `&[T]` / `&mut [T]` and `&str` / `&mut str` across
 //! runtime roles.
 
+use core::alloc::Allocator;
+
 use crate::{InlineSize, ThinVec, Utf8Vec, Utf8VecMut, Vec, VecMut};
 
 ::vitrina::viewable! {
@@ -27,11 +29,11 @@ use crate::{InlineSize, ThinVec, Utf8Vec, Utf8VecMut, Vec, VecMut};
 }
 
 ::vitrina::viewable! {
-  const_mut impl [T] ThinVec<T> {
+  const_mut impl [T, A: Allocator] ThinVec<T, A> {
     view<'a>(vec) -> &'a [T] { vec.as_slice() }
-    view_ref<'a>(vec) -> &'a ThinVec<T> { vec }
-    view_mut<'a>(vec) -> &'a mut ThinVec<T> { vec }
-    view_ref_mut<'a>(vec) -> &'a mut ThinVec<T> { vec }
+    view_ref<'a>(vec) -> &'a ThinVec<T, A> { vec }
+    view_mut<'a>(vec) -> &'a mut ThinVec<T, A> { vec }
+    view_ref_mut<'a>(vec) -> &'a mut ThinVec<T, A> { vec }
   }
 }
 
@@ -55,6 +57,8 @@ use crate::{InlineSize, ThinVec, Utf8Vec, Utf8VecMut, Vec, VecMut};
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod local {
+  use core::alloc::Allocator;
+
   use crate::{InlineSize, LocalThinVec, LocalVec};
 
   ::vitrina::viewable! {
@@ -67,11 +71,11 @@ mod local {
   }
 
   ::vitrina::viewable! {
-    const_mut impl [T] LocalThinVec<T> {
+    const_mut impl [T, A: Allocator] LocalThinVec<T, A> {
       view<'a>(vec) -> &'a [T] { vec.as_slice() }
-      view_ref<'a>(vec) -> &'a LocalThinVec<T> { vec }
-      view_mut<'a>(vec) -> &'a mut LocalThinVec<T> { vec }
-      view_ref_mut<'a>(vec) -> &'a mut LocalThinVec<T> { vec }
+      view_ref<'a>(vec) -> &'a LocalThinVec<T, A> { vec }
+      view_mut<'a>(vec) -> &'a mut LocalThinVec<T, A> { vec }
+      view_ref_mut<'a>(vec) -> &'a mut LocalThinVec<T, A> { vec }
     }
   }
 }

@@ -77,7 +77,7 @@ mod utf8;
 #[cfg(test)]
 mod tests;
 
-use core::fmt;
+use core::{alloc::Allocator, fmt};
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 use alloc::rc::Rc;
@@ -1729,30 +1729,30 @@ impl<S: InlineSize> From<Utf8VecMut<S>> for JsValue {
   }
 }
 
-/// Copies the bytes of a [`ThinVec<u8>`](ThinVec) into a new `Uint8Array`.
+/// Copies the bytes of a [`ThinVec<u8, A>`](ThinVec) into a new `Uint8Array`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl From<&ThinVec<u8>> for Uint8Array {
+impl<A: Allocator> From<&ThinVec<u8, A>> for Uint8Array {
   #[inline]
-  fn from(bytes: &ThinVec<u8>) -> Self {
+  fn from(bytes: &ThinVec<u8, A>) -> Self {
     Uint8Array::from(bytes.as_slice())
   }
 }
 
-/// Copies the bytes of a [`ThinVec<u8>`](ThinVec) into a new `Uint8Array`.
+/// Copies the bytes of a [`ThinVec<u8, A>`](ThinVec) into a new `Uint8Array`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl From<ThinVec<u8>> for Uint8Array {
+impl<A: Allocator> From<ThinVec<u8, A>> for Uint8Array {
   #[inline]
-  fn from(bytes: ThinVec<u8>) -> Self {
+  fn from(bytes: ThinVec<u8, A>) -> Self {
     Uint8Array::from(bytes.as_slice())
   }
 }
 
-/// Copies the bytes of a [`ThinVec<u8>`](ThinVec) into a new `Uint8Array` as a
+/// Copies the bytes of a [`ThinVec<u8, A>`](ThinVec) into a new `Uint8Array` as a
 /// `JsValue`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl From<ThinVec<u8>> for JsValue {
+impl<A: Allocator> From<ThinVec<u8, A>> for JsValue {
   #[inline]
-  fn from(bytes: ThinVec<u8>) -> Self {
+  fn from(bytes: ThinVec<u8, A>) -> Self {
     Uint8Array::from(bytes.as_slice()).into()
   }
 }
@@ -1799,44 +1799,44 @@ impl<S: InlineSize> From<LocalVec<u8, S>> for JsValue {
   }
 }
 
-/// Copies the bytes of a [`LocalThinVec<u8>`](LocalThinVec) into a new
+/// Copies the bytes of a [`LocalThinVec<u8, A>`](LocalThinVec) into a new
 /// `Uint8Array`.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(
   docsrs,
   doc(cfg(all(feature = "wasm", any(feature = "std", feature = "alloc"))))
 )]
-impl From<&LocalThinVec<u8>> for Uint8Array {
+impl<A: Allocator> From<&LocalThinVec<u8, A>> for Uint8Array {
   #[inline]
-  fn from(bytes: &LocalThinVec<u8>) -> Self {
+  fn from(bytes: &LocalThinVec<u8, A>) -> Self {
     Uint8Array::from(bytes.as_slice())
   }
 }
 
-/// Copies the bytes of a [`LocalThinVec<u8>`](LocalThinVec) into a new
+/// Copies the bytes of a [`LocalThinVec<u8, A>`](LocalThinVec) into a new
 /// `Uint8Array`.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(
   docsrs,
   doc(cfg(all(feature = "wasm", any(feature = "std", feature = "alloc"))))
 )]
-impl From<LocalThinVec<u8>> for Uint8Array {
+impl<A: Allocator> From<LocalThinVec<u8, A>> for Uint8Array {
   #[inline]
-  fn from(bytes: LocalThinVec<u8>) -> Self {
+  fn from(bytes: LocalThinVec<u8, A>) -> Self {
     Uint8Array::from(bytes.as_slice())
   }
 }
 
-/// Copies the bytes of a [`LocalThinVec<u8>`](LocalThinVec) into a new
+/// Copies the bytes of a [`LocalThinVec<u8, A>`](LocalThinVec) into a new
 /// `Uint8Array` as a `JsValue`.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(
   docsrs,
   doc(cfg(all(feature = "wasm", any(feature = "std", feature = "alloc"))))
 )]
-impl From<LocalThinVec<u8>> for JsValue {
+impl<A: Allocator> From<LocalThinVec<u8, A>> for JsValue {
   #[inline]
-  fn from(bytes: LocalThinVec<u8>) -> Self {
+  fn from(bytes: LocalThinVec<u8, A>) -> Self {
     Uint8Array::from(bytes.as_slice()).into()
   }
 }

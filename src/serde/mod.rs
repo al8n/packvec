@@ -15,7 +15,7 @@ use crate::{
   LocalThinVec, LocalVec, TryReserveError,
   layout::{class, local::MAX_RC_BYTES},
 };
-use core::{fmt, marker::PhantomData};
+use core::{alloc::Allocator, fmt, marker::PhantomData};
 use serde_core::{
   Deserialize, Deserializer, Serialize, Serializer,
   de::{Error, SeqAccess, Unexpected, Visitor},
@@ -303,7 +303,7 @@ fn buffer<S: WritableSize<u8>>(bytes: &[u8]) -> Result<VecMut<u8, S>, TryPutErro
 }
 
 /// Serializes the elements as a sequence, as `[T]` does.
-impl<T: Serialize> Serialize for ThinVec<T> {
+impl<T: Serialize, A: Allocator> Serialize for ThinVec<T, A> {
   #[inline]
   fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
     self.as_slice().serialize(serializer)
@@ -312,7 +312,7 @@ impl<T: Serialize> Serialize for ThinVec<T> {
 
 /// Serializes the elements as a sequence, as `[T]` does.
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<T: Serialize> Serialize for LocalThinVec<T> {
+impl<T: Serialize, A: Allocator> Serialize for LocalThinVec<T, A> {
   #[inline]
   fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
     self.as_slice().serialize(serializer)
@@ -359,7 +359,7 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for ThinVecVisitor<T> {
 
   #[cfg(packvec_atomic)]
   fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-    collect_thin_seq(seq, ThinVec::<T>::MAX_LEN).map(ThinVec::from)
+    collect_thin_seq(seq, <ThinVec<T>>::MAX_LEN).map(ThinVec::from)
   }
 
   #[cfg(not(packvec_atomic))]
@@ -386,7 +386,7 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for LocalThinVecVisitor<T> {
   }
 
   fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-    collect_thin_seq(seq, LocalThinVec::<T>::MAX_LEN).map(LocalThinVec::from)
+    collect_thin_seq(seq, <LocalThinVec<T>>::MAX_LEN).map(LocalThinVec::from)
   }
 }
 

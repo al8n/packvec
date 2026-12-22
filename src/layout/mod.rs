@@ -13,6 +13,35 @@ pub(super) mod local;
 pub(super) mod mutable;
 mod shared;
 
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub(crate) type DefaultAlloc = std::alloc::Global;
+
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+pub(crate) type DefaultAlloc = NoGlobal;
+
+/// Unexported placeholder default allocator for `core`-only builds where `Global` does not exist.
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NoGlobal;
+
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+// SAFETY: `allocate` always refuses with `AllocError` and never hands out a memory block, so
+// `deallocate` is unreachable under `Allocator`'s safety precondition.
+unsafe impl core::alloc::Allocator for NoGlobal {
+  #[inline]
+  fn allocate(
+    &self,
+    _layout: core::alloc::Layout,
+  ) -> Result<core::ptr::NonNull<[u8]>, core::alloc::AllocError> {
+    Err(core::alloc::AllocError)
+  }
+
+  #[inline]
+  unsafe fn deallocate(&self, _ptr: core::ptr::NonNull<u8>, _layout: core::alloc::Layout) {
+    unreachable!("NoGlobal never allocates memory")
+  }
+}
+
 /// The byte arrays used by the inline cursor and raw element storage.
 ///
 /// # Safety
