@@ -607,33 +607,43 @@ jobs:
           valgrind --version
           opcount="$PWD/codecheck/opcount"
           mkdir -p codecheck/callgrind
-          failed=0
+          # One run, in a process of its own, several of them side by side: a count under valgrind
+          # does not depend on its neighbours. A failed run leaves `<output file>.failed`.
           count() {
-            local out=$1
-            shift
-            if ! valgrind --tool=callgrind --callgrind-out-file="$out" -q "$opcount" "$@" > /dev/null 2> codecheck/callgrind/stderr.txt; then
-              failed=$((failed + 1))
+            local out=$1 bin=$2
+            shift 2
+            if ! valgrind --tool=callgrind --callgrind-out-file="$out" -q "$bin" "$@" > /dev/null 2> "$out.stderr"; then
               echo "::warning::callgrind run failed: $*"
-              cat codecheck/callgrind/stderr.txt
+              cat "$out.stderr"
               rm -f "$out"
+              : > "$out.failed"
             fi
+            rm -f "$out.stderr"
           }
+          export -f count
           # Every case and its setup alone, each at two values of k, so that the fixed cost of the
           # process cancels in the difference. Then the same with `--forget` (file name suffix
           # `@forget`), which leaks what the loop would drop, so that no drop is counted; the `drop`
           # op has no such variant.
-          for name in $("$opcount" --list); do
-            for variant in "$name" "$name@setup"; do
-              for k in 2000 4000; do
-                count "codecheck/callgrind/callgrind.$variant.$k.out" "$variant" "$k"
-                case "$name" in
-                  *-drop-*) ;;
-                  *) count "codecheck/callgrind/callgrind.$variant@forget.$k.out" --forget "$variant" "$k" ;;
-                esac
+          # One line a run: the output file, the binary and its arguments.
+          runs() {
+            local dir=$1 bin=$2 names name variant k
+            names=$("$bin" --list)
+            for name in $names; do
+              for variant in "$name" "$name@setup"; do
+                for k in 2000 4000; do
+                  echo "$dir/callgrind.$variant.$k.out $bin $variant $k"
+                  case "$name" in
+                    *-drop-*) ;;
+                    *) echo "$dir/callgrind.$variant@forget.$k.out $bin --forget $variant $k" ;;
+                  esac
+                done
               done
             done
-          done
-          rm -f codecheck/callgrind/stderr.txt
+          }
+          runs codecheck/callgrind "$opcount" > "$RUNNER_TEMP/runs.txt"
+          xargs -r -P "$(nproc)" -L 1 bash -c 'count "$@"' count < "$RUNNER_TEMP/runs.txt"
+          failed=$(find codecheck/callgrind -name '*.failed' | wc -l)
           echo "failed runs: $failed"
           if [ "$failed" -ne 0 ]; then exit 1; fi
       - name: Per-op counts
