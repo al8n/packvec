@@ -381,8 +381,7 @@ jobs:
               ;;
           esac
       # `--lib` because the floor is a promise to consumers, who never build dev-dependencies. The
-      # last check covers every feature compatible with the crate's 1.85 floor (`async-graphql` 7.2
-      # requires Rust 1.89 and `sqlx` 0.9 requires Rust 1.94).
+      # last check covers every feature supported by the crate's declared MSRV.
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
@@ -393,7 +392,7 @@ jobs:
           cargo "+$MSRV" check --lib --no-default-features --features vitrina
           cargo "+$MSRV" check --lib --no-default-features --features alloc
           cargo "+$MSRV" check --lib --no-default-features --features std
-          features=$(cargo "+$MSRV" metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "sqlx", "async-graphql"] | join(",")')
+          features=$(cargo "+$MSRV" metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default"] | join(",")')
           cargo "+$MSRV" check --lib --no-default-features --features "$features"
 
   doc:
@@ -516,14 +515,14 @@ jobs:
         if: matrix.target == 'i686-unknown-linux-gnu'
         run: cargo check --lib --features pyo3,pyo3/abi3-py311 --target i686-unknown-linux-gnu
 
-  # Nightly, and only here. `address` is the one sanitizer in the matrix; `ci/sanitizer.sh` says
-  # why the other three are not, and how to add them.
+  # Nightly, and only here. `ci/sanitizer.sh` runs `--all-features` ASan (covering `tests/pyo3.rs`
+  # without leak detection), plus `pyo3`-free ASan+LSan, MSan, and TSan legs.
   sanitizer:
     name: sanitizer
     strategy:
       fail-fast: false
       matrix:
-        san: [address]
+        san: [address, memory, thread]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
