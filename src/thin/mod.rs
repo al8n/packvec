@@ -319,7 +319,7 @@ impl<T, C: RefCount, A: Allocator> InitGuard<T, C, A> {
       "a thin vector block was published before it was full"
     );
     debug_assert_eq!(block_layout::<T, C, A>(self.len), Ok(self.layout));
-    let mut this = ManuallyDrop::new(self);
+    let this = ManuallyDrop::new(self);
     // SAFETY: `this.alloc` was initialized in `InitGuard::new` and `this` is wrapped in
     // `ManuallyDrop`, so `InitGuard::drop` will not run. `this.ptr` is aligned to
     // `max(align_of::<Header<C, A>>(), align_of::<T>())`, so offset 0 is properly aligned for
@@ -440,7 +440,8 @@ impl<T, A: Allocator> ThinRaw<T, A> {
       // avoids forming a `&Header<C, A>` over `count`.
       unsafe {
         let hdr = self.ptr.as_ptr().cast::<Header<C, A>>();
-        Some(&*(&raw const (*hdr).alloc))
+        let alloc = &raw const (*hdr).alloc;
+        Some(&*alloc)
       }
     }
   }
@@ -458,7 +459,8 @@ impl<T, A: Allocator> ThinRaw<T, A> {
       // alone, as `RefCount` requires.
       unsafe {
         let hdr = self.ptr.as_ptr().cast::<Header<C, A>>();
-        (&*(&raw const (*hdr).count)).get()
+        let count = &raw const (*hdr).count;
+        (*count).get()
       }
     }
   }
@@ -476,7 +478,8 @@ impl<T, A: Allocator> ThinRaw<T, A> {
     // field alone, as `RefCount` requires.
     unsafe {
       let hdr = self.ptr.as_ptr().cast::<Header<C, A>>();
-      (&*(&raw const (*hdr).count)).increment();
+      let count = &raw const (*hdr).count;
+      (*count).increment();
     }
     Self {
       ptr: self.ptr,
@@ -499,7 +502,11 @@ impl<T, A: Allocator> ThinRaw<T, A> {
       // which keeps the block alive until `decrement` releases it. From then on another holder may
       // free the block while `count` is still live. That is sound because `count` borrows the
       // count field alone, never the header's frozen `len` or `alloc`, as `RefCount` requires.
-      let count = unsafe { &*(&raw const (*ptr.as_ptr().cast::<Header<C, A>>()).count) };
+      let count = unsafe {
+        let hdr = ptr.as_ptr().cast::<Header<C, A>>();
+        let count = &raw const (*hdr).count;
+        &*count
+      };
       count.decrement()
     };
     if is_last {
@@ -707,7 +714,11 @@ impl<T, A: Allocator> ThinRaw<T, A> {
     }
     let elem_layout = AllocLayout::array::<T>(len).expect("allocated slice layout is valid");
     // SAFETY: Narrow borrow strictly to `alloc` while `hdr` is still live.
-    let Ok(new_buf) = (unsafe { &*(&raw const (*hdr).alloc) }).allocate(elem_layout) else {
+    let alloc = unsafe {
+      let alloc = &raw const (*hdr).alloc;
+      &*alloc
+    };
+    let Ok(new_buf) = alloc.allocate(elem_layout) else {
       return Err(());
     };
     let new_ptr = new_buf.cast::<T>().as_ptr();

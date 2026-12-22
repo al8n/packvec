@@ -227,7 +227,6 @@ impl CountingStats {
   }
 }
 
-#[derive(Debug)]
 struct CountingAlloc {
   payload: [u64; 4],
   stats: Arc<CountingStats>,
@@ -1171,7 +1170,7 @@ mod local_tests {
 
       // ZST with Drop + stateful Aligned64Alloc.
       static LOCAL_ZST_DROPS: AtomicUsize = AtomicUsize::new(0);
-      #[derive(Clone)]
+      #[derive(Clone, Debug)]
       struct LocalZstDrop;
       impl Drop for LocalZstDrop {
         fn drop(&mut self) {
