@@ -1211,18 +1211,9 @@ impl<T, A: Allocator> ThinVec<T, A> {
   /// allocation error handler. [`Self::try_from_iter_in`] returns an error instead.
   #[track_caller]
   pub fn from_iter_in<I: IntoIterator<Item = T>>(iter: I, alloc: A) -> Self {
-    let mut iter = iter.into_iter();
-    let Some(first) = iter.next() else {
-      drop(alloc);
-      return Self {
-        raw: ThinRaw::empty(),
-      };
-    };
-    let (lower, _) = iter.size_hint();
-    let mut vec = StdVec::with_capacity_in(lower.saturating_add(1), alloc);
-    vec.push(first);
-    vec.extend(iter);
-    Self::from(vec)
+    let mut values = StdVec::new_in(alloc);
+    values.extend(iter);
+    Self::from(values)
   }
 
   /// Moves the elements and allocator of a `std::vec::Vec<T, A>` into a tightly packed
@@ -1667,19 +1658,9 @@ impl<T, A: Allocator> LocalThinVec<T, A> {
   /// allocation error handler. [`Self::try_from_iter_in`] returns an error instead.
   #[track_caller]
   pub fn from_iter_in<I: IntoIterator<Item = T>>(iter: I, alloc: A) -> Self {
-    let mut iter = iter.into_iter();
-    let Some(first) = iter.next() else {
-      drop(alloc);
-      return Self {
-        raw: ThinRaw::empty(),
-        _local: PhantomData,
-      };
-    };
-    let (lower, _) = iter.size_hint();
-    let mut vec = StdVec::with_capacity_in(lower.saturating_add(1), alloc);
-    vec.push(first);
-    vec.extend(iter);
-    Self::from(vec)
+    let mut values = StdVec::new_in(alloc);
+    values.extend(iter);
+    Self::from(values)
   }
 
   /// Moves the elements and allocator of a `std::vec::Vec<T, A>` into a tightly packed
@@ -2035,7 +2016,8 @@ macro_rules! thin_conversions {
       #[inline]
       #[track_caller]
       fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        Self::from_iter_in(iter, std::alloc::Global)
+        let vec: StdVec<T> = iter.into_iter().collect();
+        Self::from(vec)
       }
     }
   };
