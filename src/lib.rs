@@ -23,6 +23,8 @@ extern crate std;
 
 #[cfg(feature = "arbitrary")]
 mod arbitrary;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod block;
 #[cfg(feature = "borsh")]
 mod borsh;
 pub mod buf;

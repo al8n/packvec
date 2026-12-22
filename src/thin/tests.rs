@@ -2,6 +2,8 @@ use super::*;
 use core::cmp::Ordering::Equal;
 #[cfg(any(feature = "std", feature = "alloc"))]
 use core::cmp::Ordering::{Greater, Less};
+#[cfg(packvec_atomic)]
+use core::sync::atomic::Ordering as AtomicOrdering;
 
 #[repr(align(64))]
 #[derive(Debug, Clone, PartialEq, Eq)]

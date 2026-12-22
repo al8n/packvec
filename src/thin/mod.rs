@@ -1,5 +1,3 @@
-#[cfg(all(packvec_atomic, not(feature = "extra-platforms")))]
-use core::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use core::{
   alloc::Allocator,
   borrow::Borrow,
@@ -13,20 +11,18 @@ use core::{
   slice,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
-use core::{
-  alloc::Layout as AllocLayout,
-  cell::Cell,
-  mem::{ManuallyDrop, MaybeUninit},
-  num::NonZeroUsize,
-};
-#[cfg(all(packvec_atomic, feature = "extra-platforms"))]
-use portable_atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use core::{alloc::Layout as AllocLayout, cell::Cell, mem::ManuallyDrop, num::NonZeroUsize};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::{boxed::Box, rc::Rc, vec::Vec as StdVec};
 
-#[cfg(any(feature = "std", feature = "alloc"))]
-use crate::error::TryReserveError;
+#[cfg(packvec_atomic)]
+use crate::block::AtomicUsize;
 use crate::layout::DefaultAlloc;
+#[cfg(any(feature = "std", feature = "alloc"))]
+use crate::{
+  block::{Count, Memory},
+  error::TryReserveError,
+};
 
 /// Tagged non-null sentinel representing an empty slice without heap allocation.
 ///
@@ -41,92 +37,12 @@ const _: () = {
   assert!(align_of::<usize>() >= 2);
 };
 
-/// The strong count at the start of a block's header: `AtomicUsize` for `ThinVec` and
-/// `Cell<usize>` for `LocalThinVec`.
+/// The start of a block. `count` is `AtomicUsize` for `ThinVec` and `Cell<usize>` for
+/// `LocalThinVec`.
 ///
-/// Every `&self` here must borrow the count field alone, as `&*(&raw const (*header).count)`, and
-/// never come from a `&Header<C, A>`. Once a decrement has released a reference, another holder
-/// may free the block at once, while that `&self` is still live, even inside `decrement`. That is
-/// sound only because both count types are interior-mutable: a shared reference to
-/// interior-mutable bytes is neither `dereferenceable` for the length of a call nor protected by
-/// the aliasing model, as for the count of `Arc` (rust-lang/rust#55005). A reference that covered
-/// the header's frozen `len` or `alloc` would be protected while passed to a call, and freeing the
-/// block under it is undefined behaviour.
-#[cfg(any(feature = "std", feature = "alloc"))]
-trait RefCount {
-  fn new(value: usize) -> Self;
-  fn get(&self) -> usize;
-  fn increment(&self);
-  /// Releases one strong reference and returns `true` if it was the last.
-  ///
-  /// When it returns `false`, another holder may already have freed the block, so an
-  /// implementation must not touch `self` after the read-modify-write that released the reference.
-  fn decrement(&self) -> bool;
-}
-
-#[cfg(packvec_atomic)]
-impl RefCount for AtomicUsize {
-  #[inline]
-  fn new(value: usize) -> Self {
-    AtomicUsize::new(value)
-  }
-
-  #[inline]
-  fn get(&self) -> usize {
-    self.load(AtomicOrdering::Acquire)
-  }
-
-  #[inline]
-  fn increment(&self) {
-    let old = self.fetch_add(1, AtomicOrdering::Relaxed);
-    if old > isize::MAX as usize {
-      refcount_overflow();
-    }
-  }
-
-  #[inline]
-  fn decrement(&self) -> bool {
-    if self.fetch_sub(1, AtomicOrdering::Release) != 1 {
-      // Another holder may free the block from here on, so `self` is not touched again.
-      false
-    } else {
-      // Expose the acquire synchronization to tools such as ThreadSanitizer.
-      self.load(AtomicOrdering::Acquire);
-      true
-    }
-  }
-}
-
-#[cfg(any(feature = "std", feature = "alloc"))]
-impl RefCount for Cell<usize> {
-  #[inline]
-  fn new(value: usize) -> Self {
-    Cell::new(value)
-  }
-
-  #[inline]
-  fn get(&self) -> usize {
-    self.get()
-  }
-
-  #[inline]
-  fn increment(&self) {
-    let old = self.get();
-    if old > isize::MAX as usize {
-      refcount_overflow();
-    }
-    self.set(old + 1);
-  }
-
-  #[inline]
-  fn decrement(&self) -> bool {
-    let old = self.get();
-    debug_assert!(old >= 1);
-    self.set(old - 1);
-    old == 1
-  }
-}
-
+/// No reference to a whole header is ever formed: another holder may free the block while a `&self`
+/// to the count is live, which [`Count`] allows for the count field alone. Each access goes through
+/// `&raw const (*header).field`.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[repr(C)]
 struct Header<C, A: Allocator> {
@@ -140,6 +56,10 @@ const _: () = {
   assert!(align_of::<Header<Cell<usize>, std::alloc::Global>>() >= 2);
   #[cfg(packvec_atomic)]
   assert!(align_of::<Header<AtomicUsize, std::alloc::Global>>() >= 2);
+  // The default allocator adds nothing to the count and the length.
+  assert!(size_of::<Header<Cell<usize>, std::alloc::Global>>() == 2 * size_of::<usize>());
+  #[cfg(packvec_atomic)]
+  assert!(size_of::<Header<AtomicUsize, std::alloc::Global>>() == 2 * size_of::<usize>());
 };
 
 /// Byte offset from the start of a heap block to the first `T` element.
@@ -193,19 +113,13 @@ fn block_layout<T, C, A: Allocator>(len: usize) -> Result<AllocLayout, TryReserv
 fn try_alloc_block<T, C, A: Allocator>(
   len: usize,
   alloc: &A,
-) -> Result<(NonNull<u8>, AllocLayout), TryReserveError> {
+) -> Result<Memory<'_, A>, TryReserveError> {
   const {
     assert!(align_of::<Header<C, A>>() >= 2);
   }
   let layout = block_layout::<T, C, A>(len)?;
   debug_assert!(layout.size() > 0);
-  let raw = alloc
-    .allocate(layout)
-    .map_err(|_| TryReserveError::AllocError)?;
-  let ptr = raw.cast::<u8>();
-  debug_assert_eq!(ptr.addr().get() & 1, 0);
-  debug_assert_ne!(ptr.addr(), NonZeroUsize::MIN);
-  Ok((ptr, layout))
+  Memory::allocate(alloc, layout).map_err(|_| TryReserveError::AllocError)
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -223,37 +137,6 @@ fn allocation_failed<T, C, A: Allocator>(len: usize, error: TryReserveError) -> 
   }
 }
 
-#[cfg(any(feature = "std", feature = "alloc"))]
-#[cold]
-#[inline(never)]
-extern "C" fn refcount_overflow() -> ! {
-  #[cfg(feature = "std")]
-  std::process::abort();
-  // A panic cannot unwind across this ABI, including in alloc-only builds.
-  #[cfg(not(feature = "std"))]
-  panic!("thin vector reference count overflow")
-}
-
-/// Frees a block through its owning allocator on scope exit, keeping `alloc` on the stack so
-/// `deallocate` never reads freed memory and still runs if element drops unwind.
-#[cfg(any(feature = "std", feature = "alloc"))]
-struct BlockDeallocGuard<A: Allocator> {
-  ptr: NonNull<u8>,
-  layout: AllocLayout,
-  alloc: A,
-}
-
-#[cfg(any(feature = "std", feature = "alloc"))]
-impl<A: Allocator> Drop for BlockDeallocGuard<A> {
-  #[inline]
-  fn drop(&mut self) {
-    // SAFETY: `self.ptr` was allocated by `self.alloc` with `self.layout` (`size > 0`), all
-    // payload values inside `self.ptr` have finished dropping (or unwound), no other handle or
-    // reference can access the allocation, and `self.alloc` lives on the stack.
-    unsafe { self.alloc.deallocate(self.ptr, self.layout) };
-  }
-}
-
 /// A block being filled. It owns the allocation, its allocator, and the elements written so far,
 /// and its drop drops those elements, frees the block through `alloc`, and drops `alloc`, so a
 /// panic while filling leaks nothing.
@@ -267,16 +150,18 @@ struct InitGuard<T, C, A: Allocator> {
   len: usize,
   /// The elements initialized so far, at the front of `data`; never more than `len`.
   written: usize,
-  /// Always initialized until consumed by `finish` or `Drop`.
-  alloc: MaybeUninit<A>,
+  /// The allocator that made the block at `ptr`.
+  alloc: A,
   _count: PhantomData<C>,
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<T, C: RefCount, A: Allocator> InitGuard<T, C, A> {
+impl<T, C: Count, A: Allocator> InitGuard<T, C, A> {
   fn new(len: usize, alloc: A) -> Result<Self, TryReserveError> {
     debug_assert!(len > 0);
-    let (ptr, layout) = try_alloc_block::<T, C, A>(len, &alloc)?;
+    let block = try_alloc_block::<T, C, A>(len, &alloc)?;
+    let layout = block.layout();
+    let ptr = block.into_ptr();
     // SAFETY: `data_offset::<T, C, A>()` lies within the allocated block (or at its end for ZSTs).
     let data = unsafe { ptr.as_ptr().byte_add(data_offset::<T, C, A>()).cast::<T>() };
     Ok(Self {
@@ -285,7 +170,7 @@ impl<T, C: RefCount, A: Allocator> InitGuard<T, C, A> {
       data,
       len,
       written: 0,
-      alloc: MaybeUninit::new(alloc),
+      alloc,
       _count: PhantomData,
     })
   }
@@ -320,14 +205,14 @@ impl<T, C: RefCount, A: Allocator> InitGuard<T, C, A> {
     );
     debug_assert_eq!(block_layout::<T, C, A>(self.len), Ok(self.layout));
     let this = ManuallyDrop::new(self);
-    // SAFETY: `this.alloc` was initialized in `InitGuard::new` and `this` is wrapped in
-    // `ManuallyDrop`, so `InitGuard::drop` will not run. `this.ptr` is aligned to
+    // SAFETY: `this` is a `ManuallyDrop`, so neither `InitGuard::drop` nor the drop of its fields
+    // runs, and this is the one read that moves `alloc` out. `this.ptr` is aligned to
     // `max(align_of::<Header<C, A>>(), align_of::<T>())`, so offset 0 is properly aligned for
     // `Header<C, A>` and disjoint from the elements. All `len` elements are initialized, and `len`
     // is the count the block was allocated for, from which the final drop recomputes the layout it
     // frees the block with.
     unsafe {
-      let alloc = this.alloc.assume_init_read();
+      let alloc = (&raw const this.alloc).read();
       this.ptr.as_ptr().cast::<Header<C, A>>().write(Header {
         count: C::new(1),
         len: this.len,
@@ -344,18 +229,13 @@ impl<T, C: RefCount, A: Allocator> InitGuard<T, C, A> {
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl<T, C, A: Allocator> Drop for InitGuard<T, C, A> {
   fn drop(&mut self) {
-    // SAFETY: `self.alloc` was initialized in `InitGuard::new`, and `finish` suppresses `Drop`
-    // via `ManuallyDrop`, so `assume_init_read` runs at most once on a live value.
-    let alloc = unsafe { self.alloc.assume_init_read() };
-    let _dealloc = BlockDeallocGuard {
-      ptr: self.ptr,
-      layout: self.layout,
-      alloc,
-    };
-    let slice = ptr::slice_from_raw_parts_mut(self.data, self.written);
-    // SAFETY: `self.data[..self.written]` are initialized `T` values, and `_dealloc`
-    // frees the heap block and drops `alloc` even if a `T::drop` unwinds.
-    unsafe { ptr::drop_in_place(slice) };
+    // SAFETY: `InitGuard::new` got the block at `self.ptr` from `self.alloc` with `self.layout`, and
+    // `finish`, which publishes the block, forgets the guard.
+    let _block = unsafe { Memory::adopt(self.ptr, self.layout, &self.alloc) };
+    let elements = ptr::slice_from_raw_parts_mut(self.data, self.written);
+    // SAFETY: `self.data[..self.written]` are initialized, and nothing uses them again. If a
+    // destructor unwinds, `_block` still frees the block, and `self.alloc` is dropped after it.
+    unsafe { ptr::drop_in_place(elements) };
   }
 }
 
@@ -450,13 +330,13 @@ impl<T, A: Allocator> ThinRaw<T, A> {
   ///
   /// If non-empty, `self.ptr` must point to a live block initialized with `Header<C, A>`.
   #[inline]
-  unsafe fn strong_count<C: RefCount>(&self) -> usize {
+  unsafe fn strong_count<C: Count>(&self) -> usize {
     if self.is_empty() {
       0
     } else {
       // SAFETY: Caller guarantees `self.ptr` points to a live `Header<C, A>`, which the strong
       // reference that `self` owns keeps alive during the read. The borrow covers the count field
-      // alone, as `RefCount` requires.
+      // alone, as `Count` requires.
       unsafe {
         let hdr = self.ptr.as_ptr().cast::<Header<C, A>>();
         let count = &raw const (*hdr).count;
@@ -469,13 +349,13 @@ impl<T, A: Allocator> ThinRaw<T, A> {
   ///
   /// If non-empty, `self.ptr` must point to a live block initialized with `Header<C, A>`.
   #[inline]
-  unsafe fn clone_with<C: RefCount>(&self) -> Self {
+  unsafe fn clone_with<C: Count>(&self) -> Self {
     if self.is_empty() {
       return Self::empty();
     }
     // SAFETY: Caller guarantees `self.ptr` points to a live `Header<C, A>`, which the strong
     // reference that `self` owns keeps alive during the increment. The borrow covers the count
-    // field alone, as `RefCount` requires.
+    // field alone, as `Count` requires.
     unsafe {
       let hdr = self.ptr.as_ptr().cast::<Header<C, A>>();
       let count = &raw const (*hdr).count;
@@ -492,7 +372,7 @@ impl<T, A: Allocator> ThinRaw<T, A> {
   /// `self` must own one strong reference to either `EMPTY_SENTINEL` or a live `Header<C, A>`
   /// block holding `T` elements, and `self` must not be used again after this call.
   #[inline]
-  unsafe fn drop_with<C: RefCount>(&mut self) {
+  unsafe fn drop_with<C: Count>(&mut self) {
     if self.is_empty() {
       return;
     }
@@ -501,7 +381,7 @@ impl<T, A: Allocator> ThinRaw<T, A> {
       // SAFETY: Caller guarantees `self` owns one strong reference to the `Header<C, A>` at `ptr`,
       // which keeps the block alive until `decrement` releases it. From then on another holder may
       // free the block while `count` is still live. That is sound because `count` borrows the
-      // count field alone, never the header's frozen `len` or `alloc`, as `RefCount` requires.
+      // count field alone, never the header's frozen `len` or `alloc`, as `Count` requires.
       let count = unsafe {
         let hdr = ptr.as_ptr().cast::<Header<C, A>>();
         let count = &raw const (*hdr).count;
@@ -530,26 +410,21 @@ impl<T, A: Allocator> ThinRaw<T, A> {
     // SAFETY: The caller guarantees a live, initialized block that nothing else references. The
     // header's `len` is the count the block was allocated for, the only value that
     // `InitGuard::finish` and `try_from_vec` write there, so `block_layout` recomputes the layout
-    // the block was allocated with. Moving `alloc` onto the stack into `BlockDeallocGuard` before
-    // dropping elements ensures `alloc` outlives `deallocate` even if an element destructor
-    // unwinds.
+    // the block was allocated with. `alloc` made the block. It is moved out of it here, once, so it
+    // is not in the memory it frees. `_block` borrows it, so on every way out, a destructor that
+    // unwinds included, the block is freed first and `alloc` is dropped after it.
     unsafe {
       let hdr = ptr.as_ptr().cast::<Header<C, A>>();
       let len = (&raw const (*hdr).len).read();
-      let alloc = (&raw const (*hdr).alloc).read();
       let layout = block_layout::<T, C, A>(len).expect("allocated block layout is valid");
-      let _dealloc = BlockDeallocGuard {
-        ptr: ptr.cast::<u8>(),
-        layout,
-        alloc,
-      };
       let data = ptr.as_ptr().byte_add(data_offset::<T, C, A>()).cast::<T>();
-      let slice = ptr::slice_from_raw_parts_mut(data, len);
-      ptr::drop_in_place(slice);
+      let alloc = (&raw const (*hdr).alloc).read();
+      let _block = Memory::adopt(ptr.cast(), layout, &alloc);
+      ptr::drop_in_place(ptr::slice_from_raw_parts_mut(data, len));
     }
   }
 
-  fn try_from_slice_in<C: RefCount>(values: &[T], alloc: A) -> Result<Self, TryReserveError>
+  fn try_from_slice_in<C: Count>(values: &[T], alloc: A) -> Result<Self, TryReserveError>
   where
     T: Clone,
   {
@@ -566,7 +441,7 @@ impl<T, A: Allocator> ThinRaw<T, A> {
     Ok(guard.finish())
   }
 
-  fn try_from_exact_iter_len_in<C: RefCount, I>(
+  fn try_from_exact_iter_len_in<C: Count, I>(
     mut iter: I,
     len: usize,
     alloc: A,
@@ -601,7 +476,7 @@ impl<T, A: Allocator> ThinRaw<T, A> {
     Ok(guard.finish())
   }
 
-  fn try_from_iter_in<C: RefCount, I: IntoIterator<Item = T>>(
+  fn try_from_iter_in<C: Count, I: IntoIterator<Item = T>>(
     iter: I,
     alloc: A,
   ) -> Result<Self, TryReserveError> {
@@ -641,16 +516,15 @@ impl<T, A: Allocator> ThinRaw<T, A> {
 
   /// Moves the elements and allocator of `values` into a new block, or hands `values` back
   /// unchanged with the reason the block could not be allocated.
-  fn try_from_vec<C: RefCount>(
-    values: StdVec<T, A>,
-  ) -> Result<Self, (StdVec<T, A>, TryReserveError)> {
+  fn try_from_vec<C: Count>(values: StdVec<T, A>) -> Result<Self, (StdVec<T, A>, TryReserveError)> {
     let len = values.len();
     if len == 0 {
       drop(values);
       return Ok(Self::empty());
     }
-    let (ptr, _layout) = match try_alloc_block::<T, C, A>(len, values.allocator()) {
-      Ok(block) => block,
+    let block = try_alloc_block::<T, C, A>(len, values.allocator()).map(Memory::into_ptr);
+    let ptr = match block {
+      Ok(ptr) => ptr,
       Err(error) => return Err((values, error)),
     };
     let (old_ptr, _old_len, old_cap, alloc) = values.into_raw_parts_with_allocator();
@@ -659,7 +533,9 @@ impl<T, A: Allocator> ThinRaw<T, A> {
     // initialized elements, which are moved bitwise into `data`. Dropping the length-0 `StdVec`
     // frees `old_ptr`'s buffer through `&alloc` (skipping deallocation for ZSTs and zero
     // capacity) without dropping the moved elements. Moving `alloc` into `Header<C, A>` pairs the
-    // new block with the exact allocator instance that allocated it.
+    // new block with the exact allocator instance that allocated it. `len` is the count the block
+    // was allocated for, from which the final drop recomputes the layout it frees the block with.
+    // Nothing here unwinds, so nothing has to free the block before its header is written.
     unsafe {
       let data = ptr.as_ptr().byte_add(data_offset::<T, C, A>()).cast::<T>();
       ptr::copy_nonoverlapping(old_ptr, data, len);
@@ -687,7 +563,7 @@ impl<T, A: Allocator> ThinRaw<T, A> {
   ///
   /// `self` must own one strong reference to either `EMPTY_SENTINEL` or a live `Header<C, A>`
   /// block holding `T` elements. On `Ok`, the caller must not run `drop_with` on `self`.
-  unsafe fn try_unwrap_into_vec<C: RefCount>(&self) -> Result<StdVec<T, A>, ()> {
+  unsafe fn try_unwrap_into_vec<C: Count>(&self) -> Result<StdVec<T, A>, ()> {
     if self.is_empty() {
       return Err(());
     }
