@@ -61,7 +61,7 @@ on:
       benches:
         description: 'Space-separated bench targets'
         required: false
-        default: 'budgets clone lazy_vec stages storage'
+        default: 'budgets clone lazy_vec stages storage thin'
         type: string
       control:
         description: "With base: run base, head and head again per round and target ('true' or 'false'), so that every A/B change has its own A/A band"
@@ -121,7 +121,7 @@ jobs:
   # ── bench-matrix: same-run ratios on five runner types ───────────────────────────────────────
   #
   # What it measures: the criterion bench targets named by `benches` (default: budgets, clone,
-  # lazy_vec, stages, storage) with the
+  # lazy_vec, stages, storage, thin) with the
   # settings the handoff uses (`--sample-size 60 --warm-up-time 0.25 --measurement-time 0.85
   # --nresamples 10000`), `rounds` times, on Linux x86_64, Linux ARM64, Windows x86_64, Windows
   # ARM64 and macOS (Apple silicon). Dispatch only:
