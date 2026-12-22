@@ -1340,6 +1340,75 @@ mod local_tests {
   }
 
   #[test]
+  fn a_panicking_element_in_an_unfinished_block_leaks_nothing() {
+    struct Bomb<'a> {
+      drops: &'a Cell<usize>,
+      panic: bool,
+    }
+    impl Drop for Bomb<'_> {
+      fn drop(&mut self) {
+        self.drops.set(self.drops.get() + 1);
+        if self.panic {
+          panic!("element drop panic");
+        }
+      }
+    }
+
+    // The third element is missing, so the block is given up with two elements in it.
+    let stats = CountingStats::new();
+    let drops = Cell::new(0);
+    let elements = Dishonest {
+      inner: (0..2).map(|i| Bomb {
+        drops: &drops,
+        panic: i == 1,
+      }),
+      len: 3,
+    };
+    let alloc = CountingAlloc::with_stats(&stats, 14);
+    let panic = catch_unwind(AssertUnwindSafe(|| {
+      LocalThinVec::try_from_exact_iter_in(elements, alloc)
+    }))
+    .err()
+    .unwrap();
+    assert_eq!(panic.downcast_ref::<&str>(), Some(&"element drop panic"));
+    assert_eq!(drops.get(), 2);
+    assert_eq!(stats.total_allocs(), 1);
+    assert_eq!(stats.drops(), 1);
+    stats.assert_clean();
+  }
+
+  #[test]
+  fn a_vector_over_a_unique_reference_or_a_box_is_adopted() {
+    let stats = CountingStats::new();
+
+    let mut arena = NoCloneAlloc::with_stats(&stats, 0xEE);
+    let mut values = std::vec::Vec::with_capacity_in(3, &mut arena);
+    values.push(1u32);
+    values.push(2);
+    values.push(3);
+    let thin = LocalThinVec::from(values);
+    assert_eq!(thin.as_slice(), &[1, 2, 3]);
+    assert_eq!(thin.allocator().unwrap().tag(), 0xEE);
+    drop(thin);
+    assert_eq!(stats.total_allocs(), 2);
+    drop(arena);
+    stats.assert_clean();
+
+    let boxed = Box::new(NoCloneAlloc::with_stats(&stats, 0xFF));
+    let mut values = std::vec::Vec::with_capacity_in(3, boxed);
+    values.push(4u32);
+    values.push(5);
+    values.push(6);
+    let thin = LocalThinVec::from(values);
+    assert_eq!(thin.as_slice(), &[4, 5, 6]);
+    assert_eq!(thin.allocator().unwrap().tag(), 0xFF);
+    drop(thin);
+    assert_eq!(stats.total_allocs(), 4);
+    assert_eq!(stats.drops(), 2);
+    stats.assert_clean();
+  }
+
+  #[test]
   fn local_cross_allocator_comparisons_covariance_and_integrations() {
     let stats = CountingStats::new();
     let a = LocalThinVec::from_slice_in(&[1u32, 2, 3], CountingAlloc::with_stats(&stats, 1));
