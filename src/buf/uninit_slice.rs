@@ -32,7 +32,8 @@ fn refused_range(range: impl RangeBounds<usize>, len: usize) -> RangeOutOfBounds
 ///
 /// The safety invariants of this wrapper are:
 ///
-///  1. Reading from an `UninitSlice` is undefined behavior.
+///  1. Reading an uninitialized byte of an `UninitSlice` is undefined behavior. Any byte may be
+///     uninitialized until an initialized one is written to it, and can be read back after that.
 ///  2. Writing uninitialized bytes to an `UninitSlice` is undefined behavior.
 ///
 /// The difference between `&mut UninitSlice` and `&mut [MaybeUninit<u8>]` is
@@ -329,8 +330,9 @@ impl UninitSlice {
   ///
   /// # Safety
   ///
-  /// The caller **must not** read from the referenced memory and **must not**
-  /// write **uninitialized** bytes to the slice either.
+  /// The caller **must not** read a byte that may still be uninitialized, and **must not** write
+  /// **uninitialized** bytes to the slice either. A byte that the caller has written may be read
+  /// back.
   ///
   /// # Examples
   ///
@@ -350,9 +352,10 @@ impl UninitSlice {
   ///
   /// # Safety
   ///
-  /// The caller **must not** read from the referenced memory and **must not** write
-  /// **uninitialized** bytes to the slice either. This is because `BufMut` implementation
-  /// that created the `UninitSlice` knows which parts are initialized. Writing uninitialized
+  /// The caller **must not** read a byte that may still be uninitialized, and **must not** write
+  /// **uninitialized** bytes to the slice either. A byte that the caller has written may be read
+  /// back. This is because the `BufMut` implementation that created the `UninitSlice` knows which
+  /// parts are initialized, and the caller knows only what it wrote. Writing uninitialized
   /// bytes to the slice may cause the `BufMut` to read those bytes and trigger undefined
   /// behavior.
   ///
