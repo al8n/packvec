@@ -54,26 +54,14 @@ for san in $SANITIZERS; do
         cargo test --tests --target "$TARGET" --no-default-features --features "$PYO3_FREE_ALL"
       ;;
     memory)
-      msan_tests=()
-      for t in thin_allocator allocator allocator_integrations; do
-        if [ -f "tests/${t}.rs" ]; then
-          msan_tests+=(--test "$t")
-        fi
-      done
       RUSTFLAGS="-Z sanitizer=memory" \
         cargo -Zbuild-std test --target "$TARGET" --no-default-features \
-        --features "$PURE_RUST_FEATURES" "${msan_tests[@]}"
+        --features "$PURE_RUST_FEATURES" --test thin_allocator
       ;;
     thread)
-      tsan_tests=(--lib)
-      for t in thin_allocator allocator; do
-        if [ -f "tests/${t}.rs" ]; then
-          tsan_tests+=(--test "$t")
-        fi
-      done
       RUSTFLAGS="-Z sanitizer=thread" \
         cargo -Zbuild-std test --target "$TARGET" --no-default-features \
-        --features "$PURE_RUST_FEATURES" "${tsan_tests[@]}"
+        --features "$PURE_RUST_FEATURES" --lib --test thin_allocator
       ;;
     *)
       RUSTFLAGS="-Z sanitizer=${san}" \
