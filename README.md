@@ -95,7 +95,7 @@ assert_eq!(frame.remaining(), 4);
 | `VecMut<T, S>` / `VecMutN<T, N>` | Inline, then a growable vector window | Yes | Mutable buffer |
 | `Bytes` / `BytesMut` (`BytesN`, `BytesMutN`) | The `u8` aliases at the default budget | No / Yes | `bytes` look-alikes |
 | `Utf8Vec<S>` / `Utf8VecMut<S>` | UTF-8 wrappers over the byte handles | No / Yes | `Utf8Bytes`, `Utf8BytesMut` (`Utf8BytesN`, `Utf8BytesMutN`) |
-| `LocalVec<T, S>` / `LocalVecN<T, N>` | `Rc`-backed or single-threaded owner | No | Thread-local shared view (`alloc`/`std`) |
+| `LocalVec<T, S>` / `LocalVecN<T, N>` | `Rc`, vector or single-threaded owner | No | Thread-local shared view (`alloc`/`std`) |
 | `ThinVec<T>` / `LocalThinVec<T>` | One word, reference-counted | No | Thin shared slice |
 
 `error` holds the errors of the `try_*` operations. Static constructors, `len`
@@ -195,8 +195,8 @@ impl InlineSize for CustomSize {}
   `memmap2::Mmap` alive. With `bytemuck` or `zerocopy`, `try_from_bytemuck_owner`
   and `try_from_zerocopy_owner` reinterpret a byte owner and return a
   `ByteOwnerError` that hands it back.
-- `LocalVec<T>` is the single-threaded form: it adopts an `Rc<[T]>` or any
-  `AsRef<[T]> + 'static` owner with no `Send` or `Sync` bound, needs only
+- `LocalVec<T>` is the single-threaded form: it adopts an `Rc<[T]>`, a
+  `std::vec::Vec<T>` or any `AsRef<[T]> + 'static` owner with no `Send` or `Sync` bound, needs only
   `alloc` or `std` (no atomics), and `try_into_original_rc` recovers the `Rc`.
 - `is_unique` reports whether the window can become mutable without copying;
   `try_into_mut` returns the handle when it is shared, static or custom-owned;

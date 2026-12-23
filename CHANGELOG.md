@@ -42,6 +42,11 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 - `from_owner_in`, `try_from_owner_in`, `try_from_bytemuck_owner_in` and `try_from_zerocopy_owner_in`
   keep an owner in a block from the allocator that is passed. `ByteOwnerErrorKind` gains
   `AllocError`, which the forms without an allocator return as well.
+- `LocalVec<T, S, A>`, and with it `LocalVecN`, takes an allocator `A`, which lives in the heap block of
+  the owner. New are `from_owner_in`, `try_from_owner_in`, `try_from_bytemuck_owner_in`,
+  `try_from_zerocopy_owner_in` and `allocator()`, which is `None` over an `Rc<[T]>`.
+- `LocalVec::try_from_vec` keeps a `std::vec::Vec<T, A>` without copying an element, also one over a
+  borrowed arena, which no `'static` owner can hold.
 - `try_freeze` and `try_freeze_shared` of `VecMut` and `Utf8VecMut` return a `ConversionError`. **This
   breaks code that used the buffer in `Err`:** `into_value()` gives it.
 - `ConversionError<V>` and `ConversionErrorKind`: a conversion that was not made gives the value back
