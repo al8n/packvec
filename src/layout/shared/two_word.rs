@@ -147,7 +147,9 @@ impl<T, S: InlineSize> Layout<T, S> {
   // alone: returning the handle sent the exact path's handle through the
   // call's return slot, a store and a reload, where both paths build it
   // in registers. It is null where the header was refused, and `values` is then as it was.
-  // Otherwise `values` is given up.
+  // Otherwise `values` is given up. The vector goes by reference, so that a refusal has a place to
+  // put it back beside that one word: a vector passed by value is three words, which the call passes
+  // by their address too.
   #[inline(never)]
   fn two_word_spare<A: Allocator>(values: &mut ManuallyDrop<StdVec<T, A>>) -> *mut () {
     // SAFETY: The caller reads `values` again only where this puts the vector back.

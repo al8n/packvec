@@ -1287,6 +1287,24 @@ mod vectors {
     let place = std::ptr::from_ref(found).addr();
     assert!((block..block + 100 + 100).contains(&place));
     drop(copy);
+
+    // An exact vector has no room for the block, which then lies outside of its buffer.
+    let mut values = Vec::with_capacity_in(100, book.ledger());
+    values.extend([1u8; 100]);
+    let id = values.allocator().id();
+    let handles = [
+      Bytes::try_from_vec(values.clone()).unwrap(),
+      Bytes::try_from_vec(values).unwrap(),
+    ];
+    for handle in &handles {
+      let found = handle.allocator().unwrap();
+      assert_eq!(book.maker(handle.as_slice().as_ptr()), Some(found.id()));
+      let block = handle.as_slice().as_ptr().addr();
+      let place = std::ptr::from_ref(found).addr();
+      assert!(!(block..block + 100).contains(&place));
+    }
+    assert_eq!(handles[1].allocator().unwrap().id(), id);
+    drop(handles);
     book.check();
   }
 
