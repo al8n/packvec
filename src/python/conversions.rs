@@ -46,13 +46,8 @@ pub(crate) fn extract_vec_u8<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResult<
       }
       let limit = Vec::<u8, S>::copy_limit();
       let copy = super::bounded_copy(slice, limit)?;
-      return Vec::<u8, S>::try_from_vec(copy).map_err(|error| {
-        TryPutError {
-          requested: error.unfit().len(),
-          available: limit,
-        }
-        .into()
-      });
+      return Vec::<u8, S>::try_from_vec(copy)
+        .map_err(|error| error.into_reserve_error(limit).into());
     }
     #[cfg(not(packvec_atomic))]
     {
@@ -81,13 +76,8 @@ pub(crate) fn extract_vec_u8<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResult<
     #[cfg(packvec_atomic)]
     {
       let copy = super::bounded_copy(inner.as_slice(), limit)?;
-      return Vec::<u8, S>::try_from_vec(copy).map_err(|error| {
-        TryPutError {
-          requested: error.unfit().len(),
-          available: limit,
-        }
-        .into()
-      });
+      return Vec::<u8, S>::try_from_vec(copy)
+        .map_err(|error| error.into_reserve_error(limit).into());
     }
     #[cfg(not(packvec_atomic))]
     {
@@ -111,13 +101,7 @@ pub(crate) fn extract_vec_u8<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResult<
   }
   #[cfg(packvec_atomic)]
   {
-    Vec::<u8, S>::try_from_vec(snapshot).map_err(|error| {
-      TryPutError {
-        requested: error.unfit().len(),
-        available: limit,
-      }
-      .into()
-    })
+    Vec::<u8, S>::try_from_vec(snapshot).map_err(|error| error.into_reserve_error(limit).into())
   }
   #[cfg(not(packvec_atomic))]
   {
@@ -156,13 +140,8 @@ pub(crate) fn extract_vec_mut_u8<S: WritableSize<u8>>(
   }
   #[cfg(any(feature = "std", feature = "alloc"))]
   if VecMut::<u8, S>::GROWS && snapshot.len() > VecMut::<u8, S>::INLINE_CAPACITY {
-    return VecMut::<u8, S>::try_from_vec(snapshot).map_err(|error| {
-      TryReserveError::Bounded(TryPutError {
-        requested: error.unfit().len(),
-        available: max_len,
-      })
-      .into()
-    });
+    return VecMut::<u8, S>::try_from_vec(snapshot)
+      .map_err(|error| error.into_reserve_error(max_len).into());
   }
   VecMut::<u8, S>::try_copy_from_slice(&snapshot).map_err(Into::into)
 }

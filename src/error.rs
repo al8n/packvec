@@ -749,6 +749,24 @@ impl<V> ConversionError<V> {
   }
 }
 
+#[cfg(any(
+  all(feature = "pyo3", feature = "std"),
+  all(feature = "wasm", packvec_atomic)
+))]
+impl ConversionError<std::vec::Vec<u8>> {
+  /// Why a vector was not taken over, for Python and JavaScript, which have an error for refused
+  /// memory. `available` is the longest one that the handle takes.
+  pub(crate) fn into_reserve_error(self, available: usize) -> TryReserveError {
+    match self.kind() {
+      ConversionErrorKind::AllocError => TryReserveError::AllocError,
+      ConversionErrorKind::Unrepresentable => TryReserveError::Bounded(TryPutError {
+        requested: self.value.len(),
+        available,
+      }),
+    }
+  }
+}
+
 impl<V> fmt::Debug for ConversionError<V> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("ConversionError")

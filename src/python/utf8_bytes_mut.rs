@@ -15,7 +15,9 @@ use super::{
   py_readable_buffer_snapshot_bounded, py_result, py_str_contains, py_str_getitem, py_str_repr,
   py_str_richcmp, read_utf8_buf, read_utf8_buf_width, validate_utf8_advance,
 };
-use crate::{Buf, BytesMut, TryPutError, TryReserveError, Utf8Bytes, Utf8BytesMut};
+use crate::{
+  Buf, BytesMut, ConversionErrorKind, TryPutError, TryReserveError, Utf8Bytes, Utf8BytesMut,
+};
 
 #[derive(Debug)]
 #[pyclass]
@@ -607,16 +609,23 @@ impl PyUtf8BytesMut {
   ///     Utf8Bytes: The frozen contents.
   ///
   /// Raises:
-  ///     BufferError: If the contents cannot be frozen or copied; the string is then left as it
-  ///         was.
+  ///     BufferError: If the contents cannot be frozen or copied.
+  ///     MemoryError: If the requested allocation cannot be satisfied.
+  ///
+  /// The string is then left as it was.
   #[pyo3(name = "freeze")]
   fn py_freeze(&mut self, py: Python<'_>) -> PyResult<Py<PySharedUtf8Bytes>> {
     py_result(py, || {
       let taken = core::mem::take(&mut self.inner);
       match taken.try_freeze() {
         Ok(frozen) => Ok(PySharedUtf8Bytes::new(frozen)),
+        // The copy below would ask for more than what was just refused.
+        Err(error) if error.kind() == ConversionErrorKind::AllocError => {
+          self.inner = error.into_value();
+          Err(TryReserveError::AllocError.into())
+        }
         Err(error) => {
-          let unfrozen = error.unfit();
+          let unfrozen = error.into_value();
           match Utf8Bytes::try_copy_from_str(unfrozen.as_str()) {
             Ok(copied) => Ok(PySharedUtf8Bytes::new(copied)),
             Err(err) => {

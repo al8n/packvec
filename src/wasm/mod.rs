@@ -1151,12 +1151,7 @@ fn vec_from_uint8_span<S: WritableSize<u8>>(
     }
     buf.resize(len, 0);
     source.copy_to(&mut buf);
-    Vec::<u8, S>::try_from_vec(buf).map_err(|error| {
-      TryReserveError::Bounded(TryPutError {
-        requested: error.unfit().len(),
-        available,
-      })
-    })
+    Vec::<u8, S>::try_from_vec(buf).map_err(|error| error.into_reserve_error(available))
   }
   #[cfg(not(packvec_atomic))]
   {
