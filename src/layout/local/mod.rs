@@ -396,7 +396,7 @@ impl<T, S: InlineSize, A: Allocator> LocalVec<T, S, A> {
   /// The last handle drops the elements and frees both.
   ///
   /// Unlike an owner, the vector need not be `'static`, so this is how a `LocalVec` holds the elements
-  /// of a borrowed arena. [`VecMut::into_vec`](crate::VecMut::into_vec) before it turns a buffer into
+  /// of a borrowed arena. `into_vec` of a [`VecMut`](crate::VecMut) before it turns a buffer into
   /// a `LocalVec`, without a copy if the buffer is unique.
   ///
   /// ```
