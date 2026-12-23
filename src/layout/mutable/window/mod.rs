@@ -573,6 +573,27 @@ impl<T, A: Allocator> Window<T, A> {
     unsafe { ptr::copy_nonoverlapping(self.ptr(self.start), buffer.base.as_ptr(), len) };
   }
 
+  // Ends this window at `at`, counted from its start, and returns the window from there on, over the
+  // same buffer. `buffer` is a reference to it of the new window's own, and `at` is at most the
+  // capacity.
+  #[cfg(packvec_atomic)]
+  #[inline(always)]
+  fn cut(&mut self, at: usize, buffer: Buffer<T, A>) -> Self {
+    debug_assert!(at <= self.capacity());
+    let boundary = self.start + at;
+    let part = Self {
+      buffer,
+      owned_start: boundary,
+      start: boundary,
+      end: self.end.max(boundary),
+      limit: self.limit,
+      element: PhantomData,
+    };
+    self.end = self.end.min(boundary);
+    self.limit = boundary;
+    part
+  }
+
   #[cfg(packvec_atomic)]
   pub(super) fn try_unsplit(&mut self, other: &mut Self) -> bool {
     let (Buffer::Shared(left), Buffer::Shared(right)) = (&self.buffer, &other.buffer) else {
@@ -730,6 +751,128 @@ impl<T, A: Allocator> WindowBlock<T, A> {
       window
     };
     OwnedWindow { window, alloc }
+  }
+}
+
+/// What [`WindowBlock::split`] answers: the block of the elements before the boundary, the block of
+/// those from it, and the allocator that made the second one.
+pub(super) type Halves<T, A> = (NonNull<WindowBlock<T, A>>, NonNull<WindowBlock<T, A>>, A);
+
+impl<T, A: Allocator + Clone> WindowBlock<T, A> {
+  /// Splits the window in `block` at `at`, counted from its start. Two windows then share the
+  /// buffer.
+  ///
+  /// `front` belongs beside `*alloc` as this leaves it, and `rest` beside the returned clone: each is
+  /// the allocator that made the block. Whoever gives `front` away gives `*alloc` with it.
+  ///
+  /// A clone of an allocator may be another allocator, so the one that made a block stays with that
+  /// block, and a clone serves new blocks alone:
+  ///
+  /// - The first split of a buffer makes two blocks, each from a clone of its own. The window moves
+  ///   into `front`. `block`, which it left, becomes the [`Shared`] record of the buffer, and takes
+  ///   the original allocator, which made both the buffer and this block. The clone that made
+  ///   `front` takes its place in `*alloc`.
+  /// - A later split makes `rest` alone. `front` is `block`, and `*alloc` stays.
+  ///
+  /// The clones and the requests come first, while the window is whole. If one of them unwinds,
+  /// nothing has changed. After them nothing can fail.
+  ///
+  /// It is out of line, and generic over neither the budget nor the public form. For the default
+  /// allocator it returns two words in registers.
+  ///
+  /// # Safety
+  ///
+  /// `block` holds a window that the caller owns alone, `alloc` is the allocator beside it, and `at`
+  /// is at most the window's capacity. The caller goes on with the three that this returns, and does
+  /// not use `block` again.
+  #[cfg(packvec_atomic)]
+  #[inline(never)]
+  pub(super) unsafe fn split(block: NonNull<Self>, alloc: &mut A, at: usize) -> Halves<T, A> {
+    let rest_alloc = alloc.clone();
+    let rest = match Self::reserve(&rest_alloc) {
+      Ok(memory) => memory,
+      Err(refused) => refused.end(),
+    };
+    let window = block.as_ptr().cast::<Window<T, A>>();
+    // SAFETY: The caller's: `block` holds a window.
+    let (front, shared) = match unsafe { &(*window).buffer } {
+      Buffer::Exclusive(Allocation { base, capacity }) => {
+        let allocation = Allocation {
+          base: *base,
+          capacity: *capacity,
+        };
+        let front_alloc = alloc.clone();
+        let front = match Self::reserve(&front_alloc) {
+          Ok(memory) => memory.into_ptr(),
+          Err(refused) => refused.end(),
+        };
+        // SAFETY: Nothing below unwinds. The window is read out of its block before the record is
+        // written over it, and its bit copy of the buffer is overwritten, not dropped: neither has a
+        // destructor. The union gives the record room. `front` is fresh memory for a block. The
+        // record's allocator made the buffer and the block that holds the record.
+        unsafe {
+          let mut moved = window.read();
+          moved.buffer = Buffer::Shared(block);
+          let front = Self::fill(front, moved);
+          block.as_ptr().cast::<Shared<T, A>>().write(Shared {
+            strong: Count::new(2),
+            allocation,
+            alloc: mem::replace(alloc, front_alloc),
+          });
+          (front, block)
+        }
+      }
+      Buffer::Shared(shared) => {
+        // SAFETY: This window's reference keeps the record alive. The borrow covers the count alone.
+        unsafe {
+          let strong = &raw const (*shared.as_ptr().cast::<Shared<T, A>>()).strong;
+          (*strong).increment();
+        }
+        (block, *shared)
+      }
+    };
+    // SAFETY: `front` holds this window, which nothing else reaches, and `rest` is fresh memory for a
+    // block. The two windows cover disjoint ranges of the buffer, and there are references for both.
+    unsafe {
+      let window = &mut *front.as_ptr().cast::<Window<T, A>>();
+      let part = window.cut(at, Buffer::Shared(shared));
+      (front, Self::fill(rest.into_ptr(), part), rest_alloc)
+    }
+  }
+
+  /// As above. Without a shared buffer the elements from the boundary move into a buffer of their
+  /// own, which comes from the same clone as its block. `front` is `block`, and `*alloc` stays.
+  ///
+  /// # Safety
+  ///
+  /// As above.
+  #[cfg(not(packvec_atomic))]
+  #[inline(never)]
+  pub(super) unsafe fn split(block: NonNull<Self>, alloc: &mut A, at: usize) -> Halves<T, A> {
+    let rest_alloc = alloc.clone();
+    // SAFETY: The caller's: `block` holds a window that the caller owns alone.
+    let window = unsafe { &mut *block.as_ptr().cast::<Window<T, A>>() };
+    let boundary = window.start + at;
+    let len = window.end.saturating_sub(boundary);
+    let capacity = window.limit - boundary;
+    let elements = window.ptr(boundary).cast_const();
+    // SAFETY: The closure moves the `len` elements from the boundary on into a new buffer with room
+    // for them. It runs last, and this window gives them up right after.
+    let made = unsafe {
+      Self::make(&rest_alloc, capacity, len, |data| {
+        ptr::copy_nonoverlapping(elements, data, len)
+      })
+    };
+    let rest = match made {
+      Ok(rest) => rest,
+      Err(refused) => refused.end(),
+    };
+    window.end = window.end.min(boundary);
+    window.limit = boundary;
+    // SAFETY: A new block, which holds a window. The buffer of a zero-sized element has more room
+    // than this part of the old one had.
+    unsafe { (*rest.as_ptr().cast::<Window<T, A>>()).limit = capacity };
+    (block, rest, rest_alloc)
   }
 }
 

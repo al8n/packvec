@@ -231,6 +231,21 @@ impl<T, S: InlineSize> Layout<T, S> {
     unsafe { layout.assume_init() }
   }
 
+  // Points a heap handle to another block, in one store.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[inline(always)]
+  fn set_block<A: Allocator>(&mut self, block: NonNull<WindowBlock<T, A>>) {
+    debug_assert!(Self::FITS_WINDOW && self.tag == HEAP);
+    // SAFETY: The payload's first word holds the pointer of a heap handle, as `heap` wrote it.
+    unsafe {
+      self
+        .payload
+        .as_mut_ptr()
+        .cast::<NonNull<WindowBlock<T, A>>>()
+        .write(block)
+    };
+  }
+
   fn writable_range(&self) -> Range<usize> {
     if self.tag == EMPTY_WITHOUT_COPY {
       0..0
@@ -1199,6 +1214,193 @@ impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
       values.set_len(len);
     }
     values
+  }
+}
+
+impl<T, S: InlineSize, A: Allocator + Clone> VecMut<T, S, A> {
+  /// Splits at an index relative to the current start, including in spare capacity.
+  /// The left view gets capacity `at`. The returned view gets the remaining space.
+  /// Inline splits move elements between handles. Heap splits share disjoint ranges when the
+  /// target supports shared allocation ownership, and move the suffix otherwise.
+  ///
+  /// Each half has an allocator of its own from then on: the returned view gets a clone of this
+  /// buffer's. The heap storage that they share stays with the allocator that made it, and goes back
+  /// to it when the last half is gone.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `at` exceeds the current capacity. [`Self::try_split_off`]
+  /// returns an error instead.
+  #[must_use]
+  #[track_caller]
+  pub fn split_off(&mut self, at: usize) -> Self {
+    assert!(at <= self.capacity(), "split_off past capacity");
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    if let Some((rest, alloc)) = self.split_off_heap(at) {
+      return Self::from_block(rest, alloc);
+    }
+    self.split_off_inline(at)
+  }
+
+  /// Splits at an index relative to the current start, as [`Self::split_off`]
+  /// does, or returns an error where it panics.
+  pub fn try_split_off(&mut self, at: usize) -> Result<Self, OutOfBounds> {
+    let capacity = self.capacity();
+    if at > capacity {
+      return Err(OutOfBounds::new(at, capacity));
+    }
+    // Each arm returns the result itself: the heap arm from words in
+    // registers, the inline arms through one call that returns it. A wrap
+    // around a call that returns the handle would take the handle apart.
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    if let Some((rest, alloc)) = self.split_off_heap(at) {
+      return Ok(Self::from_block(rest, alloc));
+    }
+    self.try_split_off_inline(at)
+  }
+
+  // split_off's heap arm, for `at` within the capacity: the block of the rest and the allocator that
+  // made it, or `None` with nothing changed when the storage is inline.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[inline(always)]
+  fn split_off_heap(&mut self, at: usize) -> Option<(NonNull<WindowBlock<T, A>>, A)> {
+    debug_assert!(at <= self.capacity());
+    let (layout, alloc) = self.storage.parts_mut();
+    let block = layout.block_ptr::<A>()?;
+    // SAFETY: The block is this handle's, `alloc` is beside it, and `at` is within the capacity.
+    let (front, rest, clone) = unsafe { WindowBlock::split(block, alloc, at) };
+    // `front` stays here, beside `alloc` as the split left it.
+    layout.set_block(front);
+    Some((rest, clone))
+  }
+
+  // The inline arms of split_off, out of line, one wrapper per form, so that
+  // each form reaches them in one call. Left in the public methods, they
+  // share a handle temporary with the heap arm and take its words apart.
+  #[inline(never)]
+  fn split_off_inline(&mut self, at: usize) -> Self {
+    self.split_inline(at)
+  }
+
+  #[inline(never)]
+  fn try_split_off_inline(&mut self, at: usize) -> Result<Self, OutOfBounds> {
+    Ok(self.split_inline(at))
+  }
+
+  // The inline arms of split_off. `at` is at most the capacity, and the
+  // buffer has no heap window.
+  #[inline(always)]
+  fn split_inline(&mut self, at: usize) -> Self {
+    let (layout, alloc) = self.storage.parts_mut();
+    let alloc = alloc.clone();
+    if layout.tag == EMPTY_WITHOUT_COPY {
+      return Self::unproven_empty_in(alloc);
+    }
+    let range = layout.inline_range();
+    let boundary = range.start + at;
+    let mut right = Layout::empty_inline();
+    let suffix = range.end.saturating_sub(boundary);
+    // SAFETY: The suffix, if present, is initialized. The fresh handle has
+    // disjoint storage; we retire these slots from the left before returning.
+    unsafe {
+      ptr::copy_nonoverlapping(
+        layout.inline_ptr(boundary),
+        right.inline_ptr(boundary),
+        suffix,
+      )
+    };
+    right.set_range(boundary..boundary + suffix);
+    // Each inline handle has its own payload. Right-align the left capacity
+    // so its implicit end-of-capacity is exactly the split boundary.
+    layout.move_inline(
+      range.start,
+      Layout::<T, S>::INLINE_CAPACITY - at,
+      range.len().min(at),
+    );
+    Self::wrap(right, alloc)
+  }
+
+  /// Removes and returns the first `at` initialized elements.
+  ///
+  /// The returned view takes this buffer's allocator, or a clone of it. This buffer goes on with a new
+  /// clone, which [`Self::allocator`] returns from then on. The heap storage that the two share stays
+  /// with the allocator that made it.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `at` exceeds the current length. [`Self::try_split_to`]
+  /// returns an error instead.
+  #[must_use]
+  #[track_caller]
+  pub fn split_to(&mut self, at: usize) -> Self {
+    if at > self.len() {
+      split_to_past_end();
+    }
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    if let Some((front, alloc)) = self.split_to_heap(at) {
+      return Self::from_block(front, alloc);
+    }
+    self.split_to_inline(at)
+  }
+
+  /// Removes and returns the first `at` initialized elements, as
+  /// [`Self::split_to`] does.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`OutOfBounds`] if `at` exceeds the current length, and leaves
+  /// the buffer unchanged.
+  pub fn try_split_to(&mut self, at: usize) -> Result<Self, OutOfBounds> {
+    let len = self.len();
+    if at > len {
+      return Err(OutOfBounds::new(at, len));
+    }
+    // Each arm returns the result itself, as in try_split_off.
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    if let Some((front, alloc)) = self.split_to_heap(at) {
+      return Ok(Self::from_block(front, alloc));
+    }
+    self.try_split_to_inline(at)
+  }
+
+  // split_to's heap arm, for `at` within the length: the block of the front and the allocator that
+  // made it, or `None` with nothing changed when the storage is inline.
+  //
+  // Two whole handles change places here, as `mem::replace(self, rest)` would change them: the front
+  // leaves with its block and with the allocator beside it, which made that block, and this handle
+  // goes on with the other block and the clone that made that one. Were the allocators to stay
+  // where they are, each half would free the other's block.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[inline(always)]
+  fn split_to_heap(&mut self, at: usize) -> Option<(NonNull<WindowBlock<T, A>>, A)> {
+    debug_assert!(at <= self.len());
+    let (layout, alloc) = self.storage.parts_mut();
+    let block = layout.block_ptr::<A>()?;
+    // SAFETY: The block is this handle's, `alloc` is beside it, and `at` is within the length, which
+    // the capacity covers.
+    let (front, rest, clone) = unsafe { WindowBlock::split(block, alloc, at) };
+    *layout = Layout::heap(rest);
+    Some((front, mem::replace(alloc, clone)))
+  }
+
+  // The inline arms of split_to, one wrapper per form, as for split_off.
+  #[inline(never)]
+  fn split_to_inline(&mut self, at: usize) -> Self {
+    let right = self.split_inline(at);
+    mem::replace(self, right)
+  }
+
+  #[inline(never)]
+  fn try_split_to_inline(&mut self, at: usize) -> Result<Self, OutOfBounds> {
+    let right = self.split_inline(at);
+    Ok(mem::replace(self, right))
+  }
+
+  /// Removes and returns the initialized elements, leaving the spare capacity here. The allocators go
+  /// as in [`Self::split_to`].
+  #[must_use]
+  pub fn split(&mut self) -> Self {
+    self.split_to(self.len())
   }
 }
 
