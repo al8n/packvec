@@ -1,11 +1,11 @@
 use super::{DEFAULT_ALLOC, DefaultAlloc, InlineSize, Layout};
-#[cfg(any(feature = "std", feature = "alloc"))]
-use crate::error::ConversionError;
 use crate::{
   Vec, VecMut,
   error::{ByteEditError, OutOfBounds, TryPutError, TryReserveError, Utf8FormatError},
   try_checked_range,
 };
+#[cfg(any(feature = "std", feature = "alloc"))]
+use crate::{block::Memory, error::ConversionError};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use core::mem::ManuallyDrop;
 use core::{
@@ -1175,14 +1175,13 @@ impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
     if !Layout::<T, S>::FITS_WINDOW {
       return Err(ConversionError::unrepresentable(values));
     }
-    let memory = match WindowBlock::<T, A>::reserve(values.allocator()) {
-      Ok(memory) => memory.into_ptr(),
-      Err(_) => {
-        return Err(ConversionError::refused(
-          values,
-          WindowBlock::<T, A>::LAYOUT,
-        ));
-      }
+    // The block as a pointer alone: a `Memory` would borrow the vector that the refusal gives back.
+    let memory = WindowBlock::<T, A>::reserve(values.allocator()).map(Memory::into_ptr);
+    let Ok(memory) = memory else {
+      return Err(ConversionError::refused(
+        values,
+        WindowBlock::<T, A>::LAYOUT,
+      ));
     };
     let (window, alloc) = Window::from_vec(values);
     // SAFETY: Fresh memory for a block.
