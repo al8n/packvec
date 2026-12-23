@@ -504,7 +504,7 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
   ///
   /// `None` means that the handle has no block, and so belongs to no allocator: its elements are
   /// inline or static, or it is empty. An `Arc` that was adopted is std's block, and `None` as well.
-  /// So this is no source for the allocator that [`Self::try_into_mut_in`] asks for, which is needed
+  /// So this is no source for the allocator that `try_into_mut_in` asks for, which is needed
   /// exactly where there is none here.
   pub fn allocator(&self) -> Option<&A> {
     if self.layout.is_inline() {
