@@ -47,6 +47,14 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   `try_from_zerocopy_owner_in` and `allocator()`, which is `None` over an `Rc<[T]>`.
 - `LocalVec::try_from_vec` keeps a `std::vec::Vec<T, A>` without copying an element, also one over a
   borrowed arena, which no `'static` owner can hold.
+- `Utf8Vec<S, A>` and `Utf8VecMut<S, A>`, with `Utf8Bytes`, `Utf8BytesN`, `Utf8BytesMut`,
+  `Utf8BytesMutN` and `Utf8Drain`, take an allocator `A`, as the byte handles do. New on `Utf8Vec` are
+  `new_in`, `from_static_in`, `try_from_static_in`, `copy_from_str_in`, `try_copy_from_str_in`,
+  `from_owner_in`, `try_from_owner_in`, `try_into_mut_in`, `into_mut_in` and `allocator()`, and on
+  `Utf8VecMut` `new_in`, `with_capacity_in`, `try_with_capacity_in`, `copy_from_str_in`,
+  `try_copy_from_str_in` and `allocator()`. `clone`, `slice` and the splits of a buffer ask for
+  `A: Clone`, and so do `Utf8Buf` and `Utf8BufMut` for it.
+- `BufMut` for `std::vec::Vec<u8, A>` takes any allocator.
 - `try_freeze` and `try_freeze_shared` of `VecMut` and `Utf8VecMut` return a `ConversionError`. **This
   breaks code that used the buffer in `Err`:** `into_value()` gives it.
 - `ConversionError<V>` and `ConversionErrorKind`: a conversion that was not made gives the value back

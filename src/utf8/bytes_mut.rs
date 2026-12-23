@@ -1,4 +1,5 @@
 use core::{
+  alloc::Allocator,
   borrow::{Borrow, BorrowMut},
   cmp::Ordering,
   fmt,
@@ -25,13 +26,15 @@ use crate::{
     ConversionError, FromBytesError, FromUtf8Error, InvalidCharBoundary, Utf8EditError,
     Utf8FormatError, Utf8IndexError,
   },
+  layout::DefaultAlloc,
 };
 
 /// A mutable UTF-8 validated string buffer with inline storage and optional heap
 /// growth.
 ///
-/// A positive `S` is the exact size in bytes of the handle and its `Option`,
-/// defaulting to [`DefaultSize`]. [`typenum::U0`] disables inline bytes and uses
+/// The handle is `S` bytes and its allocator `A`, which takes no room for the
+/// default one. A positive `S` is then the exact size in bytes of the handle and
+/// its `Option`, defaulting to [`DefaultSize`]. [`typenum::U0`] disables inline bytes and uses
 /// a four-word handle. Use [`Utf8BytesMut`] for the unparameterized default
 /// alias and [`Utf8BytesMutN`] for a numeric byte budget.
 ///
@@ -39,8 +42,8 @@ use crate::{
 /// mutator, and drain preserves valid UTF-8. The sole unchecked entry point is
 /// [`Utf8VecMut::from_utf8_unchecked`].
 #[repr(transparent)]
-pub struct Utf8VecMut<S: InlineSize = DefaultSize> {
-  inner: VecMut<u8, S>,
+pub struct Utf8VecMut<S: InlineSize = DefaultSize, A: Allocator = DefaultAlloc> {
+  inner: VecMut<u8, S, A>,
 }
 
 /// A mutable UTF-8 string buffer with the [`DefaultSize`] budget.
@@ -48,10 +51,11 @@ pub struct Utf8VecMut<S: InlineSize = DefaultSize> {
 /// This alias has no budget parameter, so `Utf8BytesMut::new()` and
 /// `Utf8BytesMut::with_capacity(64)` need no type annotation. [`Utf8BytesMutN`]
 /// names other budgets.
-pub type Utf8BytesMut = Utf8VecMut;
+pub type Utf8BytesMut<A = DefaultAlloc> = Utf8VecMut<DefaultSize, A>;
 
 /// A [`Utf8VecMut`] with byte budget `N`. Zero disables inline bytes.
-pub type Utf8BytesMutN<const N: usize> = Utf8VecMut<<[u8; N] as AssocInlineSize>::Size>;
+pub type Utf8BytesMutN<const N: usize, A = DefaultAlloc> =
+  Utf8VecMut<<[u8; N] as AssocInlineSize>::Size, A>;
 
 impl Utf8VecMut<typenum::U0> {
   /// Creates an empty four-word mutable UTF-8 buffer with zero inline capacity.
@@ -137,25 +141,6 @@ impl<S: InlineSize> Utf8VecMut<S> {
     VecMut::try_copy_from_slice(s.as_bytes()).map(|inner| Self { inner })
   }
 
-  /// Validates an owned mutable byte buffer as UTF-8 without copying or losing
-  /// its capacity.
-  ///
-  /// When the `simdutf8` feature is enabled, valid byte slices are checked with
-  /// SIMD acceleration while malformed inputs still produce the exact
-  /// [`core::str::Utf8Error`].
-  ///
-  /// # Errors
-  ///
-  /// Returns [`FromUtf8Error`] carrying the untouched `bytes` and the
-  /// underlying [`core::str::Utf8Error`] if validation fails.
-  #[inline]
-  pub fn from_utf8(bytes: VecMut<u8, S>) -> Result<Self, FromUtf8Error<VecMut<u8, S>>> {
-    match super::validate_utf8(bytes.as_slice()) {
-      Ok(_) => Ok(Self { inner: bytes }),
-      Err(error) => Err(FromUtf8Error::new(bytes, error)),
-    }
-  }
-
   /// Decodes `bytes` as UTF-8, replacing invalid sequences with `U+FFFD`.
   ///
   /// Valid UTF-8 keeps its original storage and capacity without copying.
@@ -217,16 +202,6 @@ impl<S: InlineSize> Utf8VecMut<S> {
     out
   }
 
-  /// Wraps a mutable byte buffer as UTF-8 without validating its contents.
-  ///
-  /// # Safety
-  ///
-  /// The visible bytes of `bytes` must be valid UTF-8.
-  #[inline]
-  pub const unsafe fn from_utf8_unchecked(bytes: VecMut<u8, S>) -> Self {
-    Self { inner: bytes }
-  }
-
   /// Copies a short `String` inline or adopts a longer one's heap allocation on
   /// growable budgets without revalidating UTF-8.
   ///
@@ -248,6 +223,125 @@ impl<S: InlineSize> Utf8VecMut<S> {
       return Ok(Self { inner });
     }
     Err(s)
+  }
+
+  /// Converts into a `String`, reusing a uniquely held heap allocation when
+  /// possible.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  #[inline]
+  pub fn into_string(self) -> String {
+    let bytes = self.inner.into_vec();
+    debug_assert!(core::str::from_utf8(&bytes).is_ok());
+    // SAFETY: Every safe constructor and mutator preserves valid UTF-8.
+    unsafe { String::from_utf8_unchecked(bytes) }
+  }
+}
+
+impl<S: InlineSize, A: Allocator> Utf8VecMut<S, A> {
+  /// Validates an owned mutable byte buffer as UTF-8 without copying or losing
+  /// its capacity.
+  ///
+  /// When the `simdutf8` feature is enabled, valid byte slices are checked with
+  /// SIMD acceleration while malformed inputs still produce the exact
+  /// [`core::str::Utf8Error`].
+  ///
+  /// # Errors
+  ///
+  /// Returns [`FromUtf8Error`] carrying the untouched `bytes` and the
+  /// underlying [`core::str::Utf8Error`] if validation fails.
+  #[inline]
+  pub fn from_utf8(bytes: VecMut<u8, S, A>) -> Result<Self, FromUtf8Error<VecMut<u8, S, A>>> {
+    match super::validate_utf8(bytes.as_slice()) {
+      Ok(_) => Ok(Self { inner: bytes }),
+      Err(error) => Err(FromUtf8Error::new(bytes, error)),
+    }
+  }
+
+  /// Wraps a mutable byte buffer as UTF-8 without validating its contents.
+  ///
+  /// # Safety
+  ///
+  /// The visible bytes of `bytes` must be valid UTF-8.
+  #[inline]
+  pub const unsafe fn from_utf8_unchecked(bytes: VecMut<u8, S, A>) -> Self {
+    Self { inner: bytes }
+  }
+
+  /// Creates an empty mutable UTF-8 buffer in `alloc` without allocating.
+  ///
+  /// Name the allocator's type, or let it be inferred. Explicit arguments apply the defaults, so
+  /// `Utf8VecMut::<S>::new_in(&arena)` asks for the default allocator and does not compile. Write
+  /// `Utf8BytesMut::new_in(&arena)`, or `Utf8VecMut::<S, _>::new_in(&arena)` for another budget.
+  #[inline]
+  pub fn new_in(alloc: A) -> Self
+  where
+    S: WritableSize<u8>,
+  {
+    Self {
+      inner: VecMut::new_in(alloc),
+    }
+  }
+
+  /// Creates an empty mutable UTF-8 buffer in `alloc` with space for at least `capacity` bytes.
+  ///
+  /// # Panics
+  ///
+  /// Panics where [`Utf8VecMut::with_capacity`] does. [`Self::try_with_capacity_in`] returns an error
+  /// instead, allocation failure included.
+  #[track_caller]
+  pub fn with_capacity_in(capacity: usize, alloc: A) -> Self
+  where
+    S: WritableSize<u8>,
+  {
+    Self {
+      inner: VecMut::with_capacity_in(capacity, alloc),
+    }
+  }
+
+  /// Creates an empty mutable UTF-8 buffer in `alloc` with space for at least `capacity` bytes, or
+  /// returns [`TryReserveError`] on limit or allocation failure.
+  ///
+  /// The error drops `alloc`. To keep an arena, pass `&arena`.
+  pub fn try_with_capacity_in(capacity: usize, alloc: A) -> Result<Self, TryReserveError>
+  where
+    S: WritableSize<u8>,
+  {
+    VecMut::try_with_capacity_in(capacity, alloc).map(|inner| Self { inner })
+  }
+
+  /// Copies `s` into a new mutable UTF-8 buffer in `alloc`, as [`Utf8VecMut::copy_from_str`] does with
+  /// the default allocator.
+  ///
+  /// # Panics
+  ///
+  /// Panics where [`Utf8VecMut::copy_from_str`] does. [`Self::try_copy_from_str_in`] returns an error
+  /// instead, allocation failure included.
+  #[track_caller]
+  pub fn copy_from_str_in(s: &str, alloc: A) -> Self
+  where
+    S: WritableSize<u8>,
+  {
+    let mut buf = Self::with_capacity_in(s.len(), alloc);
+    buf.push_str(s);
+    buf
+  }
+
+  /// Copies `s` into a new mutable UTF-8 buffer in `alloc`, or returns [`TryReserveError`].
+  ///
+  /// The error drops `alloc`. To keep an arena, pass `&arena`.
+  pub fn try_copy_from_str_in(s: &str, alloc: A) -> Result<Self, TryReserveError>
+  where
+    S: WritableSize<u8>,
+  {
+    VecMut::try_copy_from_slice_in(s.as_bytes(), alloc).map(|inner| Self { inner })
+  }
+
+  /// Borrows this buffer's allocator, which makes its next heap storage. After a split it may be a
+  /// clone of the one the buffer was made in, as [`VecMut::allocator`] says.
+  #[inline]
+  pub fn allocator(&self) -> &A {
+    self.inner.allocator()
   }
 
   /// Returns the visible contents as a string slice.
@@ -277,26 +371,14 @@ impl<S: InlineSize> Utf8VecMut<S> {
 
   /// Returns a shared reference to the underlying [`VecMut<u8, S>`](VecMut).
   #[inline]
-  pub const fn as_inner(&self) -> &VecMut<u8, S> {
+  pub const fn as_inner(&self) -> &VecMut<u8, S, A> {
     &self.inner
   }
 
   /// Unwraps `self` into the underlying [`VecMut<u8, S>`](VecMut) without copying.
   #[inline]
-  pub fn into_bytes(self) -> VecMut<u8, S> {
+  pub fn into_bytes(self) -> VecMut<u8, S, A> {
     self.inner
-  }
-
-  /// Converts into a `String`, reusing a uniquely held heap allocation when
-  /// possible.
-  #[cfg(any(feature = "std", feature = "alloc"))]
-  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
-  #[inline]
-  pub fn into_string(self) -> String {
-    let bytes = self.inner.into_vec();
-    debug_assert!(core::str::from_utf8(&bytes).is_ok());
-    // SAFETY: Every safe constructor and mutator preserves valid UTF-8.
-    unsafe { String::from_utf8_unchecked(bytes) }
   }
 
   /// Returns the number of initialized bytes in the visible view.
@@ -330,7 +412,7 @@ impl<S: InlineSize> Utf8VecMut<S> {
   /// ownership), and [`AllocError`](crate::ConversionErrorKind::AllocError)
   /// where the handle's heap block is refused.
   #[inline]
-  pub fn try_freeze(self) -> Result<Utf8Vec<S>, ConversionError<Self>>
+  pub fn try_freeze(self) -> Result<Utf8Vec<S, A>, ConversionError<Self>>
   where
     S: WritableSize<u8>,
   {
@@ -343,14 +425,16 @@ impl<S: InlineSize> Utf8VecMut<S> {
     }
   }
 
-  /// Freezes this mutable buffer into an immutable [`Utf8Vec`].
+  /// Freezes this mutable buffer into an immutable [`Utf8Vec`]. A heap buffer keeps its allocator.
+  /// **An inline one has no block, so freezing it drops its allocator: an arena that the buffer owns is
+  /// gone if the string was short.**
   ///
   /// # Panics
   ///
   /// Panics where [`Self::try_freeze`] returns `Err`.
   #[track_caller]
   #[inline]
-  pub fn freeze(self) -> Utf8Vec<S>
+  pub fn freeze(self) -> Utf8Vec<S, A>
   where
     S: WritableSize<u8>,
   {
@@ -367,7 +451,7 @@ impl<S: InlineSize> Utf8VecMut<S> {
   #[cfg(packvec_atomic)]
   #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
   #[inline]
-  pub fn try_freeze_shared(self) -> Result<Utf8Vec<S>, ConversionError<Self>> {
+  pub fn try_freeze_shared(self) -> Result<Utf8Vec<S, A>, ConversionError<Self>> {
     match self.inner.try_freeze_shared() {
       Ok(inner) => {
         // SAFETY: `self` held valid UTF-8 bytes and freezing preserves them.
@@ -407,7 +491,7 @@ impl<S: InlineSize> Utf8VecMut<S> {
   /// Clears all visible contents while retaining capacity.
   #[inline]
   pub fn clear(&mut self) {
-    <Self as Utf8BufMut>::clear(self);
+    self.inner.clear();
   }
 
   /// Shortens the visible string to `new_len` bytes if `new_len < self.len()`.
@@ -418,7 +502,9 @@ impl<S: InlineSize> Utf8VecMut<S> {
   /// boundary. [`Self::try_truncate`] returns an error instead.
   #[track_caller]
   pub fn truncate(&mut self, new_len: usize) {
-    <Self as Utf8BufMut>::truncate(self, new_len);
+    if let Err(error) = self.try_truncate(new_len) {
+      super::panic_utf8_index(error);
+    }
   }
 
   /// Shortens the visible string at a UTF-8 character boundary.
@@ -429,7 +515,14 @@ impl<S: InlineSize> Utf8VecMut<S> {
   /// and `new_len` is not on a UTF-8 character boundary, leaving `self`
   /// unchanged.
   pub fn try_truncate(&mut self, new_len: usize) -> Result<(), Utf8IndexError> {
-    <Self as Utf8BufMut>::try_truncate(self, new_len)
+    if new_len >= self.len() {
+      return Ok(());
+    }
+    if !self.as_str().is_char_boundary(new_len) {
+      return Err(InvalidCharBoundary::new(new_len).into());
+    }
+    self.inner.truncate(new_len);
+    Ok(())
   }
 
   /// Removes and returns the last Unicode scalar value, or `None` if empty.
@@ -479,8 +572,11 @@ impl<S: InlineSize> Utf8VecMut<S> {
   }
 
   /// Attempts to append `ch` without modifying `self` on error.
+  #[inline]
   pub fn try_push(&mut self, ch: char) -> Result<(), TryReserveError> {
-    <Self as Utf8BufMut>::try_push(self, ch)
+    let mut encoded = [0_u8; 4];
+    let s = ch.encode_utf8(&mut encoded);
+    self.inner.try_extend_from_slice(s.as_bytes())
   }
 
   /// Appends `s` to the end of the buffer.
@@ -495,8 +591,9 @@ impl<S: InlineSize> Utf8VecMut<S> {
   }
 
   /// Attempts to append `s` without modifying `self` on error.
+  #[inline]
   pub fn try_push_str(&mut self, s: &str) -> Result<(), TryReserveError> {
-    <Self as Utf8BufMut>::try_push_str(self, s)
+    self.inner.try_extend_from_slice(s.as_bytes())
   }
 
   /// Inserts `ch` at byte offset `idx`.
@@ -756,14 +853,14 @@ impl<S: InlineSize> Utf8VecMut<S> {
   where
     F: FnMut(char) -> bool,
   {
-    struct RetainGuard<'a, S: InlineSize> {
-      buf: &'a mut Utf8VecMut<S>,
+    struct RetainGuard<'a, S: InlineSize, A: Allocator> {
+      buf: &'a mut Utf8VecMut<S, A>,
       read: usize,
       write: usize,
       original_len: usize,
     }
 
-    impl<S: InlineSize> Drop for RetainGuard<'_, S> {
+    impl<S: InlineSize, A: Allocator> Drop for RetainGuard<'_, S, A> {
       fn drop(&mut self) {
         let remaining = self.original_len - self.read;
         self
@@ -825,7 +922,7 @@ impl<S: InlineSize> Utf8VecMut<S> {
   /// Panics if `range` is out of bounds or endpoints do not lie on UTF-8
   /// character boundaries. [`Self::try_drain`] returns an error instead.
   #[track_caller]
-  pub fn drain(&mut self, range: impl RangeBounds<usize>) -> Utf8Drain<'_, S> {
+  pub fn drain(&mut self, range: impl RangeBounds<usize>) -> Utf8Drain<'_, S, A> {
     match self.try_drain(range) {
       Ok(drain) => drain,
       Err(error) => super::panic_utf8_index(error),
@@ -841,7 +938,7 @@ impl<S: InlineSize> Utf8VecMut<S> {
   pub fn try_drain(
     &mut self,
     range: impl RangeBounds<usize>,
-  ) -> Result<Utf8Drain<'_, S>, Utf8IndexError> {
+  ) -> Result<Utf8Drain<'_, S, A>, Utf8IndexError> {
     let range = super::checked_char_range(self.as_str(), range)?;
     // SAFETY: `checked_char_range` returned an ordered range within `self.len()` whose ends are
     // UTF-8 character boundaries of `self`.
@@ -864,6 +961,57 @@ impl<S: InlineSize> Utf8VecMut<S> {
     }
   }
 
+  /// Attempts to merge adjacent heap views from the same allocation in place,
+  /// returning `Err(other)` if they cannot be joined without copying.
+  #[inline]
+  pub fn try_unsplit(&mut self, other: Self) -> Result<(), Self> {
+    self
+      .inner
+      .try_unsplit(other.inner)
+      .map_err(|inner| Self { inner })
+  }
+
+  /// Appends `other`, merging adjacent heap views in place when possible.
+  #[track_caller]
+  #[inline]
+  pub fn unsplit(&mut self, other: Self) {
+    self.inner.unsplit(other.inner);
+  }
+
+  /// Formats `args` into this buffer without changing its contents on failure.
+  ///
+  /// On any capacity error, allocation failure, formatter error, or panic, the
+  /// buffer is rolled back to its length before this call and remains valid
+  /// UTF-8.
+  #[inline]
+  pub fn try_write_fmt(&mut self, args: fmt::Arguments<'_>) -> Result<(), Utf8FormatError> {
+    self.inner.try_write_fmt(args)
+  }
+
+  /// Appends all characters yielded by `iter`, rolling back any partial appends
+  /// on error so `self` remains unchanged on `Err`.
+  ///
+  /// It reserves the iterator's lower size hint before it takes a character, as
+  /// the byte buffer's `try_extend` does, so a hint past the room is an error
+  /// with no character read.
+  pub fn try_extend<I: IntoIterator<Item = char>>(
+    &mut self,
+    iter: I,
+  ) -> Result<(), TryReserveError> {
+    let original_len = self.len();
+    let iter = iter.into_iter();
+    self.try_reserve(iter.size_hint().0)?;
+    for ch in iter {
+      if let Err(error) = self.try_push(ch) {
+        self.inner.truncate(original_len);
+        return Err(error);
+      }
+    }
+    Ok(())
+  }
+}
+
+impl<S: InlineSize, A: Allocator + Clone> Utf8VecMut<S, A> {
   /// Splits at `at`, returning `[0..at)` and leaving `[at..)` in `self`.
   ///
   /// # Panics
@@ -913,24 +1061,8 @@ impl<S: InlineSize> Utf8VecMut<S> {
     }
   }
 
-  /// Attempts to merge adjacent heap views from the same allocation in place,
-  /// returning `Err(other)` if they cannot be joined without copying.
-  #[inline]
-  pub fn try_unsplit(&mut self, other: Self) -> Result<(), Self> {
-    self
-      .inner
-      .try_unsplit(other.inner)
-      .map_err(|inner| Self { inner })
-  }
-
-  /// Appends `other`, merging adjacent heap views in place when possible.
-  #[track_caller]
-  #[inline]
-  pub fn unsplit(&mut self, other: Self) {
-    self.inner.unsplit(other.inner);
-  }
-
-  /// Returns an independent mutable copy of `range`.
+  /// Returns an independent mutable copy of `range`, in a clone of this buffer's allocator. Refused
+  /// memory ends the process.
   ///
   /// # Panics
   ///
@@ -946,43 +1078,11 @@ impl<S: InlineSize> Utf8VecMut<S> {
   pub fn try_slice(&self, range: impl RangeBounds<usize>) -> Result<Self, Utf8IndexError> {
     <Self as Utf8Buf>::try_slice(self, range)
   }
-
-  /// Formats `args` into this buffer without changing its contents on failure.
-  ///
-  /// On any capacity error, allocation failure, formatter error, or panic, the
-  /// buffer is rolled back to its length before this call and remains valid
-  /// UTF-8.
-  #[inline]
-  pub fn try_write_fmt(&mut self, args: fmt::Arguments<'_>) -> Result<(), Utf8FormatError> {
-    self.inner.try_write_fmt(args)
-  }
-
-  /// Appends all characters yielded by `iter`, rolling back any partial appends
-  /// on error so `self` remains unchanged on `Err`.
-  ///
-  /// It reserves the iterator's lower size hint before it takes a character, as
-  /// the byte buffer's `try_extend` does, so a hint past the room is an error
-  /// with no character read.
-  pub fn try_extend<I: IntoIterator<Item = char>>(
-    &mut self,
-    iter: I,
-  ) -> Result<(), TryReserveError> {
-    let original_len = self.len();
-    let iter = iter.into_iter();
-    self.try_reserve(iter.size_hint().0)?;
-    for ch in iter {
-      if let Err(error) = self.try_push(ch) {
-        self.inner.truncate(original_len);
-        return Err(error);
-      }
-    }
-    Ok(())
-  }
 }
 
-impl<S: InlineSize> sealed::Sealed for Utf8VecMut<S> {}
+impl<S: InlineSize, A: Allocator> sealed::Sealed for Utf8VecMut<S, A> {}
 
-impl<S: InlineSize> Utf8Buf for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator + Clone> Utf8Buf for Utf8VecMut<S, A> {
   fn try_split_to(&mut self, at: usize) -> Result<Self, Utf8IndexError> {
     super::checked_char_boundary(self.as_str(), at)?;
     let inner = self
@@ -1006,35 +1106,26 @@ impl<S: InlineSize> Utf8Buf for Utf8VecMut<S> {
     let sub = &self.as_bytes()[range];
     // A range past the inline capacity comes from a heap window, which this budget then holds.
     Ok(Self {
-      inner: VecMut::copy_in(sub, crate::layout::DEFAULT_ALLOC),
+      inner: VecMut::copy_in(sub, self.allocator().clone()),
     })
   }
 }
 
-impl<S: InlineSize> Utf8BufMut for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator + Clone> Utf8BufMut for Utf8VecMut<S, A> {
   type CapacityError = TryReserveError;
 
   fn try_truncate(&mut self, new_len: usize) -> Result<(), Utf8IndexError> {
-    if new_len >= self.len() {
-      return Ok(());
-    }
-    if !self.as_str().is_char_boundary(new_len) {
-      return Err(InvalidCharBoundary::new(new_len).into());
-    }
-    self.inner.truncate(new_len);
-    Ok(())
+    Utf8VecMut::try_truncate(self, new_len)
   }
 
   #[inline]
   fn try_push(&mut self, ch: char) -> Result<(), Self::CapacityError> {
-    let mut encoded = [0_u8; 4];
-    let s = ch.encode_utf8(&mut encoded);
-    self.inner.try_extend_from_slice(s.as_bytes())
+    Utf8VecMut::try_push(self, ch)
   }
 
   #[inline]
   fn try_push_str(&mut self, s: &str) -> Result<(), Self::CapacityError> {
-    self.inner.try_extend_from_slice(s.as_bytes())
+    Utf8VecMut::try_push_str(self, s)
   }
 
   /// Appends a character, as [`Utf8VecMut::push`] does: a refused allocation
@@ -1055,7 +1146,7 @@ impl<S: InlineSize> Utf8BufMut for Utf8VecMut<S> {
 
   #[inline]
   fn clear(&mut self) {
-    self.inner.clear();
+    Utf8VecMut::clear(self);
   }
 }
 
@@ -1066,7 +1157,7 @@ impl<S: WritableSize<u8>> Default for Utf8VecMut<S> {
   }
 }
 
-impl<S: InlineSize> Clone for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator + Clone> Clone for Utf8VecMut<S, A> {
   #[inline]
   fn clone(&self) -> Self {
     Self {
@@ -1075,7 +1166,7 @@ impl<S: InlineSize> Clone for Utf8VecMut<S> {
   }
 }
 
-impl<S: InlineSize> Deref for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> Deref for Utf8VecMut<S, A> {
   type Target = str;
 
   #[inline]
@@ -1084,42 +1175,42 @@ impl<S: InlineSize> Deref for Utf8VecMut<S> {
   }
 }
 
-impl<S: InlineSize> DerefMut for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> DerefMut for Utf8VecMut<S, A> {
   #[inline]
   fn deref_mut(&mut self) -> &mut str {
     self.as_mut_str()
   }
 }
 
-impl<S: InlineSize> AsRef<str> for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> AsRef<str> for Utf8VecMut<S, A> {
   #[inline]
   fn as_ref(&self) -> &str {
     self.as_str()
   }
 }
 
-impl<S: InlineSize> AsRef<[u8]> for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> AsRef<[u8]> for Utf8VecMut<S, A> {
   #[inline]
   fn as_ref(&self) -> &[u8] {
     self.as_bytes()
   }
 }
 
-impl<S: InlineSize> AsMut<str> for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> AsMut<str> for Utf8VecMut<S, A> {
   #[inline]
   fn as_mut(&mut self) -> &mut str {
     self.as_mut_str()
   }
 }
 
-impl<S: InlineSize> Borrow<str> for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> Borrow<str> for Utf8VecMut<S, A> {
   #[inline]
   fn borrow(&self) -> &str {
     self.as_str()
   }
 }
 
-impl<S: InlineSize> BorrowMut<str> for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> BorrowMut<str> for Utf8VecMut<S, A> {
   #[inline]
   fn borrow_mut(&mut self) -> &mut str {
     self.as_mut_str()
@@ -1127,7 +1218,7 @@ impl<S: InlineSize> BorrowMut<str> for Utf8VecMut<S> {
 }
 
 #[cfg(feature = "std")]
-impl<S: InlineSize> AsRef<std::ffi::OsStr> for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> AsRef<std::ffi::OsStr> for Utf8VecMut<S, A> {
   #[inline]
   fn as_ref(&self) -> &std::ffi::OsStr {
     std::ffi::OsStr::new(self.as_str())
@@ -1135,20 +1226,20 @@ impl<S: InlineSize> AsRef<std::ffi::OsStr> for Utf8VecMut<S> {
 }
 
 #[cfg(feature = "std")]
-impl<S: InlineSize> AsRef<std::path::Path> for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> AsRef<std::path::Path> for Utf8VecMut<S, A> {
   #[inline]
   fn as_ref(&self) -> &std::path::Path {
     std::path::Path::new(self.as_str())
   }
 }
 
-impl<S: InlineSize> fmt::Debug for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> fmt::Debug for Utf8VecMut<S, A> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     fmt::Debug::fmt(self.as_str(), f)
   }
 }
 
-impl<S: InlineSize> fmt::Display for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> fmt::Display for Utf8VecMut<S, A> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     fmt::Display::fmt(self.as_str(), f)
   }
@@ -1156,53 +1247,61 @@ impl<S: InlineSize> fmt::Display for Utf8VecMut<S> {
 
 /// Appends string slices without panicking on capacity limits, returning
 /// [`fmt::Error`] instead.
-impl<S: InlineSize> fmt::Write for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> fmt::Write for Utf8VecMut<S, A> {
   #[inline]
   fn write_str(&mut self, s: &str) -> fmt::Result {
     self.try_push_str(s).map_err(|_| fmt::Error)
   }
 }
 
-impl<S: InlineSize, R: InlineSize> PartialEq<Utf8VecMut<R>> for Utf8VecMut<S> {
+impl<S: InlineSize, R: InlineSize, A: Allocator, B: Allocator> PartialEq<Utf8VecMut<R, B>>
+  for Utf8VecMut<S, A>
+{
   #[inline]
-  fn eq(&self, other: &Utf8VecMut<R>) -> bool {
+  fn eq(&self, other: &Utf8VecMut<R, B>) -> bool {
     self.as_str() == other.as_str()
   }
 }
 
-impl<S: InlineSize> Eq for Utf8VecMut<S> {}
+impl<S: InlineSize, A: Allocator> Eq for Utf8VecMut<S, A> {}
 
-impl<S: InlineSize, R: InlineSize> PartialOrd<Utf8VecMut<R>> for Utf8VecMut<S> {
+impl<S: InlineSize, R: InlineSize, A: Allocator, B: Allocator> PartialOrd<Utf8VecMut<R, B>>
+  for Utf8VecMut<S, A>
+{
   #[inline]
-  fn partial_cmp(&self, other: &Utf8VecMut<R>) -> Option<Ordering> {
+  fn partial_cmp(&self, other: &Utf8VecMut<R, B>) -> Option<Ordering> {
     Some(self.as_str().cmp(other.as_str()))
   }
 }
 
-impl<S: InlineSize> Ord for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> Ord for Utf8VecMut<S, A> {
   #[inline]
   fn cmp(&self, other: &Self) -> Ordering {
     self.as_str().cmp(other.as_str())
   }
 }
 
-impl<S: InlineSize> Hash for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> Hash for Utf8VecMut<S, A> {
   #[inline]
   fn hash<H: Hasher>(&self, state: &mut H) {
     self.as_str().hash(state);
   }
 }
 
-impl<S: InlineSize, R: InlineSize> PartialEq<Utf8Vec<R>> for Utf8VecMut<S> {
+impl<S: InlineSize, R: InlineSize, A: Allocator, B: Allocator> PartialEq<Utf8Vec<R, B>>
+  for Utf8VecMut<S, A>
+{
   #[inline]
-  fn eq(&self, other: &Utf8Vec<R>) -> bool {
+  fn eq(&self, other: &Utf8Vec<R, B>) -> bool {
     self.as_str() == other.as_str()
   }
 }
 
-impl<S: InlineSize, R: InlineSize> PartialOrd<Utf8Vec<R>> for Utf8VecMut<S> {
+impl<S: InlineSize, R: InlineSize, A: Allocator, B: Allocator> PartialOrd<Utf8Vec<R, B>>
+  for Utf8VecMut<S, A>
+{
   #[inline]
-  fn partial_cmp(&self, other: &Utf8Vec<R>) -> Option<Ordering> {
+  fn partial_cmp(&self, other: &Utf8Vec<R, B>) -> Option<Ordering> {
     Some(self.as_str().cmp(other.as_str()))
   }
 }
@@ -1210,7 +1309,7 @@ impl<S: InlineSize, R: InlineSize> PartialOrd<Utf8Vec<R>> for Utf8VecMut<S> {
 macro_rules! compare_utf8_mut_text {
   ($(#[$attr:meta])* $other:ty, |$value:ident| $view:expr) => {
     $(#[$attr])*
-    impl<S: InlineSize> PartialEq<$other> for Utf8VecMut<S> {
+    impl<S: InlineSize, A: Allocator> PartialEq<$other> for Utf8VecMut<S, A> {
       #[inline]
       fn eq(&self, other: &$other) -> bool {
         let $value = other;
@@ -1219,16 +1318,16 @@ macro_rules! compare_utf8_mut_text {
     }
 
     $(#[$attr])*
-    impl<S: InlineSize> PartialEq<Utf8VecMut<S>> for $other {
+    impl<S: InlineSize, A: Allocator> PartialEq<Utf8VecMut<S, A>> for $other {
       #[inline]
-      fn eq(&self, other: &Utf8VecMut<S>) -> bool {
+      fn eq(&self, other: &Utf8VecMut<S, A>) -> bool {
         let $value = self;
         $view == other.as_str()
       }
     }
 
     $(#[$attr])*
-    impl<S: InlineSize> PartialOrd<$other> for Utf8VecMut<S> {
+    impl<S: InlineSize, A: Allocator> PartialOrd<$other> for Utf8VecMut<S, A> {
       #[inline]
       fn partial_cmp(&self, other: &$other) -> Option<Ordering> {
         let $value = other;
@@ -1237,9 +1336,9 @@ macro_rules! compare_utf8_mut_text {
     }
 
     $(#[$attr])*
-    impl<S: InlineSize> PartialOrd<Utf8VecMut<S>> for $other {
+    impl<S: InlineSize, A: Allocator> PartialOrd<Utf8VecMut<S, A>> for $other {
       #[inline]
-      fn partial_cmp(&self, other: &Utf8VecMut<S>) -> Option<Ordering> {
+      fn partial_cmp(&self, other: &Utf8VecMut<S, A>) -> Option<Ordering> {
         let $value = self;
         $view.partial_cmp(other.as_str())
       }
@@ -1260,7 +1359,7 @@ compare_utf8_mut_text!(
   |value| value.as_ref()
 );
 
-impl<S: InlineSize, I: SliceIndex<str>> Index<I> for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator, I: SliceIndex<str>> Index<I> for Utf8VecMut<S, A> {
   type Output = I::Output;
 
   #[inline]
@@ -1269,14 +1368,14 @@ impl<S: InlineSize, I: SliceIndex<str>> Index<I> for Utf8VecMut<S> {
   }
 }
 
-impl<S: InlineSize, I: SliceIndex<str>> IndexMut<I> for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator, I: SliceIndex<str>> IndexMut<I> for Utf8VecMut<S, A> {
   #[inline]
   fn index_mut(&mut self, index: I) -> &mut Self::Output {
     &mut self.as_mut_str()[index]
   }
 }
 
-impl<S: InlineSize> Extend<char> for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> Extend<char> for Utf8VecMut<S, A> {
   #[track_caller]
   fn extend<I: IntoIterator<Item = char>>(&mut self, iter: I) {
     let iter = iter.into_iter();
@@ -1287,7 +1386,7 @@ impl<S: InlineSize> Extend<char> for Utf8VecMut<S> {
   }
 }
 
-impl<'a, S: InlineSize> Extend<&'a char> for Utf8VecMut<S> {
+impl<'a, S: InlineSize, A: Allocator> Extend<&'a char> for Utf8VecMut<S, A> {
   #[track_caller]
   #[inline]
   fn extend<I: IntoIterator<Item = &'a char>>(&mut self, iter: I) {
@@ -1295,7 +1394,7 @@ impl<'a, S: InlineSize> Extend<&'a char> for Utf8VecMut<S> {
   }
 }
 
-impl<'a, S: InlineSize> Extend<&'a str> for Utf8VecMut<S> {
+impl<'a, S: InlineSize, A: Allocator> Extend<&'a str> for Utf8VecMut<S, A> {
   #[track_caller]
   fn extend<I: IntoIterator<Item = &'a str>>(&mut self, iter: I) {
     for s in iter {
@@ -1304,9 +1403,11 @@ impl<'a, S: InlineSize> Extend<&'a str> for Utf8VecMut<S> {
   }
 }
 
-impl<S: InlineSize, R: InlineSize> Extend<Utf8Vec<R>> for Utf8VecMut<S> {
+impl<S: InlineSize, R: InlineSize, A: Allocator, B: Allocator> Extend<Utf8Vec<R, B>>
+  for Utf8VecMut<S, A>
+{
   #[track_caller]
-  fn extend<I: IntoIterator<Item = Utf8Vec<R>>>(&mut self, iter: I) {
+  fn extend<I: IntoIterator<Item = Utf8Vec<R, B>>>(&mut self, iter: I) {
     for s in iter {
       self.push_str(s.as_str());
     }
@@ -1314,7 +1415,7 @@ impl<S: InlineSize, R: InlineSize> Extend<Utf8Vec<R>> for Utf8VecMut<S> {
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<S: InlineSize> Extend<String> for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> Extend<String> for Utf8VecMut<S, A> {
   #[track_caller]
   fn extend<I: IntoIterator<Item = String>>(&mut self, iter: I) {
     for s in iter {
@@ -1324,7 +1425,7 @@ impl<S: InlineSize> Extend<String> for Utf8VecMut<S> {
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<'a, S: InlineSize> Extend<&'a String> for Utf8VecMut<S> {
+impl<'a, S: InlineSize, A: Allocator> Extend<&'a String> for Utf8VecMut<S, A> {
   #[track_caller]
   fn extend<I: IntoIterator<Item = &'a String>>(&mut self, iter: I) {
     for s in iter {
@@ -1334,7 +1435,7 @@ impl<'a, S: InlineSize> Extend<&'a String> for Utf8VecMut<S> {
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<'a, S: InlineSize> Extend<Cow<'a, str>> for Utf8VecMut<S> {
+impl<'a, S: InlineSize, A: Allocator> Extend<Cow<'a, str>> for Utf8VecMut<S, A> {
   #[track_caller]
   fn extend<I: IntoIterator<Item = Cow<'a, str>>>(&mut self, iter: I) {
     for s in iter {
@@ -1344,7 +1445,7 @@ impl<'a, S: InlineSize> Extend<Cow<'a, str>> for Utf8VecMut<S> {
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<S: InlineSize> Extend<Box<str>> for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> Extend<Box<str>> for Utf8VecMut<S, A> {
   #[track_caller]
   fn extend<I: IntoIterator<Item = Box<str>>>(&mut self, iter: I) {
     for s in iter {
@@ -1452,11 +1553,11 @@ impl<S: WritableSize<u8> + class::Growable> TryFrom<StdVec<u8>> for Utf8VecMut<S
   }
 }
 
-impl<S: InlineSize> TryFrom<VecMut<u8, S>> for Utf8VecMut<S> {
-  type Error = FromUtf8Error<VecMut<u8, S>>;
+impl<S: InlineSize, A: Allocator> TryFrom<VecMut<u8, S, A>> for Utf8VecMut<S, A> {
+  type Error = FromUtf8Error<VecMut<u8, S, A>>;
 
   #[inline]
-  fn try_from(bytes: VecMut<u8, S>) -> Result<Self, Self::Error> {
+  fn try_from(bytes: VecMut<u8, S, A>) -> Result<Self, Self::Error> {
     Self::from_utf8(bytes)
   }
 }
@@ -1483,9 +1584,9 @@ impl<S: WritableSize<u8>> TryFrom<&[u8]> for Utf8VecMut<S> {
   }
 }
 
-impl<S: InlineSize> From<Utf8VecMut<S>> for VecMut<u8, S> {
+impl<S: InlineSize, A: Allocator> From<Utf8VecMut<S, A>> for VecMut<u8, S, A> {
   #[inline]
-  fn from(value: Utf8VecMut<S>) -> Self {
+  fn from(value: Utf8VecMut<S, A>) -> Self {
     value.inner
   }
 }
@@ -1499,9 +1600,9 @@ impl<S: InlineSize> From<Utf8VecMut<S>> for String {
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<S: InlineSize> From<Utf8VecMut<S>> for StdVec<u8> {
+impl<S: InlineSize, A: Allocator> From<Utf8VecMut<S, A>> for StdVec<u8, A> {
   #[inline]
-  fn from(value: Utf8VecMut<S>) -> Self {
+  fn from(value: Utf8VecMut<S, A>) -> Self {
     value.inner.into_vec()
   }
 }

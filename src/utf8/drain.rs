@@ -1,7 +1,7 @@
-use core::{fmt, iter::FusedIterator};
+use core::{alloc::Allocator, fmt, iter::FusedIterator};
 
 use super::bytes_mut::Utf8VecMut;
-use crate::{DefaultSize, InlineSize};
+use crate::{DefaultSize, InlineSize, layout::DefaultAlloc};
 
 /// A borrowing iterator over a UTF-8 range that is removed when the iterator drops.
 ///
@@ -20,22 +20,22 @@ use crate::{DefaultSize, InlineSize};
 /// assert_eq!(removed, "é");
 /// assert_eq!(text.as_str(), "az");
 /// ```
-pub struct Utf8Drain<'a, S: InlineSize = DefaultSize> {
-  buf: &'a mut Utf8VecMut<S>,
+pub struct Utf8Drain<'a, S: InlineSize = DefaultSize, A: Allocator = DefaultAlloc> {
+  buf: &'a mut Utf8VecMut<S, A>,
   start: usize,
   end: usize,
   front: usize,
   back: usize,
 }
 
-impl<'a, S: InlineSize> Utf8Drain<'a, S> {
+impl<'a, S: InlineSize, A: Allocator> Utf8Drain<'a, S, A> {
   /// # Safety
   ///
   /// `start <= end <= buf.len()`, and both lie on UTF-8 character boundaries of `buf`: the
   /// guarantee of a range that `checked_char_range` returned for `buf`. The drop removes
   /// `start..end` unchecked, and the drain holds the only borrow of `buf` until then.
   #[inline]
-  pub(super) unsafe fn new(buf: &'a mut Utf8VecMut<S>, start: usize, end: usize) -> Self {
+  pub(super) unsafe fn new(buf: &'a mut Utf8VecMut<S, A>, start: usize, end: usize) -> Self {
     debug_assert!(start <= end && end <= buf.len());
     debug_assert!(buf.as_str().is_char_boundary(start));
     debug_assert!(buf.as_str().is_char_boundary(end));
@@ -55,27 +55,27 @@ impl<'a, S: InlineSize> Utf8Drain<'a, S> {
   }
 }
 
-impl<S: InlineSize> fmt::Debug for Utf8Drain<'_, S> {
+impl<S: InlineSize, A: Allocator> fmt::Debug for Utf8Drain<'_, S, A> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_tuple("Utf8Drain").field(&self.as_str()).finish()
   }
 }
 
-impl<S: InlineSize> AsRef<str> for Utf8Drain<'_, S> {
+impl<S: InlineSize, A: Allocator> AsRef<str> for Utf8Drain<'_, S, A> {
   #[inline]
   fn as_ref(&self) -> &str {
     self.as_str()
   }
 }
 
-impl<S: InlineSize> AsRef<[u8]> for Utf8Drain<'_, S> {
+impl<S: InlineSize, A: Allocator> AsRef<[u8]> for Utf8Drain<'_, S, A> {
   #[inline]
   fn as_ref(&self) -> &[u8] {
     self.as_str().as_bytes()
   }
 }
 
-impl<S: InlineSize> Iterator for Utf8Drain<'_, S> {
+impl<S: InlineSize, A: Allocator> Iterator for Utf8Drain<'_, S, A> {
   type Item = char;
 
   #[inline]
@@ -92,7 +92,7 @@ impl<S: InlineSize> Iterator for Utf8Drain<'_, S> {
   }
 }
 
-impl<S: InlineSize> DoubleEndedIterator for Utf8Drain<'_, S> {
+impl<S: InlineSize, A: Allocator> DoubleEndedIterator for Utf8Drain<'_, S, A> {
   #[inline]
   fn next_back(&mut self) -> Option<Self::Item> {
     let ch = self.as_str().chars().next_back()?;
@@ -101,9 +101,9 @@ impl<S: InlineSize> DoubleEndedIterator for Utf8Drain<'_, S> {
   }
 }
 
-impl<S: InlineSize> FusedIterator for Utf8Drain<'_, S> {}
+impl<S: InlineSize, A: Allocator> FusedIterator for Utf8Drain<'_, S, A> {}
 
-impl<S: InlineSize> Drop for Utf8Drain<'_, S> {
+impl<S: InlineSize, A: Allocator> Drop for Utf8Drain<'_, S, A> {
   fn drop(&mut self) {
     // SAFETY: The caller of `Utf8Drain::new` guaranteed `self.start <= self.end <=
     // self.buf.len()` at UTF-8 character boundaries, and `self.buf` has been exclusively
