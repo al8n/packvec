@@ -819,7 +819,7 @@ mod covariance {
 
   // The allocator's lifetime shortens in the same way.
   type Over<'a> = LocalVec<u8, DefaultSize, &'a std::alloc::Global>;
-  const _: for<'a> fn(Over<'static>) -> Over<'a> = |vec| vec;
+  const _: for<'a> fn(Over<'static>, &'a ()) -> Over<'a> = |vec, ()| vec;
 }
 
 #[cfg(test)]

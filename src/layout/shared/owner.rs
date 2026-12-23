@@ -340,7 +340,7 @@ fn visible_vec<T, A: Allocator>(
   if original.len() != len {
     let range = active_range(&original, data.cast::<T>(), len);
     original.truncate(range.end);
-    drop(original.drain(..range.start));
+    vector::drop_front(&mut original, range.start);
   }
   original
 }
@@ -793,7 +793,7 @@ mod covariance {
 
   // The allocator's lifetime shortens in the same way.
   type Over<'a> = StorageVtable<u8, &'a std::alloc::Global>;
-  const _: for<'a> fn(Over<'static>) -> Over<'a> = |ops| ops;
+  const _: for<'a> fn(Over<'static>, &'a ()) -> Over<'a> = |ops, ()| ops;
   type FrozenOver<'a> = Frozen<u8, &'a std::alloc::Global>;
-  const _: for<'a> fn(FrozenOver<'static>) -> FrozenOver<'a> = |block| block;
+  const _: for<'a> fn(FrozenOver<'static>, &'a ()) -> FrozenOver<'a> = |block, ()| block;
 }

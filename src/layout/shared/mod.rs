@@ -165,6 +165,10 @@ impl<T, S: InlineSize> Layout<T, S> {
   }
 
   #[cfg(not(packvec_atomic))]
+  #[allow(
+    clippy::extra_unused_type_parameters,
+    reason = "the callers name the allocator of a shared owner in every build"
+  )]
   unsafe fn retain_owner<A: Allocator>(
     &self,
     _data: *const (),
@@ -237,6 +241,13 @@ impl<T, S: InlineSize> Layout<T, S> {
     }
   }
 
+  #[cfg_attr(
+    not(packvec_atomic),
+    allow(
+      clippy::extra_unused_type_parameters,
+      reason = "the callers name the allocator of a shared owner in every build"
+    )
+  )]
   fn narrow_owner<A: Allocator>(&mut self, _front: usize, _back: usize) -> *const () {
     let owner = self.external_prefix_mut().owner;
     #[cfg(packvec_atomic)]

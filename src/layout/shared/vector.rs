@@ -196,6 +196,44 @@ pub(super) unsafe fn fill_header<T, A: Allocator>(
   (base, header.cast_const().cast())
 }
 
+/// Drops the first `count` elements of a vector, which has at least so many, and moves the others to
+/// its start, also when a destructor unwinds. `std::vec::Vec::drain` does the same, but a caller's
+/// allocator cannot have it on stable Rust.
+pub(super) fn drop_front<T, A: Allocator>(values: &mut StdVec<T, A>, count: usize) {
+  struct Rest<'a, T, A: Allocator> {
+    values: &'a mut StdVec<T, A>,
+    start: usize,
+    len: usize,
+  }
+  impl<T, A: Allocator> Drop for Rest<'_, T, A> {
+    fn drop(&mut self) {
+      let base = self.values.as_mut_ptr();
+      // SAFETY: The `len` elements from `start` on are initialized, and are no longer counted. They
+      // move to the start, whose own elements are gone, and are counted there.
+      unsafe {
+        ptr::copy(base.add(self.start), base, self.len);
+        self.values.set_len(self.len);
+      }
+    }
+  }
+  if count == 0 {
+    return;
+  }
+  let len = values.len() - count;
+  let base = values.as_mut_ptr();
+  // SAFETY: The vector counts no element from here until `rest` is dropped, so each of the first
+  // `count` is dropped once, here.
+  unsafe {
+    values.set_len(0);
+    let _rest = Rest {
+      values,
+      start: count,
+      len,
+    };
+    ptr::drop_in_place(ptr::slice_from_raw_parts_mut(base, count));
+  }
+}
+
 // The header's place in the spare capacity of a vector with these parts. One spare element cannot
 // hold a header when the element itself is smaller.
 #[inline(always)]
@@ -325,7 +363,7 @@ impl<T, A: Allocator> VecHeader<T, A> {
       base,
       len,
       capacity,
-    } = Parts::of_raw(owner, data, len);
+    } = Parts::<T>::of_raw(owner, data, len);
     // SAFETY: The caller's: the original allocation, with the value of `A` that came in with it.
     unsafe { StdVec::from_raw_parts_in(base.cast_mut(), len, capacity, take_unit()) }
   }

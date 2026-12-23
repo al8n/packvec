@@ -421,7 +421,7 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
     if meta & WINDOW == WINDOW && original.len() != (meta & MAX_LEN) {
       let start = start(meta);
       original.truncate(start + (meta & MAX_LEN));
-      drop(original.drain(..start));
+      vector::drop_front(&mut original, start);
     }
     Some(original)
   }

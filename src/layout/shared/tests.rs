@@ -2242,9 +2242,7 @@ fn static_windows_move_into_the_default_budget_at_every_length() {
       if len == 0 {
         continue;
       }
-      let mut source = Vec::<u8, S> {
-        layout: Layout::try_static(ptr::null(), len).unwrap(),
-      };
+      let mut source = Vec::<u8, S>::from_layout(Layout::try_static(ptr::null(), len).unwrap());
       let head = source.split_to_default(len / 2).unwrap();
       assert_eq!((head.len(), source.len()), (len / 2, len - len / 2));
       let tail = source.split_to_default(source.len()).unwrap();
