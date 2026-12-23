@@ -19,6 +19,9 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   thin handles keep the allocator of the vector or box. The comparisons between thin handles, and of
   a thin handle with a `std::vec::Vec`, take any allocator on each side. So do their `serde`
   serialization, their `vitrina` traits and their `wasm` conversions.
+- `ThinVec::try_unwrap_into_vec` moves the elements of a handle that is the only one into a
+  `std::vec::Vec<T, A>`, through one new buffer, and `ThinVec::into_vec_in(alloc)` clones them into a
+  vector in `alloc`. `LocalThinVec` has both.
 - With the `vitrina` feature, `Vec<T, S>`, `VecMut<T, S>`, `ThinVec<T>` and (with `alloc` or `std`)
   `LocalVec<T, S>` and `LocalThinVec<T>` implement `vitrina::Layer`, of the list kind, and
   `vitrina::Nested` over their elements, at every budget. The UTF-8 handles state no layer. The

@@ -553,6 +553,67 @@ impl<T, A: Allocator> ThinRaw<T, A> {
       _marker: PhantomData,
     })
   }
+
+  /// Moves the elements and the allocator of a block that this handle holds alone into a vector,
+  /// and frees the block. Clones neither. `Err`, with nothing changed, if the handle is empty, if
+  /// another one shares the block, or if the vector's buffer is refused.
+  ///
+  /// # Safety
+  ///
+  /// `self` must own one strong reference to either `EMPTY_SENTINEL` or a live block with a
+  /// `Header<C, A>` and its elements of `T`. There must be no other reference to `self` and no
+  /// borrow into the block: a count of 1 says that no other handle holds the block, and nothing
+  /// about who else can reach this one. After `Ok` the block is gone, and `self` must not be used
+  /// again, nor dropped by `drop_with`.
+  unsafe fn try_unwrap_into_vec<C: Count>(&self) -> Result<StdVec<T, A>, ()> {
+    // SAFETY: The caller's: `self` is empty, which counts 0, or holds a live `Header<C, A>`.
+    if unsafe { self.strong_count::<C>() } != 1 {
+      return Err(());
+    }
+    // The block is this handle's alone from here on. The count was read with `Acquire`, and each
+    // other handle gave its reference up with `Release`, so what those handles read happened before.
+    // Nobody can raise the count again: a clone needs a handle, and this one is the caller's alone.
+    let block = self.ptr.cast::<u8>();
+    let hdr = block.as_ptr().cast::<Header<C, A>>();
+    // SAFETY: The caller's: a live header.
+    let len = unsafe { (&raw const (*hdr).len).read() };
+    let layout = block_layout::<T, C, A>(len).expect("allocated block layout is valid");
+
+    // Everything that can fail comes first, while the block is whole. A zero-sized `T` needs no
+    // buffer, and `Allocator` is not asked for one.
+    let values = if size_of::<T>() == 0 {
+      NonNull::dangling()
+    } else {
+      let elements = AllocLayout::array::<T>(len).expect("allocated slice layout is valid");
+      // SAFETY: The caller's: a live header. The borrow covers `alloc` alone, and ends before
+      // `alloc` is moved out below.
+      let alloc = unsafe {
+        let alloc = &raw const (*hdr).alloc;
+        &*alloc
+      };
+      match Memory::allocate(alloc, elements) {
+        Ok(memory) => memory.into_ptr().cast::<T>(),
+        Err(_) => return Err(()),
+      }
+    };
+
+    // SAFETY: The block is this handle's alone, and its `len` elements are initialized. They move
+    // bitwise into `values`, which is a new buffer for `len` elements, or needs none, and the block
+    // is freed without dropping them. `alloc` made both the block, with `layout`, which is
+    // recomputed from the count the block was allocated for, and `values`. It is moved out once and
+    // before the block is freed, so it is not in the memory it frees. The vector takes it with
+    // `values`. Nothing between the request and the vector unwinds.
+    unsafe {
+      let data = block
+        .as_ptr()
+        .byte_add(data_offset::<T, C, A>())
+        .cast::<T>();
+      ptr::copy_nonoverlapping(data, values.as_ptr(), len);
+      let alloc = (&raw const (*hdr).alloc).read();
+      drop(Memory::adopt(block, layout, &alloc));
+      Ok(StdVec::from_raw_parts_in(values.as_ptr(), len, len, alloc))
+    }
+  }
 }
 
 /// A compact, reference-counted, immutable slice backed by a single-word thin pointer.
@@ -1135,6 +1196,46 @@ impl<T, A: Allocator> ThinVec<T, A> {
     Self::try_from_vec(values.into_vec()).map_err(StdVec::into_boxed_slice)
   }
 
+  /// Moves the elements of a handle that is the only one, and its allocator, into a
+  /// `std::vec::Vec<T, A>`. Neither `T` nor `A` is cloned.
+  ///
+  /// The elements lie behind the count and the length, where no vector can own them. So this asks
+  /// the allocator for a new buffer and copies the bytes of every element into it. A zero-sized `T`
+  /// needs no buffer.
+  ///
+  /// # Errors
+  ///
+  /// Returns the handle unchanged if it is empty, since an empty handle has no allocator to give, if
+  /// [`Self::strong_count`] is not 1, or if the allocator refuses the buffer.
+  pub fn try_unwrap_into_vec(self) -> Result<StdVec<T, A>, Self> {
+    let this = ManuallyDrop::new(self);
+    // SAFETY: `ThinVec` initializes heap blocks with `Header<AtomicUsize, A>`, and `this` owns one
+    // strong reference. It was passed by value, so nothing else refers to it or borrows from it.
+    // After `Ok` it stays in its `ManuallyDrop` and is never used again.
+    match unsafe { this.raw.try_unwrap_into_vec::<AtomicUsize>() } {
+      Ok(values) => Ok(values),
+      Err(()) => Err(ManuallyDrop::into_inner(this)),
+    }
+  }
+
+  /// Clones the elements into a `std::vec::Vec<T, A>` in `alloc`, and drops this handle.
+  ///
+  /// Every element is cloned, also when this handle is the only one:
+  /// [`Self::try_unwrap_into_vec`] moves them instead. An empty handle allocates nothing.
+  ///
+  /// # Panics
+  ///
+  /// Panics if a `clone` of an element does. The clones made before it, `alloc` and this handle are
+  /// dropped. Allocation failure invokes the global allocation error handler.
+  pub fn into_vec_in(self, alloc: A) -> StdVec<T, A>
+  where
+    T: Clone,
+  {
+    let mut values = StdVec::with_capacity_in(self.len(), alloc);
+    values.extend_from_slice(self.as_slice());
+    values
+  }
+
   // `try_from_vec`, with the reason it refused the vector, which `From<Vec<T, A>>` reports.
   fn try_from_vec_inner(values: StdVec<T, A>) -> Result<Self, (StdVec<T, A>, TryReserveError)> {
     ThinRaw::try_from_vec::<AtomicUsize>(values).map(|raw| Self { raw })
@@ -1562,6 +1663,46 @@ impl<T, A: Allocator> LocalThinVec<T, A> {
   #[inline]
   pub fn try_from_boxed_slice(values: Box<[T], A>) -> Result<Self, Box<[T], A>> {
     Self::try_from_vec(values.into_vec()).map_err(StdVec::into_boxed_slice)
+  }
+
+  /// Moves the elements of a handle that is the only one, and its allocator, into a
+  /// `std::vec::Vec<T, A>`. Neither `T` nor `A` is cloned.
+  ///
+  /// The elements lie behind the count and the length, where no vector can own them. So this asks
+  /// the allocator for a new buffer and copies the bytes of every element into it. A zero-sized `T`
+  /// needs no buffer.
+  ///
+  /// # Errors
+  ///
+  /// Returns the handle unchanged if it is empty, since an empty handle has no allocator to give, if
+  /// [`Self::strong_count`] is not 1, or if the allocator refuses the buffer.
+  pub fn try_unwrap_into_vec(self) -> Result<StdVec<T, A>, Self> {
+    let this = ManuallyDrop::new(self);
+    // SAFETY: `LocalThinVec` initializes heap blocks with `Header<Cell<usize>, A>`, and `this` owns
+    // one strong reference. It was passed by value, so nothing else refers to it or borrows from
+    // it. After `Ok` it stays in its `ManuallyDrop` and is never used again.
+    match unsafe { this.raw.try_unwrap_into_vec::<Cell<usize>>() } {
+      Ok(values) => Ok(values),
+      Err(()) => Err(ManuallyDrop::into_inner(this)),
+    }
+  }
+
+  /// Clones the elements into a `std::vec::Vec<T, A>` in `alloc`, and drops this handle.
+  ///
+  /// Every element is cloned, also when this handle is the only one:
+  /// [`Self::try_unwrap_into_vec`] moves them instead. An empty handle allocates nothing.
+  ///
+  /// # Panics
+  ///
+  /// Panics if a `clone` of an element does. The clones made before it, `alloc` and this handle are
+  /// dropped. Allocation failure invokes the global allocation error handler.
+  pub fn into_vec_in(self, alloc: A) -> StdVec<T, A>
+  where
+    T: Clone,
+  {
+    let mut values = StdVec::with_capacity_in(self.len(), alloc);
+    values.extend_from_slice(self.as_slice());
+    values
   }
 
   // `try_from_vec`, with the reason it refused the vector, which `From<Vec<T, A>>` reports.

@@ -29,7 +29,8 @@ pub(crate) use portable_atomic::AtomicUsize;
 pub(crate) trait Count {
   fn new(value: usize) -> Self;
   /// `Acquire`, for an atomic count: what the other holders did with the block before they gave
-  /// their references up happened before.
+  /// their references up happened before. A holder that reads 1 and that nobody can clone from owns
+  /// the block alone, and may take it apart.
   fn get(&self) -> usize;
   /// Aborts the process when the count passes `isize::MAX`.
   fn increment(&self);
