@@ -609,7 +609,7 @@ impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
   ///
   /// After a split it may be a clone of the one the buffer was made in. A half that is left alone
   /// still grows through the allocator that made the storage which it holds, and
-  /// [`Self::into_vec`] returns that one and drops this.
+  /// `into_vec` returns that one and drops this.
   #[inline]
   pub fn allocator(&self) -> &A {
     self.storage.allocator()
