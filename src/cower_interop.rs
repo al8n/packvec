@@ -160,7 +160,7 @@ pub struct Packed<S: InlineSize = DefaultSize>(PhantomData<S>);
 /// Without `alloc` and `std`, `try_into_owned` and `try_to_mut` copy a `str` or a `[u8]` that fits
 /// inline, and return an error for a longer one. For other elements, and at a one-word budget with
 /// `alloc` or `std`, copy the borrow by [`Utf8VecMut::try_copy_from_str`] or
-/// [`VecMut::try_copy_from_slice`] and pass the result to `Cow::owned`.
+/// `try_copy_from_slice` of [`VecMut`] and pass the result to `Cow::owned`.
 #[cfg_attr(docsrs, doc(cfg(feature = "cower")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PackedMut<S: InlineSize = DefaultSize>(PhantomData<S>);
