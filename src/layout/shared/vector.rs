@@ -196,9 +196,9 @@ pub(super) unsafe fn fill_header<T, A: Allocator>(
   (base, header.cast_const().cast())
 }
 
-/// Drops the first `count` elements of a vector, which has at least so many, and moves the others to
-/// its start, also when a destructor unwinds. `std::vec::Vec::drain` does the same, but a caller's
-/// allocator cannot have it on stable Rust.
+/// Drops the first `count` elements of a vector, and moves the others to its start, also when a
+/// destructor unwinds. It panics if there are not so many. `std::vec::Vec::drain` does the same, but a
+/// caller's allocator cannot have it on stable Rust.
 pub(super) fn drop_front<T, A: Allocator>(values: &mut StdVec<T, A>, count: usize) {
   struct Rest<'a, T, A: Allocator> {
     values: &'a mut StdVec<T, A>,
@@ -208,8 +208,10 @@ pub(super) fn drop_front<T, A: Allocator>(values: &mut StdVec<T, A>, count: usiz
   impl<T, A: Allocator> Drop for Rest<'_, T, A> {
     fn drop(&mut self) {
       let base = self.values.as_mut_ptr();
-      // SAFETY: The `len` elements from `start` on are initialized, and are no longer counted. They
-      // move to the start, whose own elements are gone, and are counted there.
+      // SAFETY: `drop_front` alone makes this value. The `len` elements from `start` on lie in the
+      // vector's buffer, which nothing has replaced, and are initialized, and the vector does not count
+      // them. Those before `start` are gone, dropped or lost to an unwind. So the others move over them
+      // once, and are counted at the start. The two ranges may overlap.
       unsafe {
         ptr::copy(base.add(self.start), base, self.len);
         self.values.set_len(self.len);
@@ -219,10 +221,13 @@ pub(super) fn drop_front<T, A: Allocator>(values: &mut StdVec<T, A>, count: usiz
   if count == 0 {
     return;
   }
+  assert!(count <= values.len(), "past the end of the vector");
   let len = values.len() - count;
   let base = values.as_mut_ptr();
-  // SAFETY: The vector counts no element from here until `rest` is dropped, so each of the first
-  // `count` is dropped once, here.
+  // SAFETY: The first `count` elements are initialized. The vector counts none from `set_len` until
+  // `_rest` is dropped, which is after them or in their unwind, so each is dropped once, here, and no
+  // destructor finds one that is gone. If a destructor unwinds, `drop_in_place` still drops the other
+  // ones of the range before `_rest` moves the elements behind it.
   unsafe {
     values.set_len(0);
     let _rest = Rest {
