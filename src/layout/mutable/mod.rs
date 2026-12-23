@@ -45,6 +45,17 @@ pub struct Mutable<T, S, A, B> {
   marker: PhantomData<(T, S, A)>,
 }
 
+/// What a handle that owns its storage alone becomes a buffer from: the window over all of that
+/// storage, memory for its block from the same allocator, and the range that stays visible.
+///
+/// It is made with nothing left that can fail, and goes into `VecMut::from_thaw` at once.
+#[cfg(packvec_atomic)]
+pub(crate) struct Thaw<T, A: Allocator> {
+  pub(crate) memory: NonNull<u8>,
+  pub(crate) window: OwnedWindow<T, A>,
+  pub(crate) range: Range<usize>,
+}
+
 /// How a budget stores its layout and its allocator.
 ///
 /// Code outside the crate can reach the trait through `InlineSize::Mutable`, and `parts_mut` lends
@@ -311,15 +322,6 @@ impl<T, S: InlineSize> VecMut<T, S> {
     }
   }
 
-  pub(crate) fn from_inline_layout(layout: Layout<T, S>) -> Self {
-    if layout.len() == 0 {
-      return Self::unproven_empty_in(DEFAULT_ALLOC);
-    }
-    // This is an ownership transfer. Construction-time Copy may no longer
-    // hold for the current T after covariance; refreezing checks it anew.
-    Self::wrap(layout, DEFAULT_ALLOC)
-  }
-
   /// Creates an allocation-free, empty buffer. Positive budgets start with
   /// inline capacity and require `Copy` elements. A zero budget accepts any T.
   pub const fn new() -> Self
@@ -401,6 +403,15 @@ impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
     Self::wrap(layout, alloc)
   }
 
+  pub(crate) fn from_inline_layout(layout: Layout<T, S>, alloc: A) -> Self {
+    if layout.len() == 0 {
+      return Self::unproven_empty_in(alloc);
+    }
+    // This is an ownership transfer. Construction-time Copy may no longer
+    // hold for the current T after covariance; refreezing checks it anew.
+    Self::wrap(layout, alloc)
+  }
+
   // An empty buffer in `alloc`, with inline capacity only when this one has it, so that a copy of
   // this buffer writes inline elements only under the Copy proof that gave this buffer its own.
   fn empty_like_in(&self, alloc: A) -> Self {
@@ -433,6 +444,24 @@ impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
     // SAFETY: Fresh memory for a block.
     let block = unsafe { WindowBlock::fill(memory, window) };
     Self::from_block(block, alloc)
+  }
+
+  // The buffer of a thawed handle. The whole of it owns the elements before any hidden one is
+  // dropped, so a destructor that unwinds leaves nothing behind.
+  #[cfg(packvec_atomic)]
+  pub(crate) fn from_thaw(thaw: Thaw<T, A>) -> Self {
+    let Thaw {
+      memory,
+      window,
+      range,
+    } = thaw;
+    let (window, alloc) = window.into_parts();
+    // SAFETY: `Thaw` holds fresh memory for a block, from the allocator beside the window.
+    let block = unsafe { WindowBlock::fill(memory, window) };
+    let mut buffer = Self::from_block(block, alloc);
+    buffer.truncate(range.end);
+    buffer.advance(range.start);
+    buffer
   }
 
   // This buffer's window, out of its block, or the buffer back when it is inline.
@@ -1424,7 +1453,7 @@ impl<T, S: InlineSize> VecMut<T, S> {
     if layout.tag == EMPTY_WITHOUT_COPY {
       layout = Layout::empty_inline();
     }
-    Vec { layout }
+    Vec::from_layout(layout)
   }
 
   /// Freezes this view and preserves the addresses of heap elements. Handles
@@ -1465,8 +1494,10 @@ impl<T, S: InlineSize> VecMut<T, S> {
       else {
         return Err(self);
       };
-      let mut frozen = Vec::try_from_shared_vec(values)
-        .unwrap_or_else(|_| unreachable!("the original vector fits in the two-word handle"));
+      let mut frozen = Vec::try_from_shared_vec(values).unwrap_or_else(|error| {
+        drop(error.unfit());
+        unreachable!("the original vector fits in the two-word handle")
+      });
       frozen.advance(start);
       return Ok(frozen);
     }
@@ -1608,7 +1639,7 @@ impl<S: InlineSize> VecMut<u8, S> {
     if layout.tag == EMPTY_WITHOUT_COPY {
       layout = Layout::empty_inline();
     }
-    Vec { layout }
+    Vec::from_layout(layout)
   }
 }
 
@@ -1769,9 +1800,11 @@ impl<'a, T: Copy + 'a, S: InlineSize, A: Allocator> Extend<&'a T> for VecMut<T, 
 }
 
 /// Appends the elements of each handle in turn, as `extend_from_slice` does.
-impl<T: Copy, S: InlineSize, R: InlineSize, A: Allocator> Extend<Vec<T, R>> for VecMut<T, S, A> {
+impl<T: Copy, S: InlineSize, R: InlineSize, A: Allocator, B: Allocator> Extend<Vec<T, R, B>>
+  for VecMut<T, S, A>
+{
   #[track_caller]
-  fn extend<I: IntoIterator<Item = Vec<T, R>>>(&mut self, iter: I) {
+  fn extend<I: IntoIterator<Item = Vec<T, R, B>>>(&mut self, iter: I) {
     for vector in iter {
       self.extend_from_slice(vector.as_slice());
     }

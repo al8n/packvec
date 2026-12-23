@@ -17,7 +17,7 @@ use core::{
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::{string::String, vec::Vec as StdVec};
 
-impl<T, S: InlineSize> Deref for Vec<T, S> {
+impl<T, S: InlineSize, A: Allocator> Deref for Vec<T, S, A> {
   type Target = [T];
 
   #[inline]
@@ -26,14 +26,14 @@ impl<T, S: InlineSize> Deref for Vec<T, S> {
   }
 }
 
-impl<T, S: InlineSize> AsRef<[T]> for Vec<T, S> {
+impl<T, S: InlineSize, A: Allocator> AsRef<[T]> for Vec<T, S, A> {
   #[inline]
   fn as_ref(&self) -> &[T] {
     self.as_slice()
   }
 }
 
-impl<T, S: InlineSize> Borrow<[T]> for Vec<T, S> {
+impl<T, S: InlineSize, A: Allocator> Borrow<[T]> for Vec<T, S, A> {
   #[inline]
   fn borrow(&self) -> &[T] {
     self.as_slice()
@@ -238,33 +238,41 @@ macro_rules! element_traits {
   };
 }
 
-element_traits!(Vec);
+element_traits!(Vec<A, B>);
 element_traits!(VecMut<A, B>);
 
-impl<T: PartialEq, S: InlineSize, A: Allocator> PartialEq<VecMut<T, S, A>> for Vec<T, S> {
+impl<T: PartialEq, S: InlineSize, A: Allocator, B: Allocator> PartialEq<VecMut<T, S, B>>
+  for Vec<T, S, A>
+{
   #[inline]
-  fn eq(&self, other: &VecMut<T, S, A>) -> bool {
+  fn eq(&self, other: &VecMut<T, S, B>) -> bool {
     self.as_slice() == other.as_slice()
   }
 }
 
-impl<T: PartialEq, S: InlineSize, A: Allocator> PartialEq<Vec<T, S>> for VecMut<T, S, A> {
+impl<T: PartialEq, S: InlineSize, A: Allocator, B: Allocator> PartialEq<Vec<T, S, B>>
+  for VecMut<T, S, A>
+{
   #[inline]
-  fn eq(&self, other: &Vec<T, S>) -> bool {
+  fn eq(&self, other: &Vec<T, S, B>) -> bool {
     self.as_slice() == other.as_slice()
   }
 }
 
-impl<T: PartialOrd, S: InlineSize, A: Allocator> PartialOrd<VecMut<T, S, A>> for Vec<T, S> {
+impl<T: PartialOrd, S: InlineSize, A: Allocator, B: Allocator> PartialOrd<VecMut<T, S, B>>
+  for Vec<T, S, A>
+{
   #[inline]
-  fn partial_cmp(&self, other: &VecMut<T, S, A>) -> Option<Ordering> {
+  fn partial_cmp(&self, other: &VecMut<T, S, B>) -> Option<Ordering> {
     self.as_slice().partial_cmp(other.as_slice())
   }
 }
 
-impl<T: PartialOrd, S: InlineSize, A: Allocator> PartialOrd<Vec<T, S>> for VecMut<T, S, A> {
+impl<T: PartialOrd, S: InlineSize, A: Allocator, B: Allocator> PartialOrd<Vec<T, S, B>>
+  for VecMut<T, S, A>
+{
   #[inline]
-  fn partial_cmp(&self, other: &Vec<T, S>) -> Option<Ordering> {
+  fn partial_cmp(&self, other: &Vec<T, S, B>) -> Option<Ordering> {
     self.as_slice().partial_cmp(other.as_slice())
   }
 }
@@ -274,7 +282,7 @@ impl<T: PartialOrd, S: InlineSize, A: Allocator> PartialOrd<Vec<T, S>> for VecMu
 /// For bytes that is a list of numbers, where `bytes::Bytes` prints `b"…"`. That text is one call
 /// away through `Deref`, with `<[u8]>::escape_ascii`. Its escapes differ from those of `bytes`:
 /// `\x00` where `bytes` prints `\0`, and `\'` where it prints `'`.
-impl<T: fmt::Debug, S: InlineSize> fmt::Debug for Vec<T, S> {
+impl<T: fmt::Debug, S: InlineSize, A: Allocator> fmt::Debug for Vec<T, S, A> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     fmt::Debug::fmt(self.as_slice(), f)
   }
@@ -306,7 +314,7 @@ impl<S: InlineSize, A: Allocator> fmt::Write for VecMut<u8, S, A> {
   }
 }
 
-impl<'a, T, S: InlineSize> IntoIterator for &'a Vec<T, S> {
+impl<'a, T, S: InlineSize, A: Allocator> IntoIterator for &'a Vec<T, S, A> {
   type Item = &'a T;
   type IntoIter = slice::Iter<'a, T>;
 

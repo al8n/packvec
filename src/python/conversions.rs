@@ -46,9 +46,9 @@ pub(crate) fn extract_vec_u8<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResult<
       }
       let limit = Vec::<u8, S>::copy_limit();
       let copy = super::bounded_copy(slice, limit)?;
-      return Vec::<u8, S>::try_from_vec(copy).map_err(|left| {
+      return Vec::<u8, S>::try_from_vec(copy).map_err(|error| {
         TryPutError {
-          requested: left.len(),
+          requested: error.unfit().len(),
           available: limit,
         }
         .into()
@@ -81,9 +81,9 @@ pub(crate) fn extract_vec_u8<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResult<
     #[cfg(packvec_atomic)]
     {
       let copy = super::bounded_copy(inner.as_slice(), limit)?;
-      return Vec::<u8, S>::try_from_vec(copy).map_err(|left| {
+      return Vec::<u8, S>::try_from_vec(copy).map_err(|error| {
         TryPutError {
-          requested: left.len(),
+          requested: error.unfit().len(),
           available: limit,
         }
         .into()
@@ -111,9 +111,9 @@ pub(crate) fn extract_vec_u8<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResult<
   }
   #[cfg(packvec_atomic)]
   {
-    Vec::<u8, S>::try_from_vec(snapshot).map_err(|left| {
+    Vec::<u8, S>::try_from_vec(snapshot).map_err(|error| {
       TryPutError {
-        requested: left.len(),
+        requested: error.unfit().len(),
         available: limit,
       }
       .into()

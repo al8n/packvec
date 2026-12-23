@@ -54,7 +54,10 @@ mod vitrina_interop;
 pub mod wasm;
 pub use buf::{Buf, BufMut};
 pub use core::alloc::{AllocError, Allocator};
-use core::ops::{Bound, Range, RangeBounds};
+use core::{
+  marker::PhantomData,
+  ops::{Bound, Range, RangeBounds},
+};
 pub use error::{
   ByteEditError, ConversionError, ConversionErrorKind, FromBytesError, FromUtf8Error,
   InvalidCharBoundary, InvalidIntegerLength, LengthMismatch, OutOfBounds, RangeOutOfBounds,
@@ -109,13 +112,33 @@ pub type DefaultSize = typenum::U32;
 /// Use [`VecN`] for a numeric byte budget.
 /// An inline clone copies the whole handle. Static and heap-backed clones
 /// share their elements. Each clone has an independent cursor.
+///
+/// # The allocator
+///
+/// `A` is the allocator of the heap storage, `std::alloc::Global` by default. It lives in the heap
+/// block, and not in the handle: a handle has its budget's size for every `A`, and no method asks
+/// `A: Clone`. A handle without a heap block, whose elements are inline or static or which is empty,
+/// has no allocator. [`Self::allocator`] says which one a handle has.
+///
+/// `Vec<u8, X>` names a budget `X`. [`Bytes<A>`](Bytes) names an allocator.
 #[repr(transparent)]
-pub struct Vec<T, S: InlineSize = DefaultSize> {
+pub struct Vec<T, S: InlineSize = DefaultSize, A: Allocator = DefaultAlloc> {
   layout: Layout<T, S>,
+  _alloc: InBlock<A>,
 }
 
+// Marks the allocator in the block that a handle shares. Every handle can lend it, on any thread, and
+// the last one drops it, wherever that is.
+struct InBlock<A>(PhantomData<A>);
+// SAFETY: It has no value of `A`. The handle that it marks lends `&A` from its block while clones
+// on other threads do the same, which needs `Sync`, and drops the `A` with the last clone, on any
+// thread, which needs `Send`.
+unsafe impl<A: Send + Sync> Send for InBlock<A> {}
+// SAFETY: As above: a shared handle can be cloned.
+unsafe impl<A: Send + Sync> Sync for InBlock<A> {}
+
 /// A [`Vec`] with byte budget `N`. Zero disables inline elements.
-pub type VecN<T, const N: usize> = Vec<T, <[u8; N] as AssocInlineSize>::Size>;
+pub type VecN<T, const N: usize, A = DefaultAlloc> = Vec<T, <[u8; N] as AssocInlineSize>::Size, A>;
 
 #[track_caller]
 pub(crate) fn checked_range(range: impl RangeBounds<usize>, len: usize) -> Range<usize> {
@@ -173,7 +196,24 @@ impl<T, S: InlineSize> Vec<T, S> {
   where
     T: Copy,
   {
-    Layout::try_inline(values).map(|layout| Self { layout })
+    Layout::try_inline(values).map(Self::from_layout)
+  }
+}
+
+impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
+  /// The handle of a layout. Every handle is made here, or by a copy of another one's words.
+  #[inline(always)]
+  const fn from_layout(layout: Layout<T, S>) -> Self {
+    Self {
+      layout,
+      _alloc: InBlock(PhantomData),
+    }
+  }
+
+  // An empty handle, which has no block and no allocator.
+  #[inline(always)]
+  const fn blank() -> Self {
+    Self::from_layout(Layout::empty_inline())
   }
 
   /// Borrows the remaining elements.
@@ -212,7 +252,7 @@ impl<T, S: InlineSize> Vec<T, S> {
     let range = checked_range(range, len);
     if !self.layout.is_inline() {
       if range.start == range.end {
-        return Self::new();
+        return Self::blank();
       }
       // SAFETY: The tag selects external storage and checked_range validated
       // both endpoints against this immutable window's length.
@@ -226,17 +266,13 @@ impl<T, S: InlineSize> Vec<T, S> {
     #[cfg(target_arch = "x86_64")]
     return self.slice_inline_arm(range);
     #[cfg(not(target_arch = "x86_64"))]
-    return Self {
-      layout: self.layout.slice_inline(range),
-    };
+    return Self::from_layout(self.layout.slice_inline(range));
   }
 
   #[cfg(target_arch = "x86_64")]
   #[inline(never)]
   fn slice_inline_arm(&self, range: Range<usize>) -> Self {
-    Self {
-      layout: self.layout.slice_inline(range),
-    }
+    Self::from_layout(self.layout.slice_inline(range))
   }
 
   // The other targets' `slice` body, for split_to_within on x86-64, so that
@@ -251,9 +287,7 @@ impl<T, S: InlineSize> Vec<T, S> {
       // both endpoints against this immutable window's length.
       return unsafe { self.slice_shared(range, len) };
     }
-    Self {
-      layout: self.layout.slice_inline(range),
-    }
+    Self::from_layout(self.layout.slice_inline(range))
   }
 
   /// Returns an independent view of a range of the remaining elements, or an
@@ -312,7 +346,7 @@ impl<T, S: InlineSize> Vec<T, S> {
 
 // Only the inline constructor copies elements, and it requires T: Copy.
 // Cloning an external window duplicates its descriptor regardless of T.
-impl<T, S: InlineSize> Clone for Vec<T, S> {
+impl<T, S: InlineSize, A: Allocator> Clone for Vec<T, S, A> {
   #[inline]
   fn clone(&self) -> Self {
     if Layout::<T, S>::COMPACT_EXTERNAL || Layout::<T, S>::SPARSE_CLONE {
@@ -321,9 +355,7 @@ impl<T, S: InlineSize> Clone for Vec<T, S> {
     if !self.layout.is_inline() {
       return self.clone_shared();
     }
-    Self {
-      layout: self.layout.clone_inline(),
-    }
+    Self::from_layout(self.layout.clone_inline())
   }
 
   #[inline]
@@ -331,9 +363,7 @@ impl<T, S: InlineSize> Clone for Vec<T, S> {
     #[cfg(packvec_atomic)]
     if Layout::<T, S>::SPARSE_CLONE {
       if source.layout.is_inline() {
-        *self = Self {
-          layout: source.layout.clone_inline(),
-        };
+        *self = Self::from_layout(source.layout.clone_inline());
       } else {
         self.replace_external_clone(source);
       }
@@ -371,10 +401,10 @@ pub type VecMutN<T, const N: usize, A = DefaultAlloc> =
 ///
 /// The alias has no budget parameter, so `Bytes::new()` needs no type annotation.
 /// [`BytesN`] names the other budgets.
-pub type Bytes = Vec<u8>;
+pub type Bytes<A = DefaultAlloc> = Vec<u8, DefaultSize, A>;
 
 /// A [`Bytes`] with byte budget `N`. Zero disables inline elements.
-pub type BytesN<const N: usize> = VecN<u8, N>;
+pub type BytesN<const N: usize, A = DefaultAlloc> = VecN<u8, N, A>;
 
 /// A mutable byte buffer: a [`VecMut`] of `u8` with the [`DefaultSize`] budget.
 ///

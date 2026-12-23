@@ -896,6 +896,17 @@ impl<T, A: Allocator> OwnedWindow<T, A> {
     &self.alloc
   }
 
+  /// Memory for the block of a window, from `alloc`, or the layout that it refused.
+  #[cfg(packvec_atomic)]
+  #[inline]
+  pub(crate) fn reserve(alloc: &A) -> Result<NonNull<u8>, AllocLayout> {
+    let layout = WindowBlock::<T, A>::LAYOUT;
+    match Memory::allocate(alloc, layout) {
+      Ok(memory) => Ok(memory.into_ptr()),
+      Err(_) => Err(layout),
+    }
+  }
+
   pub(super) fn into_parts(self) -> (Window<T, A>, A) {
     let this = ManuallyDrop::new(self);
     // SAFETY: Both fields move out once, and the destructor does not run.

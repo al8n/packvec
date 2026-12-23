@@ -325,9 +325,9 @@ impl<S: InlineSize> Utf8Vec<S> {
     }
     Vec::try_from_vec(s.into_bytes())
       .map(|inner| Self { inner })
-      .map_err(|bytes| {
-        // SAFETY: `bytes` came from `String::into_bytes` without modification.
-        unsafe { String::from_utf8_unchecked(bytes) }
+      .map_err(|error| {
+        // SAFETY: The bytes came from `String::into_bytes` without modification.
+        unsafe { String::from_utf8_unchecked(error.unfit()) }
       })
   }
 

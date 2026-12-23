@@ -1151,9 +1151,9 @@ fn vec_from_uint8_span<S: WritableSize<u8>>(
     }
     buf.resize(len, 0);
     source.copy_to(&mut buf);
-    Vec::<u8, S>::try_from_vec(buf).map_err(|left| {
+    Vec::<u8, S>::try_from_vec(buf).map_err(|error| {
       TryReserveError::Bounded(TryPutError {
-        requested: left.len(),
+        requested: error.unfit().len(),
         available,
       })
     })
@@ -1874,8 +1874,10 @@ impl<S: WritableSize<u8> + class::External> From<&Uint8Array> for Vec<u8, S> {
     let source = span.into_source();
     let mut buf = alloc::vec![0_u8; len];
     source.copy_to(&mut buf);
-    Self::try_from_vec(buf)
-      .unwrap_or_else(|_| unreachable!("representable length fits external handle"))
+    Self::try_from_vec(buf).unwrap_or_else(|error| {
+      drop(error.unfit());
+      unreachable!("representable length fits external handle")
+    })
   }
 }
 

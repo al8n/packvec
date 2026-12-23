@@ -196,9 +196,9 @@ impl PySharedBytes {
     {
       let limit = Bytes::copy_limit();
       let copy = super::bounded_copy(s.as_bytes(), limit)?;
-      Bytes::try_from_vec(copy).map(Self::new).map_err(|left| {
+      Bytes::try_from_vec(copy).map(Self::new).map_err(|error| {
         crate::TryPutError {
-          requested: left.len(),
+          requested: error.unfit().len(),
           available: limit,
         }
         .into()

@@ -44,7 +44,7 @@ mod ownership {
 
   impl<S: InlineSize> Handle for Vec<u8, S> {
     fn from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>> {
-      Self::try_from_vec(values)
+      Self::try_from_vec(values).map_err(packvec::ConversionError::into_value)
     }
     fn as_bytes(&self) -> &[u8] {
       self.as_slice()

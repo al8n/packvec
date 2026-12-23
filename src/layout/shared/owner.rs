@@ -1,7 +1,14 @@
 use super::vector::{self, VecHeader};
 use super::{Arc, STATIC_OWNER, arc};
-use crate::{InlineSize, Vec, layout::mutable::OwnedWindow};
-use core::{mem::ManuallyDrop, ops::Range};
+use crate::{
+  InlineSize, Vec,
+  error::Refusal,
+  layout::{
+    DEFAULT_ALLOC, DefaultAlloc,
+    mutable::{OwnedWindow, Thaw},
+  },
+};
+use core::{alloc::Allocator, mem::ManuallyDrop, ops::Range};
 use std::vec::Vec as StdVec;
 
 // Each callback receives exactly the tagged or untagged strong reference used to
@@ -10,12 +17,18 @@ use std::vec::Vec as StdVec;
 // The window pointer retains its provenance but carries no input type: the
 // stored table must be covariant in T, just like the Vec exposing its window.
 pub(super) type Take<R> = unsafe fn(*const (), *const (), usize) -> Option<R>;
+// As `Take`, for a buffer: it says whether the storage is shared or read-only, or which memory was
+// refused. Either way the reference stays the caller's.
+pub(super) type TakeMut<T, A> =
+  unsafe fn(*const (), *const (), usize) -> Result<Thaw<T, A>, Refusal>;
 pub(super) type ZstBase = unsafe fn(*const ()) -> *const ();
 
-pub(super) struct StorageVtable<T> {
+// Owners other than vectors exist under the default allocator alone, so their tables are `A`'s
+// default. A vector's table serves every `A`.
+pub(super) struct StorageVtable<T, A: Allocator = DefaultAlloc> {
   pub(super) clone: unsafe fn(*const ()),
-  pub(super) into_vec: Take<StdVec<T>>,
-  pub(super) into_mut: Take<OwnedWindow<T>>,
+  pub(super) into_vec: Take<StdVec<T, A>>,
+  pub(super) into_mut: TakeMut<T, A>,
   pub(super) is_unique: unsafe fn(*const ()) -> bool,
   pub(super) drop: unsafe fn(*const ()),
   // A recoverable ZST window stores a logical slot offset in the data word.
@@ -38,11 +51,11 @@ enum ForeignOwner {
   BytesBytes,
 }
 
-impl<T> StorageVtable<T> {
+impl<T, A: Allocator> StorageVtable<T, A> {
   const STATIC: Self = Self {
     clone: |_| {},
     into_vec: |_, _, _| None,
-    into_mut: |_, _, _| None,
+    into_mut: |_, _, _| Err(Refusal::Shape),
     is_unique: |_| false,
     drop: |_| {},
     zst_base: None,
@@ -51,17 +64,17 @@ impl<T> StorageVtable<T> {
   };
 
   const VECTOR: Self = Self {
-    clone: VecHeader::<T>::retain,
+    clone: VecHeader::<T, A>::retain,
     into_vec: vector_into_vec,
-    into_mut: vector_into_window,
+    into_mut: vector_into_mut,
     is_unique: |owner| {
       // SAFETY: A direct vector supplies a strong reference to its header.
-      vector::raw(owner) || unsafe { VecHeader::<T>::strong_count(owner) == 1 }
+      vector::raw(owner) || unsafe { VecHeader::<T, A>::strong_count(owner) == 1 }
     },
-    drop: VecHeader::<T>::release,
+    drop: VecHeader::<T, A>::release,
     zst_base: Some(|owner| {
       // SAFETY: ZST vectors always use a live direct vector header.
-      unsafe { (*owner.cast::<VecHeader<T>>()).base.cast() }
+      unsafe { (*owner.cast::<VecHeader<T, A>>()).base.cast() }
     }),
     #[cfg(any(feature = "bytes", feature = "async-graphql"))]
     foreign: None,
@@ -103,7 +116,7 @@ impl<T> Managed<T, OwnedWindow<T>> {
   const WINDOW_OPS: *const StorageVtable<T> = &StorageVtable {
     clone: retain_tagged::<T, OwnedWindow<T>>,
     into_vec: window_into_vec,
-    into_mut: take_window,
+    into_mut: window_into_mut,
     is_unique: |owner| {
       // SAFETY: This table belongs only to tagged Arc<Managed<T, OwnedWindow<T>>>.
       unsafe { unique::<Self>(untag(owner)) }
@@ -143,23 +156,27 @@ fn untag(owner: *const ()) -> *const () {
 
 // The caller borrows a live external descriptor for T. Its table is in
 // constant storage, while the tagged owner's header lives as long as the handle.
-pub(super) unsafe fn operations<'a, T>(owner: *const ()) -> &'a StorageVtable<T> {
+pub(super) unsafe fn operations<'a, T, A: Allocator>(owner: *const ()) -> &'a StorageVtable<T, A> {
   if owner.addr() & 1 == 0 || vector::raw(owner) {
-    &StorageVtable::<T>::VECTOR
+    &StorageVtable::<T, A>::VECTOR
   } else if owner == STATIC_OWNER || arc::is_arc(owner) {
     // Both backings are read-only. Arc clones and releases take their
     // geometry from the handle in the retain and release paths below.
-    &StorageVtable::<T>::STATIC
+    &StorageVtable::<T, A>::STATIC
   } else {
     // SAFETY: This tagged pointer identifies a managed allocation.
     unsafe { managed_operations(owner) }
   }
 }
 
-pub(super) unsafe fn managed_operations<'a, T>(owner: *const ()) -> &'a StorageVtable<T> {
+// A managed owner is made under the default allocator alone, so for any other `A` this never runs,
+// and for that one the table's type is the one it was stored with.
+pub(super) unsafe fn managed_operations<'a, T, A: Allocator>(
+  owner: *const (),
+) -> &'a StorageVtable<T, A> {
   // SAFETY: The caller excludes all geometry markers, static and direct owners.
   // Untagging recovers the live Managed<T, O> whose first field holds its table.
-  unsafe { &**untag(owner).cast::<*const StorageVtable<T>>() }
+  unsafe { &**untag(owner).cast::<*const StorageVtable<T, A>>() }
 }
 
 /// The `bytes::Bytes` that `owner` stores, where its table is
@@ -175,7 +192,7 @@ pub(super) unsafe fn foreign_bytes<'a>(owner: *const ()) -> Option<&'a ::bytes::
   // SAFETY: The caller's: a live external descriptor of `u8`. `operations`
   // gives a vector or static owner a table in constant storage, whose marker
   // is `None`, and reads a managed owner's table from its first field.
-  let ops = unsafe { operations::<u8>(owner) };
+  let ops = unsafe { operations::<u8, DefaultAlloc>(owner) };
   if ops.foreign != Some(ForeignOwner::BytesBytes) {
     return None;
   }
@@ -199,34 +216,34 @@ pub(super) unsafe fn foreign_bytes<'a>(owner: *const ()) -> Option<&'a ::bytes::
 // The caller has excluded raw markers. Retain a direct std::vec::Vec reference without
 // a dynamic call. Static references need no retain. Other owners use their table.
 #[inline]
-pub(super) unsafe fn retain_direct<T>(owner: *const ()) -> bool {
+pub(super) unsafe fn retain_direct<T, A: Allocator>(owner: *const ()) -> bool {
   if owner.addr() & 1 != 0 {
     return owner == STATIC_OWNER;
   }
   // SAFETY: The caller holds a live external descriptor. Its untagged owner
   // points to a vector header. Raw descriptors are promoted before retain.
-  unsafe { (StorageVtable::<T>::VECTOR.clone)(owner) };
+  unsafe { (StorageVtable::<T, A>::VECTOR.clone)(owner) };
   true
 }
 
 // Passing only the ownership and window fields keeps destruction independent
 // of the inline budget and lets consuming callers move their std::vec::Vec directly.
 #[inline(never)]
-pub(super) unsafe fn release_owner<T>(owner: *const (), data: *const (), len: usize) {
+pub(super) unsafe fn release_owner<T, A: Allocator>(owner: *const (), data: *const (), len: usize) {
   if vector::raw(owner) {
     // SAFETY: The consuming descriptor transfers its unpromoted allocation.
-    unsafe { drop(VecHeader::<T>::take_raw(owner, data, len)) };
+    unsafe { drop(VecHeader::<T, A>::take_raw(owner, data, len)) };
     return;
   }
   if owner.addr() & 1 == 0 {
     // SAFETY: The untagged owner transfers a direct vector reference.
-    unsafe { (StorageVtable::<T>::VECTOR.drop)(owner) };
+    unsafe { (StorageVtable::<T, A>::VECTOR.drop)(owner) };
   } else if arc::is_arc(owner) {
     // SAFETY: The caller transfers the reference held by this exact window.
     unsafe { arc::release::<T>(owner, data, len) };
   } else if owner != STATIC_OWNER {
     // SAFETY: The tagged managed owner transfers a reference to its own table.
-    unsafe { (managed_operations::<T>(owner).drop)(owner) };
+    unsafe { (managed_operations::<T, A>(owner).drop)(owner) };
   }
 }
 
@@ -288,24 +305,32 @@ fn active_range<T>(original: &[T], data: *const T, len: usize) -> Range<usize> {
   start..start + len
 }
 
-unsafe fn vector_into_vec<T>(owner: *const (), data: *const (), len: usize) -> Option<StdVec<T>> {
+unsafe fn vector_into_vec<T, A: Allocator>(
+  owner: *const (),
+  data: *const (),
+  len: usize,
+) -> Option<StdVec<T, A>> {
   // SAFETY: This callback consumes the source's raw vector or its strong reference.
   let original = unsafe { take_vector(owner, data, len) }?;
   Some(visible_vec(original, data, len))
 }
 
 #[inline]
-pub(super) unsafe fn direct_into_vec<T>(
+pub(super) unsafe fn direct_into_vec<T, A: Allocator>(
   owner: *const (),
   data: *const (),
   len: usize,
-) -> Option<StdVec<T>> {
-  // SAFETY: The caller transfers a strong reference to a real VecHeader<T>.
-  let original = unsafe { VecHeader::<T>::try_take(owner) }?;
+) -> Option<StdVec<T, A>> {
+  // SAFETY: The caller transfers a strong reference to a real VecHeader<T, A>.
+  let original = unsafe { VecHeader::<T, A>::try_take(owner) }?;
   Some(visible_vec(original, data, len))
 }
 
-fn visible_vec<T>(mut original: StdVec<T>, data: *const (), len: usize) -> StdVec<T> {
+fn visible_vec<T, A: Allocator>(
+  mut original: StdVec<T, A>,
+  data: *const (),
+  len: usize,
+) -> StdVec<T, A> {
   // A window is contained in the original initialized interval. Equal lengths
   // therefore exclude hidden elements at either end, including for ZSTs.
   if original.len() != len {
@@ -316,29 +341,56 @@ fn visible_vec<T>(mut original: StdVec<T>, data: *const (), len: usize) -> StdVe
   original
 }
 
-unsafe fn take_vector<T>(owner: *const (), data: *const (), len: usize) -> Option<StdVec<T>> {
-  if vector::raw(owner) {
-    // SAFETY: A consuming take transfers the raw descriptor's original vector.
-    Some(unsafe { VecHeader::<T>::take_raw(owner, data, len) })
-  } else {
-    // SAFETY: A direct descriptor transfers its strong reference, or restores
-    // it when other immutable views still exist.
-    unsafe { VecHeader::<T>::try_take(owner) }
-  }
-}
-
-unsafe fn vector_into_window<T>(
+unsafe fn take_vector<T, A: Allocator>(
   owner: *const (),
   data: *const (),
   len: usize,
-) -> Option<OwnedWindow<T>> {
-  // SAFETY: This callback consumes the source's raw vector or its strong reference.
-  let original = unsafe { take_vector(owner, data, len) }?;
+) -> Option<StdVec<T, A>> {
+  if vector::raw(owner) {
+    // SAFETY: A consuming take transfers the raw descriptor's original vector.
+    Some(unsafe { VecHeader::<T, A>::take_raw(owner, data, len) })
+  } else {
+    // SAFETY: A direct descriptor transfers its strong reference, or restores
+    // it when other immutable views still exist.
+    unsafe { VecHeader::<T, A>::try_take(owner) }
+  }
+}
+
+// The buffer's block is reserved while the vector is still where it was, through a borrow of the
+// allocator that owns it, so that a refusal changes nothing. After that nothing fails: the vector
+// and its allocator come out, and the caller narrows the buffer once it is whole.
+unsafe fn vector_into_mut<T, A: Allocator>(
+  owner: *const (),
+  data: *const (),
+  len: usize,
+) -> Result<Thaw<T, A>, Refusal> {
+  let raw = vector::raw(owner);
+  // SAFETY: The caller transfers a live raw descriptor, or a reference to a header. With a count of
+  // 1 that reference is the only one, and a handle that is being consumed cannot be cloned.
+  if !raw && unsafe { VecHeader::<T, A>::strong_count(owner) } != 1 {
+    return Err(Refusal::Shape);
+  }
+  let alloc = if raw {
+    vector::unit_ref::<A>()
+  } else {
+    // SAFETY: As above. The header lives until `finish`, after the last use of this borrow.
+    unsafe { VecHeader::<T, A>::allocator(owner) }
+  };
+  let memory = OwnedWindow::<T, A>::reserve(alloc).map_err(Refusal::Memory)?;
+  // SAFETY: The caller gives the descriptor up on success, and it is the only owner.
+  let original = unsafe {
+    if raw {
+      VecHeader::<T, A>::take_raw(owner, data, len)
+    } else {
+      VecHeader::<T, A>::finish(owner)
+    }
+  };
   let range = active_range(&original, data.cast::<T>(), len);
-  // The window owns the vector before a hidden element is dropped.
-  let mut window = OwnedWindow::from_vec(original);
-  window.keep_range(range);
-  Some(window)
+  Ok(Thaw {
+    memory,
+    window: OwnedWindow::from_vec(original),
+    range,
+  })
 }
 
 unsafe fn take_window<T>(owner: *const (), data: *const (), len: usize) -> Option<OwnedWindow<T>> {
@@ -347,6 +399,25 @@ unsafe fn take_window<T>(owner: *const (), data: *const (), len: usize) -> Optio
   let range = active_range(window.as_slice(), data.cast::<T>(), len);
   window.keep_range(range);
   Some(window)
+}
+
+// Refused memory ends the process here: a frozen buffer exists under the default allocator alone.
+unsafe fn window_into_mut<T>(
+  owner: *const (),
+  data: *const (),
+  len: usize,
+) -> Result<Thaw<T, DefaultAlloc>, Refusal> {
+  // SAFETY: The window table supplies the same owner and range as take_window.
+  let window = unsafe { take_window(owner, data, len) }.ok_or(Refusal::Shape)?;
+  let memory = match OwnedWindow::<T>::reserve(&DEFAULT_ALLOC) {
+    Ok(memory) => memory,
+    Err(layout) => std::alloc::handle_alloc_error(layout),
+  };
+  Ok(Thaw {
+    memory,
+    window,
+    range: 0..len,
+  })
 }
 
 unsafe fn window_into_vec<T>(owner: *const (), data: *const (), len: usize) -> Option<StdVec<T>> {
@@ -372,7 +443,7 @@ impl<T, S: InlineSize> Vec<T, S> {
       value: window,
     });
     layout.external_prefix_mut().owner = Managed::into_owner(managed);
-    Ok(Self { layout })
+    Ok(Self::from_layout(layout))
   }
 
   /// Keeps an owner alive until the last handle or subrange is dropped. The
@@ -419,7 +490,7 @@ impl<T, S: InlineSize> Vec<T, S> {
       );
     };
     layout.external_prefix_mut().owner = Managed::into_owner(managed);
-    Ok(Self { layout })
+    Ok(Self::from_layout(layout))
   }
 }
 
@@ -490,7 +561,7 @@ impl<T, S: InlineSize> Vec<T, S> {
     match result {
       Ok(mut layout) => {
         layout.external_prefix_mut().owner = Managed::into_owner(managed);
-        Ok(Self { layout })
+        Ok(Self::from_layout(layout))
       }
       Err(kind) => Err(crate::error::ByteOwnerError::new(
         kind,
@@ -598,4 +669,8 @@ mod covariance {
   const _: fn(StorageVtable<AnyArg>) -> StorageVtable<StaticArg> = |ops| ops;
   const _: fn(Frozen<AnyArg>) -> Frozen<StaticArg> = |managed| managed;
   const _: fn(VecHeader<AnyArg>) -> VecHeader<StaticArg> = |buffer| buffer;
+
+  // The allocator's lifetime shortens in the same way.
+  type Over<'a> = StorageVtable<u8, &'a std::alloc::Global>;
+  const _: for<'a> fn(Over<'static>) -> Over<'a> = |ops| ops;
 }

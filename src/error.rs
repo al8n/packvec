@@ -671,7 +671,7 @@ pub struct ConversionError<V> {
   )
 )]
 #[derive(Clone, Copy)]
-enum Refusal {
+pub(crate) enum Refusal {
   Shape,
   Memory(core::alloc::Layout),
 }
@@ -701,6 +701,11 @@ impl<V> ConversionError<V> {
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl<V> ConversionError<V> {
+  #[inline]
+  pub(crate) const fn new(value: V, refusal: Refusal) -> Self {
+    Self { value, refusal }
+  }
+
   /// The target cannot hold `value`.
   #[inline]
   pub(crate) const fn unrepresentable(value: V) -> Self {

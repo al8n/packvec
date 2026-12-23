@@ -1,14 +1,19 @@
 #[cfg(not(feature = "extra-platforms"))]
 pub(super) use core::sync::atomic::AtomicPtr;
-#[cfg(not(feature = "extra-platforms"))]
-use core::sync::atomic::AtomicUsize;
-use core::sync::atomic::Ordering;
-use core::{mem::MaybeUninit, ptr};
+use core::{
+  alloc::{Allocator, Layout as AllocLayout},
+  mem::needs_drop,
+  ptr::{self, NonNull},
+  sync::atomic::Ordering,
+};
 #[cfg(feature = "extra-platforms")]
 pub(super) use portable_atomic::AtomicPtr;
-#[cfg(feature = "extra-platforms")]
-use portable_atomic::AtomicUsize;
-use std::{boxed::Box, vec::Vec as StdVec};
+use std::{alloc::handle_alloc_error, vec::Vec as StdVec};
+
+use crate::{
+  block::{AtomicUsize, Count, Memory},
+  layout::DefaultAlloc,
+};
 
 // The low two owner bits distinguish real std::vec::Vec headers (00), static or managed
 // owners and Arc geometry (01), a full raw std::vec::Vec (10), and raw std::vec::Vec geometry (11).
@@ -27,6 +32,42 @@ pub(super) const AVAILABLE: bool = align_of::<*const ()>() >= 4
   && align_of::<usize>() >= align_of::<AtomicPtr<()>>()
   && size_of::<*mut ()>() == size_of::<AtomicPtr<()>>()
   && size_of::<*mut ()>().is_multiple_of(align_of::<AtomicPtr<()>>());
+
+/// Whether an exact-capacity vector over `A` is kept without a header, so that its descriptor alone
+/// owns it until it is first shared.
+///
+/// Such a descriptor has no place for an allocator. It needs none for one without bytes: forgetting
+/// the vector keeps the one value that came in, and [`take_unit`] gives it back once. An allocator
+/// with a destructor takes a header, where its value has an address and one owner.
+pub(super) const fn keeps_raw<A>() -> bool {
+  AVAILABLE && size_of::<A>() == 0 && !needs_drop::<A>()
+}
+
+/// Lends the allocator of a raw vector: a reference to no bytes.
+///
+/// It is named for every `A`, in arms that run for a raw one alone, and checks that itself.
+pub(super) fn unit_ref<'a, A>() -> &'a A {
+  assert!(size_of::<A>() == 0 && !needs_drop::<A>());
+  // SAFETY: `A` has no bytes, so an aligned, non-null pointer is a valid reference to one. The
+  // caller's descriptor holds the value that came in with its vector, which this borrows.
+  unsafe { NonNull::<A>::dangling().as_ref() }
+}
+
+/// Takes the allocator of a raw vector by value.
+///
+/// There is one such value, which came in with the vector and was forgotten with it. It goes to
+/// whoever takes the vector over: into the `std::vec::Vec` that takes the elements, or that the
+/// final drop makes. A descriptor that a header replaces leaves the value in that header's `alloc`
+/// field, which has no bytes to write.
+///
+/// # Safety
+///
+/// The caller consumes the raw descriptor, or has replaced it, and takes the value once.
+pub(super) unsafe fn take_unit<A>() -> A {
+  assert!(size_of::<A>() == 0 && !needs_drop::<A>());
+  // SAFETY: Reading no bytes makes the value that was forgotten. The caller takes it once.
+  unsafe { NonNull::<A>::dangling().read() }
+}
 
 // An exact-capacity vector has no hidden elements at adoption. Caching its
 // length in the owner word lets consumption recover both raw parts from aligned
@@ -73,54 +114,83 @@ const IN_TAIL: usize = 1 << (usize::BITS - 1);
 // Every vector that is not adopted as a raw marker takes its header here.
 // A header that fits the vector's own spare capacity is placed in the
 // constructor: that is arithmetic and four stores. Only a header that needs
-// an allocation leaves it, and through a single call.
+// an allocation leaves it, and through a single call. If that is refused, the
+// vector comes back as it was.
 #[inline(always)]
-pub(super) fn place_header<T>(mut values: StdVec<T>) -> (*mut T, *const ()) {
+pub(super) fn place_header<T, A: Allocator>(
+  mut values: StdVec<T, A>,
+) -> Result<(*mut T, *const ()), StdVec<T, A>> {
   let base = values.as_mut_ptr();
   let len = values.len();
   let capacity = values.capacity();
   let tail = if single_spare_needs_box(&values) {
     None
   } else {
-    tail_header(base, len, capacity)
+    tail_header::<T, A>(base, len, capacity)
   };
-  let Some(header) = tail else {
-    return box_vec(values);
+  let (header, len) = match tail {
+    Some(header) => (header, len | IN_TAIL),
+    None => {
+      let header = own_header(&values);
+      if header.is_null() {
+        return Err(values);
+      }
+      (header, len)
+    }
   };
-  // SAFETY: The exclusive std::vec::Vec owns these aligned bytes beyond all of its
-  // initialized elements. Its raw base retains the original provenance.
-  unsafe { header.write(VecHeader::new(base, len | IN_TAIL, capacity, 1)) };
-  core::mem::forget(values);
-  (base, header.cast())
+  let (base, .., alloc) = values.into_raw_parts_with_allocator();
+  let parts = Parts {
+    base: base.cast_const(),
+    len,
+    capacity,
+  };
+  // SAFETY: The header lies in memory of its own, made with its layout, or in aligned bytes that the
+  // exclusive std::vec::Vec owns beyond all of its initialized elements. The raw base retains the
+  // original provenance. The allocator that made the vector, and a header of its own, moves into
+  // it, and nothing unwinds.
+  unsafe {
+    parts.write::<A>(header, 1);
+    (&raw mut (*header).alloc).write(alloc);
+  }
+  Ok((base, header.cast_const().cast()))
 }
 
 // One spare element cannot hold a header when the element itself is smaller.
 #[inline]
-fn single_spare_needs_box<T>(values: &StdVec<T>) -> bool {
-  size_of::<T>() < size_of::<VecHeader<T>>() && values.capacity() - values.len() == 1
+fn single_spare_needs_box<T, A: Allocator>(values: &StdVec<T, A>) -> bool {
+  size_of::<T>() < size_of::<VecHeader<T, A>>() && values.capacity() - values.len() == 1
 }
 
-// The allocation and its call stay out of the constructors.
+// Memory for a header of its own, from the vector's allocator, or null for a refusal. The
+// allocation and its call stay out of the constructors.
 #[inline(never)]
-fn box_vec<T>(mut values: StdVec<T>) -> (*mut T, *const ()) {
-  // Keep the input live until allocation succeeds, including on unwind.
-  let header = Box::<VecHeader<T>>::new_uninit();
-  let base = values.as_mut_ptr();
-  let owner = Box::into_raw(header).cast::<VecHeader<T>>();
-  // SAFETY: The fresh box has the layout of the entire header.
-  unsafe { owner.write(VecHeader::new(base, values.len(), values.capacity(), 1)) };
-  core::mem::forget(values);
-  (base, owner.cast())
+fn own_header<T, A: Allocator>(values: &StdVec<T, A>) -> *mut VecHeader<T, A> {
+  match Memory::allocate(values.allocator(), VecHeader::<T, A>::LAYOUT) {
+    Ok(memory) => memory.into_ptr().as_ptr().cast(),
+    Err(_) => ptr::null_mut(),
+  }
 }
 
-fn tail_header<T>(base: *mut T, len: usize, capacity: usize) -> Option<*mut VecHeader<T>> {
+fn tail_header<T, A: Allocator>(
+  base: *mut T,
+  len: usize,
+  capacity: usize,
+) -> Option<*mut VecHeader<T, A>> {
   // Non-ZST std::vec::Vec allocations are at most isize::MAX bytes. ZSTs contribute
   // zero bytes even though std::vec::Vec reports usize::MAX capacity for them.
   let spare_bytes = (capacity - len) * size_of::<T>();
-  let available = spare_bytes.checked_sub(size_of::<VecHeader<T>>())?;
+  let available = spare_bytes.checked_sub(size_of::<VecHeader<T, A>>())?;
   let tail = base.wrapping_add(len).cast::<u8>();
-  let padding = tail.align_offset(align_of::<VecHeader<T>>());
+  let padding = tail.align_offset(align_of::<VecHeader<T, A>>());
   (padding <= available).then(|| tail.wrapping_add(padding).cast())
+}
+
+/// The spare elements with which a vector always holds its header: the fewest whose bytes hold a
+/// header and, when the header is the more aligned, the padding that brings it to its alignment.
+/// `T` has a size.
+pub(in crate::layout) const fn header_room<T, A: Allocator>() -> usize {
+  let padding = align_of::<VecHeader<T, A>>().saturating_sub(align_of::<T>());
+  (size_of::<VecHeader<T, A>>() + padding).div_ceil(size_of::<T>())
 }
 
 pub(super) fn narrow(owner: *const (), front: usize, back: usize) -> Option<*const ()> {
@@ -132,80 +202,147 @@ pub(super) fn narrow(owner: *const (), front: usize, back: usize) -> Option<*con
   encode(prefix + front, suffix + back)
 }
 
-// Only a published header owns the buffer. A losing promotion candidate
-// contains inert raw parts and can be dropped without touching any T.
-pub(super) struct VecHeader<T> {
+/// The block that vector handles share. It owns the vector's buffer, and holds the allocator that
+/// made the buffer, and made this block unless it lies in the buffer's spare capacity.
+///
+/// `repr(C)`, with the allocator last, keeps the first four fields in one place for every `A`. No
+/// reference covers more than one field: another holder may free the block while a `&self` to the
+/// count is live, which [`Count`] allows for the count alone.
+#[repr(C)]
+pub(super) struct VecHeader<T, A: Allocator = DefaultAlloc> {
   strong: AtomicUsize,
   pub(super) base: *const T,
+  // The vector's length, with `IN_TAIL` for a header in its spare capacity.
+  len: usize,
+  capacity: usize,
+  alloc: A,
+}
+
+const _: () = assert!(size_of::<VecHeader<u8>>() == 4 * size_of::<usize>());
+
+/// The raw parts of a vector, all but its allocator. It owns nothing.
+pub(super) struct Parts<T> {
+  base: *const T,
   len: usize,
   capacity: usize,
 }
 
-impl<T> VecHeader<T> {
-  pub(super) fn new(base: *const T, len: usize, capacity: usize, strong: usize) -> Self {
+impl<T> Parts<T> {
+  pub(super) fn new(base: *const T, len: usize, capacity: usize) -> Self {
     Self {
-      strong: AtomicUsize::new(strong),
       base,
       len,
       capacity,
     }
   }
 
-  fn parts(owner: *const (), data: *const (), len: usize, strong: usize) -> Self {
+  // The whole vector behind a raw descriptor with this owner word and window.
+  fn of_raw(owner: *const (), data: *const (), len: usize) -> Self {
     if owner == NO_HIDDEN_ELEMENTS || full_len(owner).is_some() {
-      return Self::new(data.cast(), len, len, strong);
+      return Self::new(data.cast(), len, len);
     }
     let (prefix, suffix) = counts(owner);
     let len = prefix + len + suffix;
-    Self::new(data.cast::<T>().wrapping_sub(prefix), len, len, strong)
+    Self::new(data.cast::<T>().wrapping_sub(prefix), len, len)
   }
 
-  pub(super) unsafe fn take_raw(owner: *const (), data: *const (), len: usize) -> StdVec<T> {
-    // SAFETY: The caller consumes the unpromoted descriptor and all its elements.
-    unsafe { Self::parts(owner, data, len, 1).into_vec() }
-  }
-
-  unsafe fn into_vec(self) -> StdVec<T> {
-    // SAFETY: The caller owns the original allocation, including hidden elements.
-    unsafe { StdVec::from_raw_parts(self.base.cast_mut(), self.len & !IN_TAIL, self.capacity) }
-  }
-
-  // Called exactly once with the unique or final strong reference. Move out
-  // all four words before returning the entire allocation to std::vec::Vec, so no
-  // pointer to an embedded header is used after the tail becomes writable.
-  unsafe fn finish(owner: *const ()) -> StdVec<T> {
-    let ptr = owner.cast_mut().cast::<Self>();
-    // SAFETY: No other thread can access any part of this header.
-    let header = unsafe { ptr.read() };
-    if header.len & IN_TAIL == 0 {
-      // SAFETY: A separate header was allocated as Box<Self>. The header has
-      // been moved out and MaybeUninit has the same allocation layout.
-      unsafe { drop(Box::from_raw(ptr.cast::<MaybeUninit<Self>>())) };
+  /// Writes the four words of a header, and leaves its allocator unwritten.
+  ///
+  /// # Safety
+  ///
+  /// `header` must be valid for writes and aligned.
+  #[inline(always)]
+  unsafe fn write<A: Allocator>(self, header: *mut VecHeader<T, A>, strong: usize) {
+    // SAFETY: The caller's. Each field is written on its own.
+    unsafe {
+      (&raw mut (*header).strong).write(Count::new(strong));
+      (&raw mut (*header).base).write(self.base);
+      (&raw mut (*header).len).write(self.len);
+      (&raw mut (*header).capacity).write(self.capacity);
     }
-    // SAFETY: This final reference owns the std::vec::Vec, independent of header storage.
-    unsafe { header.into_vec() }
+  }
+}
+
+impl<T, A: Allocator> VecHeader<T, A> {
+  pub(super) const LAYOUT: AllocLayout = AllocLayout::new::<Self>();
+
+  /// The vector behind a raw descriptor.
+  ///
+  /// # Safety
+  ///
+  /// The caller consumes the unpromoted descriptor and all its elements, hidden ones included.
+  pub(super) unsafe fn take_raw(owner: *const (), data: *const (), len: usize) -> StdVec<T, A> {
+    let Parts {
+      base,
+      len,
+      capacity,
+    } = Parts::of_raw(owner, data, len);
+    // SAFETY: The caller's: the original allocation, with the value of `A` that came in with it.
+    unsafe { StdVec::from_raw_parts_in(base.cast_mut(), len, capacity, take_unit()) }
+  }
+
+  /// The vector that the header owns, with the header's allocator. The header is gone.
+  ///
+  /// The fields move out before the entire allocation returns to std::vec::Vec, so no
+  /// pointer to an embedded header is used after the tail becomes writable.
+  ///
+  /// # Safety
+  ///
+  /// `owner` is a header whose unique or final strong reference the caller gives up.
+  pub(super) unsafe fn finish(owner: *const ()) -> StdVec<T, A> {
+    let header = owner.cast_mut().cast::<Self>();
+    // SAFETY: No other thread can access any part of this header. Each field moves out once. The
+    // allocator made the buffer, and a header that is not in it. It is out of that header before
+    // it frees it.
+    unsafe {
+      let base = (&raw const (*header).base).read();
+      let len = (&raw const (*header).len).read();
+      let capacity = (&raw const (*header).capacity).read();
+      let alloc = (&raw const (*header).alloc).read();
+      if len & IN_TAIL == 0 {
+        drop(Memory::adopt(
+          NonNull::new_unchecked(header).cast(),
+          Self::LAYOUT,
+          &alloc,
+        ));
+      }
+      StdVec::from_raw_parts_in(base.cast_mut(), len & !IN_TAIL, capacity, alloc)
+    }
+  }
+
+  /// The allocator in a live header.
+  ///
+  /// # Safety
+  ///
+  /// `owner` is a header, and a reference to it outlives `'a`.
+  pub(super) unsafe fn allocator<'a>(owner: *const ()) -> &'a A {
+    // SAFETY: The caller's. The field is written before the header is published, and moves out only
+    // with the last reference.
+    unsafe {
+      let alloc = &raw const (*owner.cast::<Self>()).alloc;
+      &*alloc
+    }
   }
 
   #[inline]
   pub(super) unsafe fn retain(owner: *const ()) {
-    // SAFETY: The source handle pins this initialized atomic.
-    let old = unsafe {
-      (*owner.cast::<Self>())
-        .strong
-        .fetch_add(1, Ordering::Relaxed)
-    };
-    if old > isize::MAX as usize {
-      refcount_overflow();
+    // SAFETY: The source handle pins this initialized atomic. The borrow covers the count alone.
+    unsafe {
+      let strong = &raw const (*owner.cast::<Self>()).strong;
+      (*strong).increment();
     }
   }
 
   pub(super) unsafe fn strong_count(owner: *const ()) -> usize {
     // SAFETY: The caller owns a live reference. Acquire pairs with any prior
     // release of the buffer before a unique consumer reuses its elements.
-    unsafe { (*owner.cast::<Self>()).strong.load(Ordering::Acquire) }
+    unsafe {
+      let strong = &raw const (*owner.cast::<Self>()).strong;
+      (*strong).get()
+    }
   }
 
-  pub(super) unsafe fn try_take(owner: *const ()) -> Option<StdVec<T>> {
+  pub(super) unsafe fn try_take(owner: *const ()) -> Option<StdVec<T, A>> {
     // SAFETY: The caller transfers a strong reference on success. No weak
     // pointers exist, and an exclusively consumed final handle cannot be cloned.
     if unsafe { Self::strong_count(owner) } == 1 {
@@ -217,53 +354,100 @@ impl<T> VecHeader<T> {
 
   #[inline]
   pub(super) unsafe fn release(owner: *const ()) {
-    // SAFETY: The handle transfers one live strong reference.
-    let strong = unsafe { &(*owner.cast::<Self>()).strong };
-    if strong.fetch_sub(1, Ordering::Release) == 1 {
-      // All prior accesses happen before final destruction. The load also
-      // exposes this acquire to thread sanitizers that do not model fences.
-      strong.load(Ordering::Acquire);
+    // SAFETY: The handle transfers one live strong reference. The borrow covers the count alone, and
+    // from the decrement on another holder may free the header.
+    let last = unsafe {
+      let strong = &raw const (*owner.cast::<Self>()).strong;
+      (*strong).decrement()
+    };
+    if last {
       // SAFETY: This was the final strong reference, including across threads.
       drop(unsafe { Self::finish(owner) });
     }
   }
 }
 
-#[cold]
-#[inline(never)]
-extern "C" fn refcount_overflow() -> ! {
-  #[cfg(feature = "std")]
-  std::process::abort();
-  // A panic cannot unwind across this ABI, including in alloc-only builds.
-  #[cfg(not(feature = "std"))]
-  panic!("vector reference count overflow")
+/// A header of its own for the vector of a raw descriptor, with `strong` references. Refused memory
+/// ends the process.
+///
+/// `A` has no bytes, so the header's `alloc` field holds the descriptor's value as soon as the header
+/// replaces the descriptor's word.
+///
+/// # Safety
+///
+/// `keeps_raw::<A>()` holds, and `parts` are those of a live raw descriptor. The caller replaces its
+/// owner word by the header, or frees the header as plain memory.
+unsafe fn raw_header<T, A: Allocator>(parts: Parts<T>, strong: usize) -> NonNull<VecHeader<T, A>> {
+  let layout = VecHeader::<T, A>::LAYOUT;
+  let header = match Memory::allocate(unit_ref::<A>(), layout) {
+    Ok(memory) => memory.into_ptr().cast::<VecHeader<T, A>>(),
+    Err(_) => handle_alloc_error(layout),
+  };
+  // SAFETY: Fresh memory with the header's layout.
+  unsafe { parts.write::<A>(header.as_ptr(), strong) };
+  header
 }
 
-pub(super) fn box_raw<T>(owner: *const (), data: *const (), len: usize) -> *const () {
-  Box::into_raw(Box::new(VecHeader::<T>::parts(owner, data, len, 1))).cast()
+/// Replaces the owner word of a raw descriptor that the caller owns alone.
+///
+/// # Safety
+///
+/// The three describe a raw descriptor, whose word the caller overwrites with the result.
+pub(super) unsafe fn box_raw<T, A: Allocator>(
+  owner: *const (),
+  data: *const (),
+  len: usize,
+) -> *const () {
+  // SAFETY: The caller's.
+  unsafe { box_parts::<T, A>(Parts::of_raw(owner, data, len)) }
 }
 
-// Publish both the source and peer counts in one step. Even if a contender
-// is preempted, another clone can immediately retain the winning header.
-pub(super) unsafe fn promote<T>(
+/// As `box_raw`, for the parts of the whole vector.
+///
+/// # Safety
+///
+/// As for `box_raw`.
+pub(super) unsafe fn box_parts<T, A: Allocator>(parts: Parts<T>) -> *const () {
+  // SAFETY: The caller's.
+  unsafe { raw_header::<T, A>(parts, 1) }
+    .as_ptr()
+    .cast_const()
+    .cast()
+}
+
+/// Publishes a header for the raw descriptor in `slot`, for the source and one new peer, and returns
+/// the header that is there: this one, or that of another thread, retained for the peer.
+///
+/// # Safety
+///
+/// `owner`, `data` and `len` are the source's owner word, as loaded from `slot`, and its window.
+pub(super) unsafe fn promote<T, A: Allocator>(
   slot: &AtomicPtr<()>,
   owner: *const (),
   data: *const (),
   len: usize,
 ) -> *const () {
-  // SAFETY: The candidate represents this source plus the caller's new peer.
-  unsafe { publish(slot, owner, VecHeader::<T>::parts(owner, data, len, 2)) }
+  // SAFETY: The caller's.
+  unsafe { publish::<T, A>(slot, owner, Parts::of_raw(owner, data, len)) }
 }
 
-// The expected word belongs to the borrowed source. Its replacement must
-// describe the same buffer with one reference for the source and one for the peer.
-pub(super) unsafe fn publish<T>(
+/// As `promote`, for the parts of the whole vector.
+///
+/// The header carries the counts of both the source and the peer from the start. Even if a contender
+/// is preempted, another clone can immediately retain the winning header.
+///
+/// # Safety
+///
+/// The expected word belongs to the borrowed source, `keeps_raw::<A>()` holds, and `parts` are those
+/// of its whole vector.
+pub(super) unsafe fn publish<T, A: Allocator>(
   slot: &AtomicPtr<()>,
   expected: *const (),
-  candidate: VecHeader<T>,
+  parts: Parts<T>,
 ) -> *const () {
-  let candidate = Box::into_raw(Box::new(candidate));
-  let published = candidate.cast::<()>();
+  // SAFETY: The caller's. The loser frees the header as plain memory below.
+  let candidate = unsafe { raw_header::<T, A>(parts, 2) };
+  let published = candidate.as_ptr().cast::<()>();
   match slot.compare_exchange(
     expected.cast_mut(),
     published,
@@ -272,11 +456,16 @@ pub(super) unsafe fn publish<T>(
   ) {
     Ok(_) => published,
     Err(winner) => {
-      // SAFETY: The loser owns only its unpublished box. The borrowed source
-      // pins the winning header and this clone needs its own reference.
+      // SAFETY: The loser owns only its unpublished memory, whose raw parts are inert, and which
+      // never held a value of `A`: that is in the winner's header. The borrowed source pins the
+      // winning header and this clone needs its own reference.
       unsafe {
-        drop(Box::from_raw(candidate));
-        VecHeader::<T>::retain(winner);
+        drop(Memory::adopt(
+          candidate.cast(),
+          VecHeader::<T, A>::LAYOUT,
+          unit_ref::<A>(),
+        ));
+        VecHeader::<T, A>::retain(winner);
       }
       winner
     }
@@ -306,8 +495,10 @@ mod tests {
         assert_eq!(counts(narrow(owner, front, back).unwrap()), (front, back));
       }
     }
-    let header = VecHeader::<u8>::new(core::ptr::null(), 0, 0, 1);
-    let owner = core::ptr::from_ref(&header).cast();
+    let owner = NonNull::<VecHeader<u8>>::dangling()
+      .as_ptr()
+      .cast_const()
+      .cast();
     assert!(!raw(owner));
     assert_eq!(full_len(owner), None);
   }
@@ -320,7 +511,7 @@ mod tests {
     let base = bytes.0.as_mut_ptr().wrapping_add(1);
     assert_eq!(base.addr() & 1, 1);
     let raw = encode(2, 1).unwrap();
-    let parts = VecHeader::<u8>::parts(raw, base.wrapping_add(2).cast(), 3, 1);
+    let parts = Parts::<u8>::of_raw(raw, base.wrapping_add(2).cast(), 3);
     assert_eq!(
       (parts.base, parts.len, parts.capacity),
       (base.cast_const(), 6, 6)
@@ -379,7 +570,7 @@ mod tests {
           let (base, capacity) = (values.as_mut_ptr(), values.capacity());
           // The spare count selects the placement only at this exact capacity.
           assert_eq!(capacity, len + spare);
-          let (data, owner) = place_header(values);
+          let (data, owner) = place_header(values).ok().unwrap();
           assert_eq!(data, base);
           assert!(!raw(owner));
           let header = owner.cast::<VecHeader<T>>();
@@ -421,7 +612,7 @@ mod tests {
     // A zero-sized vector has no bytes to spare, whatever its capacity.
     let slots = std::vec![(); 5];
     let base = slots.as_ptr();
-    let (data, owner) = place_header(slots);
+    let (data, owner) = place_header(slots).ok().unwrap();
     assert_eq!(data.cast_const(), base);
     assert!(!raw(owner));
     let header = owner.cast::<VecHeader<()>>();

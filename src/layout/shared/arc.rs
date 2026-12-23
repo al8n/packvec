@@ -79,14 +79,12 @@ impl<T: Send + Sync, S: InlineSize> Vec<T, S> {
       return Err(values);
     }
     let data = Arc::into_raw(values).cast::<T>();
-    Ok(Self {
-      layout: Layout::external(
-        data,
-        ptr::without_provenance(TAG),
-        len,
-        core::num::NonZeroU8::new(super::EXTERNAL).unwrap(),
-      ),
-    })
+    Ok(Self::from_layout(Layout::external(
+      data,
+      ptr::without_provenance(TAG),
+      len,
+      core::num::NonZeroU8::new(super::EXTERNAL).unwrap(),
+    )))
   }
 }
 
@@ -229,13 +227,19 @@ mod tests {
     type Tiny<T> = VecN<T, { size_of::<usize>() }>;
     let boxed = vec![3].into_boxed_slice();
     let base = boxed.as_ptr();
-    let returned = Tiny::try_from_boxed_slice(boxed).err().unwrap();
+    let returned = Tiny::try_from_boxed_slice(boxed)
+      .err()
+      .unwrap()
+      .into_value();
     assert_eq!(returned.as_ptr(), base);
     let arc = Arc::<[u32]>::from(returned);
     let returned = Tiny::try_from_arc(arc.clone()).err().unwrap();
     assert!(Arc::ptr_eq(&returned, &arc));
     let huge: Box<[()]> = Box::new([(); isize::MAX as usize + 1]);
-    let returned = Vec::<()>::try_from_boxed_slice(huge).err().unwrap();
+    let returned = Vec::<()>::try_from_boxed_slice(huge)
+      .err()
+      .unwrap()
+      .into_value();
     assert_eq!(returned.len(), isize::MAX as usize + 1);
     let huge = Arc::from(returned);
     let returned = Vec::<()>::try_from_arc(Arc::clone(&huge)).err().unwrap();

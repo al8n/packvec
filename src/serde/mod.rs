@@ -224,8 +224,9 @@ fn adopt<S: InlineSize>(bytes: StdVec<u8>) -> Result<Vec<u8, S>, TryPutError> {
   }
   let requested = bytes.len();
   #[cfg(packvec_atomic)]
-  if let Ok(vector) = Vec::<u8, S>::try_from_vec(bytes) {
-    return Ok(vector);
+  match Vec::<u8, S>::try_from_vec(bytes) {
+    Ok(vector) => return Ok(vector),
+    Err(error) => drop(error.unfit()),
   }
   Err(TryPutError {
     requested,
@@ -527,10 +528,13 @@ impl<S: InlineSize> Visitor<'_> for Utf8BytesVisitor<S> {
       match Vec::<u8, S>::try_from_vec(bytes) {
         Ok(vec) => Utf8Vec::<S>::from_utf8(vec)
           .map_err(|err| E::invalid_value(Unexpected::Bytes(err.as_bytes()), &self)),
-        Err(_) => Err(E::custom(TryPutError {
-          requested,
-          available,
-        })),
+        Err(error) => {
+          drop(error.unfit());
+          Err(E::custom(TryPutError {
+            requested,
+            available,
+          }))
+        }
       }
     }
     #[cfg(not(packvec_atomic))]

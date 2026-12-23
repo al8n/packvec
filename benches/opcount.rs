@@ -202,7 +202,7 @@ mod driver {
     type Frame = packvec::Bytes;
     type Buffer = packvec::BytesMut;
     fn from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>> {
-      Self::try_from_vec(values)
+      Self::try_from_vec(values).map_err(packvec::ConversionError::into_value)
     }
     fn range(&self, range: Range<usize>) -> Self {
       self.slice(range)
