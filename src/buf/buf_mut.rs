@@ -1247,7 +1247,7 @@ unsafe impl<T: BufMut + ?Sized> BufMut for &mut T {
 
 // SAFETY: As for `&mut T`: every required method forwards to the boxed target's.
 #[cfg(any(feature = "std", feature = "alloc"))]
-unsafe impl<T: BufMut + ?Sized> BufMut for Box<T> {
+unsafe impl<T: BufMut + ?Sized, A: Allocator> BufMut for Box<T, A> {
   deref_forward_bufmut!();
 }
 
@@ -1369,6 +1369,9 @@ unsafe impl BufMut for &mut [MaybeUninit<u8>] {
 
 /// Appends to the vector, over any allocator. A vector in an arena takes writes here, and becomes a
 /// [`Bytes`](crate::Bytes) by `From`, which keeps the buffer.
+///
+/// Refused memory ends the process, in the `try_` forms too, as std's own appends do. The vector's
+/// `try_reserve(n)` first avoids that for the next `n` bytes.
 // SAFETY: The chunk is the vector's spare capacity: the slots past its initialized elements,
 // which the vector owns and borrows out exclusively. `advance_mut` checks `cnt` against that
 // spare capacity before `set_len` exposes its first `cnt` slots, which the caller initialized.

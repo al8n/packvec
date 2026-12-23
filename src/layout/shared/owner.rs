@@ -217,17 +217,22 @@ pub(super) unsafe fn retain_managed(owner: *const ()) {
 /// The `bytes::Bytes` that `owner` stores, where its table is
 /// `BYTES_OPS`, and `None` for every other owner.
 ///
+/// It asks nothing about `A`: no table but `BYTES_OPS` has the mark, and that one exists for the
+/// default allocator alone.
+///
 /// # Safety
 ///
-/// `owner` must be the owner word of a live external descriptor of `u8`, read
+/// `owner` must be the owner word of a live external descriptor of `u8` over `A`, read
 /// as `operations` requires, and that descriptor's reference to it must
 /// outlive `'a`.
 #[cfg(any(feature = "bytes", feature = "async-graphql"))]
-pub(super) unsafe fn foreign_bytes<'a>(owner: *const ()) -> Option<&'a ::bytes::Bytes> {
+pub(super) unsafe fn foreign_bytes<'a, A: Allocator>(
+  owner: *const (),
+) -> Option<&'a ::bytes::Bytes> {
   // SAFETY: The caller's: a live external descriptor of `u8`. `operations`
   // gives a vector or static owner a table in constant storage, whose marker
   // is `None`, and reads a managed owner's table from its first field.
-  let ops = unsafe { operations::<u8, DefaultAlloc>(owner) };
+  let ops = unsafe { operations::<u8, A>(owner) };
   if ops.foreign != Some(ForeignOwner::BytesBytes) {
     return None;
   }

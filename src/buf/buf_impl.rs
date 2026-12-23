@@ -11,6 +11,8 @@ use crate::{
   },
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
+use core::alloc::Allocator;
+#[cfg(any(feature = "std", feature = "alloc"))]
 use std::boxed::Box;
 #[cfg(feature = "std")]
 use std::io::IoSlice;
@@ -985,6 +987,10 @@ pub trait Buf {
   /// copies. For example, `Bytes` implementation will do a shallow copy
   /// (ref-count increment).
   ///
+  /// The [`Bytes`] is one of the default allocator, which alone may free its storage. What is said
+  /// below of the handles of this crate holds for a handle over that allocator. One over any other
+  /// copies a frame out of its heap block, and names the free way in its own docs.
+  ///
   /// The default copies the bytes into a new [`Bytes`]: inline when they fit there, and into
   /// shared storage otherwise. Shared storage needs `alloc` or `std` and shared ownership, which
   /// native pointer-width atomics or the `extra-platforms` feature provide. Without it a newly
@@ -1269,7 +1275,7 @@ impl<T: Buf + ?Sized> Buf for &mut T {
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<T: Buf + ?Sized> Buf for Box<T> {
+impl<T: Buf + ?Sized, A: Allocator> Buf for Box<T, A> {
   deref_forward_buf!();
 }
 

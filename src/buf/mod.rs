@@ -39,12 +39,14 @@
 //!   takes over the storage of a frame longer than its inline capacity: the whole heap window of
 //!   a byte `Vec` of any budget, where its `try_into_mut` would take the window without copying,
 //!   or the front of a heap-backed byte `VecMut` of any budget but the two-word one. The inline
-//!   window of a `Vec`, and a part of its window that `Take` selects, are copied. A two-word
+//!   window of a `Vec`, and a part of its window that `Take` selects, are copied. This holds between
+//!   two handles over the default allocator, and any other pair copies. A two-word
 //!   buffer neither takes a frame over nor hands one over, so that its `freeze` keeps working.
 //!   `put` copies from every other source, and from every source without shared ownership.
 //! - The `copy_to_bytes` of a byte `VecMut` copies a frame that fits a `Bytes` inline, and every
 //!   frame at the two-word budget or without shared ownership, where `bytes` splits every frame
-//!   off.
+//!   off. It copies every frame over an allocator other than the default one, and so does that of a
+//!   byte `Vec` with a heap block, since the frame is a `Bytes` of the default allocator.
 //! - [`IntoIter`] is an `ExactSizeIterator` only over buffers whose count is exact, which a
 //!   [`Chain`] is not: its count saturates at `usize::MAX`.
 //! - A chunk longer than one `IoSlice` holds, past `u32::MAX` bytes on Windows and UEFI, goes out

@@ -1643,6 +1643,20 @@ impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
   }
 }
 
+impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
+  /// This buffer under its plain name, when its allocator is the default one, as
+  /// `Vec::as_default_alloc`. Without shared ownership a buffer hands nothing over.
+  #[cfg(packvec_atomic)]
+  #[inline(always)]
+  pub(crate) fn as_default_alloc(&mut self) -> Option<&mut VecMut<T, S>> {
+    if !super::is_default::<A>() {
+      return None;
+    }
+    // SAFETY: `A` is the default allocator, so this is a cast of a type to itself.
+    Some(unsafe { &mut *ptr::from_mut(self).cast::<VecMut<T, S>>() })
+  }
+}
+
 // The moves of a heap window between budgets, for `Buf` and `BufMut`.
 impl<T, S: InlineSize> VecMut<T, S> {
   /// Whether a heap window of this budget gives frames away by splitting, and takes them over:

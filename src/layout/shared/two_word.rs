@@ -266,9 +266,11 @@ impl<T, S: InlineSize> Layout<T, S> {
   ///
   /// # Safety
   ///
-  /// The descriptor must be an external two-word vector, and the caller consumes it: it is never
+  /// The descriptor must be an external two-word vector over `A`, and the caller consumes it: it is never
   /// dropped or used again, as the parts carry its one reference.
-  pub(super) unsafe fn take_two_word_parts(&mut self) -> (*const T, *const (), usize) {
+  pub(super) unsafe fn take_two_word_parts<A: Allocator>(
+    &mut self,
+  ) -> (*const T, *const (), usize) {
     const { assert!(MAX_LEN <= vector::MAX_FULL_LEN) };
     // A full marker reads as a header where `AVAILABLE` is false, and a two-word vector exists only
     // where it holds.
@@ -294,7 +296,7 @@ impl<T, S: InlineSize> Layout<T, S> {
     // SAFETY: An even state is the live header that this descriptor holds a strong reference
     // to, and a header's base never changes. The exclusive borrow orders this read after the
     // header's publication.
-    let base = unsafe { (*state.cast::<VecHeader<T>>()).base };
+    let base = unsafe { (*state.cast::<VecHeader<T, A>>()).base };
     // A window starts `start(meta)` elements into the vector, and a full tag over a header, left
     // by a share that has since been dropped, starts at zero.
     (base.wrapping_add(start(meta)), state.cast_const(), len)

@@ -1,5 +1,6 @@
 use super::{Buf, Take};
 use crate::{InlineSize, Vec, VecMut};
+use core::alloc::Allocator;
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::{boxed::Box, collections::VecDeque};
 
@@ -150,9 +151,9 @@ use sealed::ExactRemaining;
 
 impl ExactRemaining for &[u8] {}
 
-impl<S: InlineSize> ExactRemaining for Vec<u8, S> {}
+impl<S: InlineSize, A: Allocator> ExactRemaining for Vec<u8, S, A> {}
 
-impl<S: InlineSize> ExactRemaining for VecMut<u8, S> {}
+impl<S: InlineSize, A: Allocator> ExactRemaining for VecMut<u8, S, A> {}
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 impl ExactRemaining for VecDeque<u8> {}
@@ -165,6 +166,6 @@ impl<T: ExactRemaining> ExactRemaining for Take<T> {}
 impl<T: ExactRemaining + ?Sized> ExactRemaining for &mut T {}
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<T: ExactRemaining + ?Sized> ExactRemaining for Box<T> {}
+impl<T: ExactRemaining + ?Sized, A: Allocator> ExactRemaining for Box<T, A> {}
 
 impl<T: ExactRemaining> ExactSizeIterator for IntoIter<T> {}

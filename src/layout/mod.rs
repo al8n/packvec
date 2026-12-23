@@ -1,8 +1,9 @@
 use core::{
   alloc::Allocator,
+  any::TypeId,
   fmt::Debug,
   marker::PhantomData,
-  mem::MaybeUninit,
+  mem::{self, MaybeUninit},
   num::NonZeroU8,
   ops::Range,
   ptr::{self, NonNull},
@@ -48,6 +49,37 @@ unsafe impl Allocator for NoGlobal {
   unsafe fn deallocate(&self, _ptr: core::ptr::NonNull<u8>, _layout: core::alloc::Layout) {
     unreachable!("NoGlobal never allocates memory")
   }
+}
+
+/// Whether `A` is the default allocator.
+///
+/// `TypeId::of` asks for a `'static` type, and most arenas are borrowed, so the question is asked of
+/// `A` with its lifetimes erased. `DefaultAlloc` has no lifetime and no parameter, so no other type
+/// answers `true`.
+///
+/// Never compare two callers' allocators this way: `&'a Arena` and `&'b Arena` have one id, and a
+/// block of the arena that goes first must not pass for a block of the other.
+#[inline(always)]
+pub(crate) fn is_default<A: Allocator>() -> bool {
+  trait Erased {
+    fn id(&self) -> TypeId
+    where
+      Self: 'static;
+  }
+  impl<A> Erased for PhantomData<A> {
+    #[inline(always)]
+    fn id(&self) -> TypeId
+    where
+      Self: 'static,
+    {
+      TypeId::of::<A>()
+    }
+  }
+  let marker = PhantomData::<A>;
+  // SAFETY: Only the lifetime bound of the trait object changes. The one method behind it reads
+  // nothing that a lifetime guards: it answers a constant, in which lifetimes are erased anyway.
+  let erased = unsafe { mem::transmute::<&dyn Erased, &(dyn Erased + 'static)>(&marker) };
+  erased.id() == TypeId::of::<DefaultAlloc>()
 }
 
 /// The layout of a block that vector handles share, where it has memory of its own.
