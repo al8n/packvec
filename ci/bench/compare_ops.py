@@ -2,13 +2,17 @@
 """The rows of two `callgrind_ops.py` CSVs, base and head, whose counts differ.
 
     compare_ops.py BASE.csv HEAD.csv [--noise N]
-    compare_ops.py selftest              nine made-up pairs, each with the verdict it must give
+    compare_ops.py selftest              made-up pairs, each with the verdict it must give
 
-Prints one line for each case and column that moved, and exits 1 if the head is above the base by
-more than `--noise` (default 0) anywhere, or lacks a row or an instruction count that the base has:
-an empty count is a run that was lost. An allocator column is empty when nothing called the function,
-so there it reads as zero. A row that only the head has is named and is no regression. Compare CSVs
-of one platform and one toolchain.
+Prints one line for each case and column that moved, and exits 1 if the head is above the base
+anywhere, or lacks a row or an instruction count that the base has: an empty count is a run that was
+lost. An allocator column is empty when nothing called the function, so there it reads as zero. A row
+that only the head has is named and is no regression. Compare CSVs of one platform and one toolchain.
+
+An instruction count has moved when it differs by more than `--noise` (default 0.1). One instruction
+more in each iteration is 1, so the code of the row has not made a smaller difference: it is work
+that the C library does once in many calls, and between two builds even the rows of `bytes` show it.
+Allocator calls are compared exactly.
 Standard library only.
 """
 import argparse
@@ -56,7 +60,9 @@ def compare(base, head, noise):
                 worse.append(name)
                 continue
             step = (b or 0) - (a or 0)
-            up = step > noise
+            if column in COLUMNS and abs(step) <= noise:
+                continue
+            up = step > 0
             print(f"{'WORSE   ' if up else 'moved   '} {name} {column}: {a} -> {b} ({step:+g})")
             if up:
                 worse.append(name)
@@ -87,7 +93,10 @@ def selftest():
          "WORSE    p/a malloc_net"),
         ("runs fewer instructions", same, table("p,a,9.000,8.000,1.000"), 0, 0,
          "moved    p/a ir_net_per_op"),
-        ("rises within the noise", same, more, 1, 0, "moved    p/a ir_net_per_op"),
+        ("rises within the noise", same, table("p,a,10.001,8.024,1.000"), 0.1, 0, "0 regression(s)"),
+        ("rises by more than the noise", same, more, 0.1, 1, "WORSE    p/a ir_net_per_op"),
+        ("makes one allocator call more in a hundred", same, table("p,a,10.000,8.000,1.010"), 0.1, 1,
+         "WORSE    p/a malloc_net"),
         ("lacks a row", same, table(), 0, 1, "MISSING  p/a: the head has no such row"),
         ("has a row of its own", table(), same, 0, 0, "new      p/a"),
         ("lacks an instruction count", same, table("p,a,,8.000,1.000"), 0, 1,
@@ -120,7 +129,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("base")
     ap.add_argument("head")
-    ap.add_argument("--noise", type=float, default=0.0)
+    ap.add_argument("--noise", type=float, default=0.1)
     args = ap.parse_args()
     return report(args.base, args.head, args.noise)
 
