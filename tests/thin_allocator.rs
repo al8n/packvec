@@ -1,7 +1,7 @@
 //! `ThinVec<T, A>` and `LocalThinVec<T, A>` over allocators of every shape.
 
 use core::{
-  alloc::{AllocError, Allocator, GlobalAlloc, Layout as AllocLayout},
+  alloc::{GlobalAlloc, Layout as AllocLayout},
   cell::Cell,
   marker::PhantomData,
   mem::{align_of, size_of},
@@ -9,7 +9,7 @@ use core::{
   ptr::{self, NonNull},
   sync::atomic::{AtomicUsize, Ordering},
 };
-use packvec::ThinVec;
+use packvec::{AllocError, Allocator, ThinVec};
 use std::{
   alloc::System,
   sync::{Arc, Mutex},
@@ -827,8 +827,7 @@ fn core_tier_thin_vec_empty_new_in_covariance_and_auto_traits() {
 mod local_tests {
   use super::heap_allocators::{FailAfterNAlloc, FailState, IndependentBumpArena};
   use super::*;
-  use packvec::{LocalThinVec, LocalVec, TryReserveError};
-  use std::alloc::Global;
+  use packvec::{Global, LocalThinVec, LocalVec, TryReserveError};
   use std::panic::{AssertUnwindSafe, catch_unwind};
   use std::rc::Rc;
 
@@ -1491,8 +1490,7 @@ mod local_tests {
 mod atomic_tests {
   use super::heap_allocators::{FailAfterNAlloc, FailState, IndependentBumpArena};
   use super::*;
-  use packvec::{LocalThinVec, TryReserveError};
-  use std::alloc::Global;
+  use packvec::{Global, LocalThinVec, TryReserveError};
   use std::panic::{AssertUnwindSafe, catch_unwind};
 
   const _: () = {
@@ -1901,4 +1899,250 @@ mod atomic_tests {
     assert_eq!(drops.load(Ordering::SeqCst), 4);
     stats.assert_clean();
   }
+  // The handle is unwrapped while its peers run, so nothing but the count orders their reads before
+  // the block is freed. With a weaker load in the check of the count, that free is a data race.
+  #[cfg(not(target_arch = "wasm32"))]
+  #[test]
+  fn unwrapping_waits_for_the_handles_on_other_threads() {
+    let threads = if cfg!(miri) { 3 } else { 8 };
+    let stats = CountingStats::new();
+    let drops = AtomicUsize::new(0);
+    let mut handle = ThinVec::from_exact_iter_in(
+      (0..3).map(|i| AtomicDrop(&drops, i)),
+      CountingAlloc::with_stats(&stats, 99),
+    );
+    let peers: std::vec::Vec<_> = (0..threads).map(|_| handle.clone()).collect();
+    let values = std::thread::scope(|scope| {
+      for peer in peers {
+        scope.spawn(move || {
+          let extra = peer.clone();
+          assert_eq!(peer.allocator().unwrap().id(), 99);
+          drop(peer);
+          assert_eq!(extra[1].1, 1);
+          drop(extra);
+        });
+      }
+      loop {
+        match handle.try_unwrap_into_vec() {
+          Ok(values) => break values,
+          Err(shared) => {
+            handle = shared;
+            std::thread::yield_now();
+          }
+        }
+      }
+    });
+    assert_eq!(values.allocator().id(), 99);
+    assert!(values.iter().map(|value| value.1).eq(0..3));
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    drop(values);
+    assert_eq!(drops.load(Ordering::SeqCst), 3);
+    stats.assert_clean();
+  }
 }
+
+// The way back into a vector, for both handles.
+macro_rules! into_vectors {
+  ($(#[$attr:meta])* $module:ident, $handle:ident) => {
+    $(#[$attr])*
+    mod $module {
+      use super::heap_allocators::{FailAfterNAlloc, FailState, IndependentBumpArena};
+      use super::*;
+      use packvec::$handle;
+      use std::panic::{AssertUnwindSafe, catch_unwind};
+
+      #[derive(Debug)]
+      struct Counted<'a>(&'a AtomicUsize, u32);
+
+      impl Drop for Counted<'_> {
+        fn drop(&mut self) {
+          self.0.fetch_add(1, Ordering::SeqCst);
+        }
+      }
+
+      #[test]
+      fn a_sole_handle_moves_its_elements_and_its_allocator_out() {
+        let stats = CountingStats::new();
+        let drops = AtomicUsize::new(0);
+        let alloc = CountingAlloc::with_stats(&stats, 42);
+        assert_zero_global_allocs(|| {
+          let thin = $handle::from_exact_iter_in([Counted(&drops, 1), Counted(&drops, 2)], alloc);
+          let peer = thin.clone();
+          let thin = thin.try_unwrap_into_vec().unwrap_err();
+          assert_eq!(thin.strong_count(), 2);
+          assert_eq!(thin[0].1, 1);
+          assert_eq!(peer[1].1, 2);
+          drop(peer);
+          assert_eq!(stats.total_allocs(), 1);
+
+          let values = thin.try_unwrap_into_vec().unwrap();
+          assert_eq!(stats.total_allocs(), 2);
+          assert_eq!(values.allocator().id(), 42);
+          assert!(values.iter().map(|value| value.1).eq([1, 2]));
+          assert_eq!(drops.load(Ordering::SeqCst), 0);
+          drop(values);
+          assert_eq!(drops.load(Ordering::SeqCst), 2);
+        });
+        assert_eq!(stats.clones(), 0);
+        assert_eq!(stats.drops(), 1);
+        stats.assert_clean();
+
+        let empty = $handle::<u32, _>::new_in(CountingAlloc::with_stats(&stats, 43));
+        assert!(empty.try_unwrap_into_vec().unwrap_err().is_empty());
+        stats.assert_clean();
+      }
+
+      #[test]
+      fn a_refused_buffer_gives_the_handle_back() {
+        // The block is request 0, and the vector's buffer request 1.
+        let state = FailState::new(1);
+        let drops = AtomicUsize::new(0);
+        let thin = $handle::from_exact_iter_in(
+          (0..3).map(|i| Counted(&drops, i)),
+          FailAfterNAlloc::with_state(&state),
+        );
+        let data = thin.as_slice().as_ptr();
+        let thin = thin.try_unwrap_into_vec().unwrap_err();
+        assert_eq!(thin.strong_count(), 1);
+        assert_eq!(thin.as_slice().as_ptr(), data);
+        assert!(thin.iter().map(|value| value.1).eq(0..3));
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+
+        let values = thin.try_unwrap_into_vec().unwrap();
+        assert!(values.iter().map(|value| value.1).eq(0..3));
+        drop(values);
+        assert_eq!(drops.load(Ordering::SeqCst), 3);
+        state.assert_clean();
+      }
+
+      #[test]
+      fn elements_without_a_size_or_over_aligned_move_out() {
+        let stats = CountingStats::new();
+        let alloc = |tag| Aligned64Alloc::with_stats(&stats, tag);
+
+        static UNIT_DROPS: AtomicUsize = AtomicUsize::new(0);
+        #[derive(Debug)]
+        struct Unit;
+        impl Drop for Unit {
+          fn drop(&mut self) {
+            UNIT_DROPS.fetch_add(1, Ordering::SeqCst);
+          }
+        }
+        let units = $handle::from_exact_iter_in((0..4).map(|_| Unit), alloc(1));
+        let units = units.try_unwrap_into_vec().unwrap();
+        assert_eq!((units.len(), units.allocator().tag), (4, 1));
+        assert_eq!(stats.total_allocs(), 1);
+        assert_eq!(UNIT_DROPS.load(Ordering::SeqCst), 0);
+        drop(units);
+        assert_eq!(UNIT_DROPS.load(Ordering::SeqCst), 4);
+        stats.assert_clean();
+
+        let wide = $handle::from_slice_in(&[Aligned128(11), Aligned128(22)], alloc(2));
+        let wide = wide.try_unwrap_into_vec().unwrap();
+        assert!(wide.as_ptr().addr().is_multiple_of(128));
+        assert_eq!(wide.as_slice(), &[Aligned128(11), Aligned128(22)]);
+        drop(wide);
+
+        let aligned_units = $handle::from_slice_in(&[AlignedZst; 5], alloc(3));
+        assert_eq!(aligned_units.try_unwrap_into_vec().unwrap().len(), 5);
+
+        let of_unit_allocator = $handle::from_slice_in(&[7u8, 8], AlignedZstAlloc);
+        assert_eq!(of_unit_allocator.try_unwrap_into_vec().unwrap(), [7, 8]);
+        stats.assert_clean();
+      }
+
+      // Moving a `&mut` or a `Box` out of the block asserts that it is unique.
+      #[test]
+      fn a_unique_reference_and_a_box_move_out_of_the_block() {
+        let stats = CountingStats::new();
+        let mut arena = NoCloneAlloc::with_stats(&stats, 0x5);
+        let thin = $handle::from_slice_in(&[1u32, 2, 3], &mut arena);
+        let values = thin.try_unwrap_into_vec().unwrap();
+        assert_eq!(values, [1, 2, 3]);
+        assert_eq!(values.allocator().tag(), 0x5);
+        drop(values);
+        drop(arena);
+
+        let boxed = Box::new(NoCloneAlloc::with_stats(&stats, 0x6));
+        let thin = $handle::from_slice_in(&[4u32, 5, 6], boxed);
+        let values = thin.try_unwrap_into_vec().unwrap();
+        assert_eq!(values, [4, 5, 6]);
+        assert_eq!(values.allocator().tag(), 0x6);
+        drop(values);
+        assert_eq!(stats.drops(), 2);
+        stats.assert_clean();
+      }
+
+      #[test]
+      fn into_vec_in_clones_from_one_allocator_into_another() {
+        let source = IndependentBumpArena::new();
+        let target = IndependentBumpArena::new();
+        let id = target.slab_id();
+        assert_ne!(source.slab_id(), id);
+        let thin = $handle::from_slice_in(&[5u16, 6, 7, 8], source);
+        let peer = thin.clone();
+        let values = thin.into_vec_in(target);
+        assert_eq!(values, [5, 6, 7, 8]);
+        assert_eq!(values.allocator().slab_id(), id);
+        assert_eq!(values.allocator().live_blocks(), 1);
+        assert_eq!(peer.strong_count(), 1);
+        assert_eq!(peer.as_slice(), &[5, 6, 7, 8]);
+
+        let stats = CountingStats::new();
+        let empty = $handle::<u32, _>::new_in(CountingAlloc::with_stats(&stats, 1));
+        let values = empty.into_vec_in(CountingAlloc::with_stats(&stats, 2));
+        assert!(values.is_empty());
+        assert_eq!(values.allocator().id(), 2);
+        assert_eq!(stats.total_allocs(), 0);
+        drop(values);
+        stats.assert_clean();
+      }
+
+      #[test]
+      fn a_clone_that_panics_in_into_vec_in_leaks_nothing() {
+        struct Bomb<'a> {
+          drops: &'a AtomicUsize,
+          panic: bool,
+        }
+        impl Clone for Bomb<'_> {
+          fn clone(&self) -> Self {
+            assert!(!self.panic, "clone panic");
+            Self {
+              drops: self.drops,
+              panic: false,
+            }
+          }
+        }
+        impl Drop for Bomb<'_> {
+          fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+          }
+        }
+
+        let stats = CountingStats::new();
+        let drops = AtomicUsize::new(0);
+        let elements = [false, true].map(|panic| Bomb {
+          drops: &drops,
+          panic,
+        });
+        let thin = $handle::from_exact_iter_in(elements, CountingAlloc::with_stats(&stats, 1));
+        let alloc = CountingAlloc::with_stats(&stats, 2);
+        assert!(catch_unwind(AssertUnwindSafe(move || thin.into_vec_in(alloc))).is_err());
+        assert_eq!(drops.load(Ordering::SeqCst), 3);
+        assert_eq!(stats.drops(), 2);
+        stats.assert_clean();
+      }
+    }
+  };
+}
+
+into_vectors!(
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  local_into_vectors,
+  LocalThinVec
+);
+into_vectors!(
+  #[cfg(packvec_atomic)]
+  atomic_into_vectors,
+  ThinVec
+);
