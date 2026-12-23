@@ -1,6 +1,6 @@
-use super::{Layout, owner};
+use super::{Layout, owner, vector};
 use crate::{InlineSize, Vec};
-use core::ptr;
+use core::{alloc::Allocator, ptr};
 #[cfg(not(target_has_atomic = "ptr"))]
 use portable_atomic_util::Arc;
 #[cfg(target_has_atomic = "ptr")]
@@ -51,7 +51,11 @@ pub(super) unsafe fn release<T>(owner: *const (), data: *const (), len: usize) {
   unsafe { Arc::decrement_strong_count(original::<T>(owner, data, len)) };
 }
 
-pub(super) unsafe fn managed_copy<T>(owner: *const (), data: *const (), len: usize) -> *const () {
+pub(super) unsafe fn managed_copy<T, A: Allocator>(
+  owner: *const (),
+  data: *const (),
+  len: usize,
+) -> *const () {
   let original = original::<T>(owner, data, len);
   // SAFETY: The source's Arc remains live. Transfer one additional reference
   // to the managed owner, keeping the source valid if allocation unwinds.
@@ -59,7 +63,10 @@ pub(super) unsafe fn managed_copy<T>(owner: *const (), data: *const (), len: usi
     Arc::increment_strong_count(original);
     Arc::from_raw(original)
   };
-  owner::manage_read_only::<T, _>(copy)
+  // SAFETY: Nothing is consumed here, unlike where a raw vector gives its allocator back. An `Arc` is
+  // adopted under the default allocator alone, of which any number of values may exist.
+  let alloc = unsafe { vector::take_unit::<A>() };
+  owner::manage_read_only::<T, A, _>(copy, alloc)
 }
 
 impl<T: Send + Sync, S: InlineSize> Vec<T, S> {

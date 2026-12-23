@@ -10,10 +10,13 @@ use core::{
   alloc::{AllocError, Allocator, Layout as AllocLayout},
   cell::Cell,
   mem::ManuallyDrop,
-  ptr::NonNull,
+  ptr::{self, NonNull},
 };
 #[cfg(all(packvec_atomic, feature = "extra-platforms"))]
 pub(crate) use portable_atomic::AtomicUsize;
+
+#[cfg(packvec_atomic)]
+use crate::error::ConversionError;
 
 /// The strong count of a block: `AtomicUsize` for a handle that crosses threads, and `Cell<usize>`
 /// for one that does not.
@@ -185,4 +188,183 @@ pub(crate) unsafe fn grow<T, A: Allocator>(
   // SAFETY: The caller's: `alloc` made the block at `base` with the layout `old`, and `layout`, of
   // the same alignment, is not smaller.
   unsafe { alloc.grow(base.cast(), old, layout) }.map(NonNull::cast)
+}
+
+/// The block of an owner that handles share, behind a table of operations of type `V`.
+///
+/// `repr(C)` with this order puts the table first and the count second, in one place for all of them,
+/// and the allocator in one place for every `O`. So a handle that does not know the owner's type
+/// reaches all three. The alignment leaves the low three bits of the block's address free for a tag.
+///
+/// The value does not move from when the block is made until its destructor has run, unless
+/// [`Self::take`] takes it out, and no `&mut` to it is formed before that. An owner may hold the very
+/// elements that it shows. As for any count, no reference covers more than one field.
+#[cfg(packvec_atomic)]
+#[repr(C, align(8))]
+pub(crate) struct Managed<V, C, A: Allocator, O> {
+  ops: *const V,
+  strong: C,
+  alloc: A,
+  value: O,
+}
+
+#[cfg(packvec_atomic)]
+impl<V, C: Count, A: Allocator, O> Managed<V, C, A, O> {
+  const LAYOUT: AllocLayout = AllocLayout::new::<Self>();
+
+  /// Memory for a block from `alloc`, or the layout that it refused.
+  #[inline]
+  pub(crate) fn reserve(alloc: &A) -> Result<NonNull<u8>, AllocLayout> {
+    Memory::allocate(alloc, Self::LAYOUT)
+      .map(Memory::into_ptr)
+      .map_err(|_| Self::LAYOUT)
+  }
+
+  /// Makes a block with one reference.
+  ///
+  /// # Safety
+  ///
+  /// `memory` came from `reserve` with this `alloc`, and the caller owns it.
+  #[inline]
+  pub(crate) unsafe fn fill(
+    memory: NonNull<u8>,
+    ops: *const V,
+    value: O,
+    alloc: A,
+  ) -> NonNull<Self> {
+    let block = memory.cast::<Self>();
+    // SAFETY: The caller's: fresh memory with this layout.
+    unsafe {
+      block.as_ptr().write(Self {
+        ops,
+        strong: C::new(1),
+        alloc,
+        value,
+      });
+    }
+    block
+  }
+
+  /// Moves `value` and `alloc` into a new block with one reference. A refusal gives `value` back and
+  /// drops `alloc`.
+  #[inline]
+  pub(crate) fn new(
+    ops: *const V,
+    value: O,
+    alloc: A,
+  ) -> Result<NonNull<Self>, ConversionError<O>> {
+    match Self::reserve(&alloc) {
+      // SAFETY: Fresh memory from `alloc`.
+      Ok(memory) => Ok(unsafe { Self::fill(memory, ops, value, alloc) }),
+      Err(layout) => Err(ConversionError::refused(value, layout)),
+    }
+  }
+
+  /// Whether the caller's reference is the only one. If it is, and nobody can clone from it, the
+  /// caller owns the block alone.
+  ///
+  /// # Safety
+  ///
+  /// The caller has a reference to the block.
+  #[inline]
+  pub(crate) unsafe fn is_unique(block: NonNull<Self>) -> bool {
+    // SAFETY: The caller's. The borrow covers the count alone.
+    unsafe {
+      let strong = &raw const (*block.as_ptr()).strong;
+      (*strong).get() == 1
+    }
+  }
+
+  /// # Safety
+  ///
+  /// The caller has a reference to the block, which outlives `'a`.
+  #[inline]
+  pub(crate) unsafe fn value<'a>(block: NonNull<Self>) -> &'a O {
+    // SAFETY: The caller's. The field is written before the block is shared.
+    unsafe {
+      let value = &raw const (*block.as_ptr()).value;
+      &*value
+    }
+  }
+
+  /// # Safety
+  ///
+  /// As for `value`, and `block` is a block of any owner over this `A`: `O` is not read.
+  #[inline]
+  pub(crate) unsafe fn allocator<'a>(block: NonNull<Self>) -> &'a A {
+    // SAFETY: The caller's. `repr(C)` puts the field in one place for every owner.
+    unsafe {
+      let alloc = &raw const (*block.as_ptr()).alloc;
+      &*alloc
+    }
+  }
+
+  /// Moves the value and the allocator out, and frees the block.
+  ///
+  /// # Safety
+  ///
+  /// The caller gives up the only reference, whether counted or already released.
+  #[inline]
+  pub(crate) unsafe fn take(block: NonNull<Self>) -> (O, A) {
+    let this = block.as_ptr();
+    // SAFETY: The caller owns the block. Each field moves out once. The allocator, which made the
+    // block, is out of it before the block is freed.
+    unsafe {
+      let value = (&raw const (*this).value).read();
+      let alloc = (&raw const (*this).alloc).read();
+      drop(Memory::adopt(block.cast(), Self::LAYOUT, &alloc));
+      (value, alloc)
+    }
+  }
+
+  /// Gives one reference up, and says whether it was the last. The caller of the last one takes the
+  /// block apart.
+  ///
+  /// # Safety
+  ///
+  /// The caller owns the reference, and after `false` does not use the block again.
+  #[inline]
+  pub(crate) unsafe fn decrement(block: NonNull<Self>) -> bool {
+    // SAFETY: The reference keeps the block alive until `decrement` releases it. The borrow covers the
+    // count alone, as `Count` requires.
+    unsafe {
+      let strong = &raw const (*block.as_ptr()).strong;
+      (*strong).decrement()
+    }
+  }
+
+  /// Gives one reference up. The last one drops the value where it lies, frees the block and drops
+  /// the allocator, in that order, also when the value's destructor unwinds.
+  ///
+  /// # Safety
+  ///
+  /// The caller owns the reference, and does not use the block again.
+  pub(crate) unsafe fn release(block: NonNull<Self>) {
+    let this = block.as_ptr();
+    // SAFETY: The caller's. After the last reference nothing else uses the block. The allocator, which
+    // made the block, is out of it before the block is freed, and outlives `_memory`.
+    unsafe {
+      if Self::decrement(block) {
+        let alloc = (&raw const (*this).alloc).read();
+        let _memory = Memory::adopt(block.cast(), Self::LAYOUT, &alloc);
+        ptr::drop_in_place(&raw mut (*this).value);
+      }
+    }
+  }
+}
+
+/// Adds a reference to a block of any owner, any allocator and any table.
+///
+/// # Safety
+///
+/// `block` is a live [`Managed`] whose count is a `C`, and the caller has a reference to it.
+#[cfg(packvec_atomic)]
+#[inline]
+pub(crate) unsafe fn retain_managed<C: Count>(block: *const ()) {
+  // SAFETY: `repr(C)` puts the count behind one thin pointer, whatever the other parameters are. The
+  // borrow covers the count alone.
+  unsafe {
+    let strong = &raw const (*block.cast::<Managed<(), C, std::alloc::Global, ()>>()).strong;
+    (*strong).increment();
+  }
 }

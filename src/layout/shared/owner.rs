@@ -1,14 +1,21 @@
 use super::vector::{self, VecHeader};
-use super::{Arc, STATIC_OWNER, arc};
+use super::{EXTERNAL, Layout, STATIC_OWNER, arc};
 use crate::{
   InlineSize, Vec,
-  error::Refusal,
+  block::{self, AtomicUsize},
+  error::{ConversionError, Refusal},
   layout::{
     DEFAULT_ALLOC, DefaultAlloc,
-    mutable::{OwnedWindow, Thaw},
+    mutable::{OwnedWindow, Thaw, Window},
   },
 };
-use core::{alloc::Allocator, mem::ManuallyDrop, ops::Range};
+use core::{
+  alloc::{Allocator, Layout as AllocLayout},
+  mem::ManuallyDrop,
+  num::NonZeroU8,
+  ops::Range,
+  ptr::NonNull,
+};
 use std::vec::Vec as StdVec;
 
 // Each callback receives exactly the tagged or untagged strong reference used to
@@ -16,19 +23,17 @@ use std::vec::Vec as StdVec;
 // On failure it leaves that same strong reference in the caller's ownership.
 // The window pointer retains its provenance but carries no input type: the
 // stored table must be covariant in T, just like the Vec exposing its window.
-pub(super) type Take<R> = unsafe fn(*const (), *const (), usize) -> Option<R>;
-// As `Take`, for a buffer: it says whether the storage is shared or read-only, or which memory was
-// refused. Either way the reference stays the caller's.
-pub(super) type TakeMut<T, A> =
-  unsafe fn(*const (), *const (), usize) -> Result<Thaw<T, A>, Refusal>;
+//
+// A failure says whether the storage is shared or read-only, or which memory was refused.
+pub(super) type Take<R> = unsafe fn(*const (), *const (), usize) -> Result<R, Refusal>;
 pub(super) type ZstBase = unsafe fn(*const ()) -> *const ();
 
-// Owners other than vectors exist under the default allocator alone, so their tables are `A`'s
-// default. A vector's table serves every `A`.
+// The operations of an owner, for the element and the allocator that it was made with. Both stay
+// covariant, as in the handle: an entry returns them and takes neither, so that a handle whose
+// lifetimes were shortened still runs the right one.
 pub(super) struct StorageVtable<T, A: Allocator = DefaultAlloc> {
-  pub(super) clone: unsafe fn(*const ()),
   pub(super) into_vec: Take<StdVec<T, A>>,
-  pub(super) into_mut: TakeMut<T, A>,
+  pub(super) into_mut: Take<Thaw<T, A>>,
   pub(super) is_unique: unsafe fn(*const ()) -> bool,
   pub(super) drop: unsafe fn(*const ()),
   // A recoverable ZST window stores a logical slot offset in the data word.
@@ -36,7 +41,7 @@ pub(super) struct StorageVtable<T, A: Allocator = DefaultAlloc> {
   pub(super) zst_base: Option<ZstBase>,
   // The kind of foreign handle a managed owner stores, which a conversion back
   // to that handle's crate takes out instead of wrapping again. One table sets
-  // it, `Managed::<u8, bytes::Bytes>::BYTES_OPS`, and `foreign_bytes` trusts
+  // it, `BYTES_OPS`, and `foreign_bytes` trusts
   // that alone: a data field, because two uses of one constant need not share
   // an address, so comparing table addresses would prove nothing.
   #[cfg(any(feature = "bytes", feature = "async-graphql"))]
@@ -47,14 +52,13 @@ pub(super) struct StorageVtable<T, A: Allocator = DefaultAlloc> {
 #[cfg(any(feature = "bytes", feature = "async-graphql"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ForeignOwner {
-  // A `bytes::Bytes`, stored as `Managed<u8, bytes::Bytes>`.
+  // A `bytes::Bytes`, stored in the block that `foreign_bytes` spells out.
   BytesBytes,
 }
 
 impl<T, A: Allocator> StorageVtable<T, A> {
   const STATIC: Self = Self {
-    clone: |_| {},
-    into_vec: |_, _, _| None,
+    into_vec: |_, _, _| Err(Refusal::Shape),
     into_mut: |_, _, _| Err(Refusal::Shape),
     is_unique: |_| false,
     drop: |_| {},
@@ -64,7 +68,6 @@ impl<T, A: Allocator> StorageVtable<T, A> {
   };
 
   const VECTOR: Self = Self {
-    clone: VecHeader::<T, A>::retain,
     into_vec: vector_into_vec,
     into_mut: vector_into_mut,
     is_unique: |owner| {
@@ -81,77 +84,86 @@ impl<T, A: Allocator> StorageVtable<T, A> {
   };
 }
 
-// Shared std::vec::Vec owners keep their direct VecHeader<T> pointer. Other managed owners put
-// a pointer to their typed operations first and tag their Arc pointer. Keeping
-// the table in constant storage lets scoped T (such as &'a str) use it too.
+// Shared std::vec::Vec owners keep their direct VecHeader<T> pointer. Any other owner lies in a block
+// that starts with a pointer to its typed operations, and its word is that block's address plus one.
+// Keeping the table in constant storage lets scoped T (such as &'a str) use it too.
 // Tagging the address by adding one leaves a low 001 on every target,
 // distinct from inline Arc geometry (101), raw vectors and actual headers.
-#[repr(C, align(8))]
-struct Managed<T, O> {
-  ops: *const StorageVtable<T>,
-  value: O,
-}
+type Owner<T, A, O> = block::Managed<StorageVtable<T, A>, AtomicUsize, A, O>;
 
-pub(super) fn manage_read_only<T, O>(value: O) -> *const () {
-  Managed::into_owner(Arc::new(Managed {
-    ops: Managed::<T, O>::OPAQUE_OPS,
-    value,
-  }))
-}
+// A frozen buffer. The allocator in the block made the block, and is the one beside the window.
+type Frozen<T, A> = Owner<T, A, Window<T, A>>;
 
-impl<T, O> Managed<T, O> {
-  const OPAQUE_OPS: *const StorageVtable<T> = &StorageVtable {
-    clone: retain_tagged::<T, O>,
-    drop: release_tagged::<T, O>,
-    ..StorageVtable::<T>::STATIC
+const _: () = assert!(size_of::<Frozen<u8, DefaultAlloc>>() == 8 * size_of::<usize>());
+
+impl<T, A: Allocator, O> Owner<T, A, O> {
+  const OPAQUE_OPS: *const StorageVtable<T, A> = &StorageVtable {
+    drop: |owner| {
+      // SAFETY: This table belongs to a tagged block of this type, and the caller transfers one
+      // reference to it.
+      unsafe { Self::release(untag(owner)) }
+    },
+    ..StorageVtable::<T, A>::STATIC
   };
-
-  fn into_owner(this: Arc<Self>) -> *const () {
-    // The eight-byte-aligned value pointer leaves three low bits for the tag.
-    Arc::into_raw(this).wrapping_byte_add(1).cast()
-  }
 }
 
-impl<T> Managed<T, OwnedWindow<T>> {
-  const WINDOW_OPS: *const StorageVtable<T> = &StorageVtable {
-    clone: retain_tagged::<T, OwnedWindow<T>>,
+impl<T, A: Allocator> Frozen<T, A> {
+  const WINDOW_OPS: *const StorageVtable<T, A> = &StorageVtable {
     into_vec: window_into_vec,
     into_mut: window_into_mut,
     is_unique: |owner| {
-      // SAFETY: This table belongs only to tagged Arc<Managed<T, OwnedWindow<T>>>.
-      unsafe { unique::<Self>(untag(owner)) }
+      // SAFETY: This table belongs only to a tagged frozen buffer, to which the caller has a
+      // reference.
+      unsafe { Self::is_unique(untag(owner)) }
     },
-    drop: release_tagged::<T, OwnedWindow<T>>,
+    drop: release_window::<T, A>,
     zst_base: Some(|owner| {
-      // SAFETY: This table receives a live tagged Arc<Managed<T, OwnedWindow<T>>>.
-      unsafe {
-        (&*untag(owner).cast::<Self>())
-          .value
-          .as_slice()
-          .as_ptr()
-          .cast()
-      }
+      // SAFETY: As above.
+      unsafe { Self::value(untag(owner)) }
+        .as_slice()
+        .as_ptr()
+        .cast()
     }),
     #[cfg(any(feature = "bytes", feature = "async-graphql"))]
     foreign: None,
   };
 }
 
+// The only table whose `foreign` is set. It behaves as `OPAQUE_OPS` does for this owner type.
+// `Vec::try_from_bytes_owner` is the one place that stores it, in a block of the type that
+// `foreign_bytes` casts to.
 #[cfg(any(feature = "bytes", feature = "async-graphql"))]
-impl Managed<u8, ::bytes::Bytes> {
-  // The only table whose `foreign` is set. It behaves as `OPAQUE_OPS` does for
-  // this owner type. `Vec::try_from_bytes_owner` is the one place that stores
-  // it, in the `ops` of an `Arc<Managed<u8, bytes::Bytes>>`.
-  const BYTES_OPS: *const StorageVtable<u8> = &StorageVtable {
-    clone: retain_tagged::<u8, ::bytes::Bytes>,
-    drop: release_tagged::<u8, ::bytes::Bytes>,
-    foreign: Some(ForeignOwner::BytesBytes),
-    ..StorageVtable::<u8>::STATIC
-  };
+const BYTES_OPS: *const StorageVtable<u8, DefaultAlloc> = &StorageVtable {
+  drop: |owner| {
+    // SAFETY: This table belongs to a tagged block of this type, and the caller transfers one
+    // reference to it.
+    unsafe { Owner::<u8, DefaultAlloc, ::bytes::Bytes>::release(untag(owner)) }
+  },
+  foreign: Some(ForeignOwner::BytesBytes),
+  ..StorageVtable::<u8, DefaultAlloc>::STATIC
+};
+
+/// Keeps `value` in a block behind a read-only table, and returns the owner word. Refused memory ends
+/// the process.
+pub(super) fn manage_read_only<T, A: Allocator, O>(value: O, alloc: A) -> *const () {
+  match Owner::<T, A, O>::new(Owner::<T, A, O>::OPAQUE_OPS, value, alloc) {
+    Ok(block) => tag(block),
+    Err(error) => {
+      drop(error.unfit());
+      unreachable!("an owner's block is refused for memory alone")
+    }
+  }
 }
 
-fn untag(owner: *const ()) -> *const () {
-  owner.wrapping_byte_sub(1)
+// A block's alignment leaves three low bits for the tag.
+fn tag<B>(block: NonNull<B>) -> *const () {
+  block.as_ptr().cast_const().wrapping_byte_add(1).cast()
+}
+
+// SAFETY: `owner` is a tagged owner word.
+unsafe fn untag<B>(owner: *const ()) -> NonNull<B> {
+  // SAFETY: The caller's: one byte past a block's address, which is not null.
+  unsafe { NonNull::new_unchecked(owner.wrapping_byte_sub(1).cast_mut().cast()) }
 }
 
 // The caller borrows a live external descriptor for T. Its table is in
@@ -169,18 +181,41 @@ pub(super) unsafe fn operations<'a, T, A: Allocator>(owner: *const ()) -> &'a St
   }
 }
 
-// A managed owner is made under the default allocator alone, so for any other `A` this never runs,
-// and for that one the table's type is the one it was stored with.
+/// The table of a managed owner.
+///
+/// # Safety
+///
+/// `owner` is the word of a live managed owner over `T` and `A`: no geometry marker, and neither the
+/// static word nor a vector header.
 pub(super) unsafe fn managed_operations<'a, T, A: Allocator>(
   owner: *const (),
 ) -> &'a StorageVtable<T, A> {
-  // SAFETY: The caller excludes all geometry markers, static and direct owners.
-  // Untagging recovers the live Managed<T, O> whose first field holds its table.
-  unsafe { &**untag(owner).cast::<*const StorageVtable<T, A>>() }
+  // SAFETY: The caller's. The table's address is the block's first field.
+  unsafe { &**untag::<*const StorageVtable<T, A>>(owner).as_ptr() }
+}
+
+/// The allocator in the block of a managed owner.
+///
+/// # Safety
+///
+/// As for `managed_operations`, and a reference to the owner outlives `'a`.
+pub(super) unsafe fn managed_allocator<'a, T, A: Allocator>(owner: *const ()) -> &'a A {
+  // SAFETY: The caller's. The field has one place for every owner.
+  unsafe { Owner::<T, A, ()>::allocator(untag(owner)) }
+}
+
+/// Adds a reference to a managed owner.
+///
+/// # Safety
+///
+/// `owner` is the word of a live managed owner, to which the caller has a reference.
+pub(super) unsafe fn retain_managed(owner: *const ()) {
+  // SAFETY: The caller's. Every managed owner here is counted by an `AtomicUsize`.
+  unsafe { block::retain_managed::<AtomicUsize>(owner.wrapping_byte_sub(1)) };
 }
 
 /// The `bytes::Bytes` that `owner` stores, where its table is
-/// `Managed::<u8, bytes::Bytes>::BYTES_OPS`, and `None` for every other owner.
+/// `BYTES_OPS`, and `None` for every other owner.
 ///
 /// # Safety
 ///
@@ -198,19 +233,26 @@ pub(super) unsafe fn foreign_bytes<'a>(owner: *const ()) -> Option<&'a ::bytes::
   }
   // SAFETY: `operations` returns a constant table, whose marker is `None`, for
   // every owner but a managed one, and for a managed one the table in the
-  // `ops` field of the `Managed` it points to. `BytesBytes` is set by one table
-  // alone, `BYTES_OPS`, and the one `Managed` construction that stores it is
-  // `Vec::try_from_bytes_owner`'s `Arc<Managed<u8, bytes::Bytes>>`, whose
+  // `ops` field of its block. `BytesBytes` is set by one table alone,
+  // `BYTES_OPS`, and the one place that stores it is
+  // `Vec::try_from_bytes_owner`, in a block of exactly the type below, whose
   // tagged pointer becomes the owner; no `ops` field changes after that. So
-  // this owner is such an `Arc`, and untagging gives its value pointer, with
-  // the provenance `into_owner` kept. The caller's descriptor holds a strong
-  // reference until after `'a`, so the value is not dropped before then.
+  // this owner is such a block, and untagging gives its pointer, with the
+  // provenance `tag` kept. The caller's descriptor holds a strong reference
+  // until after `'a`, so the value is not dropped before then.
   // Nothing takes `&mut` to the value before its drop, and `bytes::Bytes` is
   // `Sync`, so this shared borrow may overlap another handle's on another
   // thread. A clone through it may publish `bytes`' shared form in the value's
   // own atomic word, which a shared borrow allows; the bytes stay where the
   // projection found them.
-  Some(unsafe { &(*untag(owner).cast::<Managed<u8, ::bytes::Bytes>>()).value })
+  Some(unsafe {
+    block::Managed::<
+      StorageVtable<u8, DefaultAlloc>,
+      AtomicUsize,
+      DefaultAlloc,
+      ::bytes::Bytes,
+    >::value(untag(owner))
+  })
 }
 
 // The caller has excluded raw markers. Retain a direct std::vec::Vec reference without
@@ -222,7 +264,7 @@ pub(super) unsafe fn retain_direct<T, A: Allocator>(owner: *const ()) -> bool {
   }
   // SAFETY: The caller holds a live external descriptor. Its untagged owner
   // points to a vector header. Raw descriptors are promoted before retain.
-  unsafe { (StorageVtable::<T, A>::VECTOR.clone)(owner) };
+  unsafe { VecHeader::<T, A>::retain(owner) };
   true
 }
 
@@ -244,44 +286,6 @@ pub(super) unsafe fn release_owner<T, A: Allocator>(owner: *const (), data: *con
   } else if owner != STATIC_OWNER {
     // SAFETY: The tagged managed owner transfers a reference to its own table.
     unsafe { (managed_operations::<T, A>(owner).drop)(owner) };
-  }
-}
-
-unsafe fn retain<A>(raw: *const ()) {
-  // SAFETY: The selected table identifies A, and the source owns a live Arc.
-  unsafe { Arc::<A>::increment_strong_count(raw.cast()) };
-}
-
-unsafe fn release<A>(raw: *const ()) {
-  // SAFETY: The caller transfers one strong reference to this concrete Arc.
-  unsafe { Arc::<A>::decrement_strong_count(raw.cast()) };
-}
-
-unsafe fn retain_tagged<T, O>(owner: *const ()) {
-  // SAFETY: This callback was installed by Managed<T, O>::into_owner.
-  unsafe { retain::<Managed<T, O>>(untag(owner)) };
-}
-
-unsafe fn release_tagged<T, O>(owner: *const ()) {
-  // SAFETY: This callback was installed by Managed<T, O>::into_owner.
-  unsafe { release::<Managed<T, O>>(untag(owner)) };
-}
-
-unsafe fn unique<A>(raw: *const ()) -> bool {
-  // SAFETY: Borrow the caller's strong reference, without decrementing it.
-  let arc = ManuallyDrop::new(unsafe { Arc::<A>::from_raw(raw.cast()) });
-  Arc::strong_count(&arc) == 1
-}
-
-unsafe fn take_arc<A>(raw: *const ()) -> Option<A> {
-  // SAFETY: The caller transfers one strong reference and suppresses its Drop.
-  match Arc::try_unwrap(unsafe { Arc::<A>::from_raw(raw.cast()) }) {
-    Ok(value) => Some(value),
-    Err(arc) => {
-      // The caller will resume ownership of exactly this reference.
-      let _ = Arc::into_raw(arc);
-      None
-    }
   }
 }
 
@@ -309,10 +313,10 @@ unsafe fn vector_into_vec<T, A: Allocator>(
   owner: *const (),
   data: *const (),
   len: usize,
-) -> Option<StdVec<T, A>> {
+) -> Result<StdVec<T, A>, Refusal> {
   // SAFETY: This callback consumes the source's raw vector or its strong reference.
-  let original = unsafe { take_vector(owner, data, len) }?;
-  Some(visible_vec(original, data, len))
+  let original = unsafe { take_vector(owner, data, len) }.ok_or(Refusal::Shape)?;
+  Ok(visible_vec(original, data, len))
 }
 
 #[inline]
@@ -320,10 +324,10 @@ pub(super) unsafe fn direct_into_vec<T, A: Allocator>(
   owner: *const (),
   data: *const (),
   len: usize,
-) -> Option<StdVec<T, A>> {
+) -> Result<StdVec<T, A>, Refusal> {
   // SAFETY: The caller transfers a strong reference to a real VecHeader<T, A>.
-  let original = unsafe { VecHeader::<T, A>::try_take(owner) }?;
-  Some(visible_vec(original, data, len))
+  let original = unsafe { VecHeader::<T, A>::try_take(owner) }.ok_or(Refusal::Shape)?;
+  Ok(visible_vec(original, data, len))
 }
 
 fn visible_vec<T, A: Allocator>(
@@ -393,59 +397,199 @@ unsafe fn vector_into_mut<T, A: Allocator>(
   })
 }
 
-unsafe fn take_window<T>(owner: *const (), data: *const (), len: usize) -> Option<OwnedWindow<T>> {
-  // SAFETY: The window table receives an Arc<Managed<T, OwnedWindow<T>>> reference.
-  let mut window = unsafe { take_arc::<Managed<T, OwnedWindow<T>>>(untag(owner)) }?.value;
-  let range = active_range(window.as_slice(), data.cast::<T>(), len);
-  window.keep_range(range);
-  Some(window)
-}
-
-// Refused memory ends the process here: a frozen buffer exists under the default allocator alone.
-unsafe fn window_into_mut<T>(
+// The thaw of a frozen buffer. As for a vector, the block is reserved through the allocator that is
+// still in the frozen one, and after that nothing fails.
+unsafe fn window_into_mut<T, A: Allocator>(
   owner: *const (),
   data: *const (),
   len: usize,
-) -> Result<Thaw<T, DefaultAlloc>, Refusal> {
-  // SAFETY: The window table supplies the same owner and range as take_window.
-  let window = unsafe { take_window(owner, data, len) }.ok_or(Refusal::Shape)?;
-  let memory = match OwnedWindow::<T>::reserve(&DEFAULT_ALLOC) {
-    Ok(memory) => memory,
-    Err(layout) => std::alloc::handle_alloc_error(layout),
-  };
-  Ok(Thaw {
-    memory,
-    window,
-    range: 0..len,
-  })
+) -> Result<Thaw<T, A>, Refusal> {
+  // SAFETY: The window table receives a reference to a tagged frozen buffer. If it is the only one
+  // the caller owns the block: a handle that is being consumed cannot be cloned.
+  unsafe {
+    let block = untag(owner);
+    if !Frozen::<T, A>::is_unique(block) {
+      return Err(Refusal::Shape);
+    }
+    let range = active_range(Frozen::value(block).as_slice(), data.cast::<T>(), len);
+    let memory = OwnedWindow::<T, A>::reserve(Frozen::allocator(block)).map_err(Refusal::Memory)?;
+    let (window, alloc) = Frozen::take(block);
+    Ok(Thaw {
+      memory,
+      window: OwnedWindow::from_parts(window, alloc),
+      range,
+    })
+  }
 }
 
-unsafe fn window_into_vec<T>(owner: *const (), data: *const (), len: usize) -> Option<StdVec<T>> {
-  // SAFETY: The window table supplies the same owner and range as take_window.
-  unsafe { take_window(owner, data, len) }.map(OwnedWindow::into_vec)
+// As above. While a mutable sibling lives, the elements need a buffer of their own, which is reserved
+// before the frozen block is given up.
+unsafe fn window_into_vec<T, A: Allocator>(
+  owner: *const (),
+  data: *const (),
+  len: usize,
+) -> Result<StdVec<T, A>, Refusal> {
+  // SAFETY: As above. The buffer comes from the allocator that is beside the window all along.
+  unsafe {
+    let block = untag(owner);
+    if !Frozen::<T, A>::is_unique(block) {
+      return Err(Refusal::Shape);
+    }
+    let window = Frozen::value(block);
+    let range = active_range(window.as_slice(), data.cast::<T>(), len);
+    let spare = window.spare(len, Frozen::allocator(block))?;
+    let (window, alloc) = Frozen::take(block);
+    Ok(OwnedWindow::from_parts(window, alloc).into_vec_of(range, spare))
+  }
+}
+
+// The last reference frees the block first. The window and its allocator are whole outside of it, and
+// give the elements and the buffer up, also when a destructor unwinds.
+unsafe fn release_window<T, A: Allocator>(owner: *const ()) {
+  // SAFETY: The window table receives a reference to a tagged frozen buffer, and the caller transfers
+  // it. After the last one nothing else uses the block.
+  unsafe {
+    let block = untag(owner);
+    if Frozen::<T, A>::decrement(block) {
+      let (window, alloc) = Frozen::take(block);
+      drop(OwnedWindow::from_parts(window, alloc));
+    }
+  }
+}
+
+/// An owner in its block, whose one reference this holds: dropping it drops the owner. So a panic
+/// while the owner shows its elements leaks nothing.
+struct Kept<T, A: Allocator, O>(NonNull<Owner<T, A, O>>);
+
+impl<T, A: Allocator, O> Kept<T, A, O> {
+  /// `ops` must be a table for exactly this kind of block. A refusal gives the owner back.
+  #[inline]
+  fn new(ops: *const StorageVtable<T, A>, owner: O, alloc: A) -> Result<Self, ConversionError<O>> {
+    Owner::new(ops, owner, alloc).map(Self)
+  }
+
+  /// The owner, at its final address.
+  #[inline]
+  fn owner(&self) -> &O {
+    // SAFETY: This has a reference to the block.
+    unsafe { Owner::value(self.0) }
+  }
+
+  /// The owner, out of its block, which is freed. The allocator is dropped.
+  fn into_owner(self) -> O {
+    let this = ManuallyDrop::new(self);
+    // SAFETY: The one reference was this one, which is not used again.
+    let (owner, _) = unsafe { Owner::take(this.0) };
+    owner
+  }
+
+  /// A handle over the `len` elements at `data`, which has the reference from here on, or the owner
+  /// back where the budget holds no external descriptor or the length is above `isize::MAX`.
+  ///
+  /// # Safety
+  ///
+  /// The owner showed these elements, and they stay valid and unchanged until its destructor.
+  #[inline]
+  unsafe fn into_handle<S: InlineSize>(
+    self,
+    data: *const T,
+    len: usize,
+  ) -> Result<Vec<T, S, A>, O> {
+    match Layout::try_external(data, tag(self.0), len) {
+      Some(layout) => {
+        core::mem::forget(self);
+        Ok(Vec::from_layout(layout))
+      }
+      None => Err(self.into_owner()),
+    }
+  }
+}
+
+impl<T, A: Allocator, O> Drop for Kept<T, A, O> {
+  fn drop(&mut self) {
+    // SAFETY: This gives up the reference that it has.
+    unsafe { Owner::release(self.0) };
+  }
+}
+
+// A handle that takes a reference to `owner`. The caller has checked the budget and the length.
+pub(super) fn external<T, S: InlineSize, A: Allocator>(
+  data: *const T,
+  owner: *const (),
+  len: usize,
+) -> Vec<T, S, A> {
+  Vec::from_layout(Layout::external(
+    data,
+    owner,
+    len,
+    NonZeroU8::new(EXTERNAL).unwrap(),
+  ))
+}
+
+impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
+  /// Memory from `alloc` for the block of a frozen buffer, or the layout that it refused.
+  #[inline]
+  pub(crate) fn reserve_frozen(alloc: &A) -> Result<NonNull<u8>, AllocLayout> {
+    Frozen::<T, A>::reserve(alloc)
+  }
+
+  /// Freezes a window in a new block. Nothing here is refused.
+  ///
+  /// # Safety
+  ///
+  /// `alloc` is the allocator beside `window`, and `reserve_frozen` made `memory` with it, which the
+  /// caller owns. The budget holds an external descriptor, and the window has at most `isize::MAX`
+  /// elements. `T` is `Send + Sync`.
+  pub(crate) unsafe fn from_frozen(memory: NonNull<u8>, window: Window<T, A>, alloc: A) -> Self {
+    let values = window.as_slice();
+    let (data, len) = (initial_data(values.as_ptr()), values.len());
+    // SAFETY: The caller's.
+    let block = unsafe { Frozen::fill(memory, Frozen::<T, A>::WINDOW_OPS, window, alloc) };
+    external(data, tag(block), len)
+  }
+
+  /// Keeps an owner alive, as [`Vec::try_from_owner`] does, in a block from `alloc`. The allocator
+  /// lives in that block, and is dropped after the owner.
+  ///
+  /// # Errors
+  ///
+  /// Returns the owner in a [`ConversionError`]:
+  /// [`Unrepresentable`](crate::ConversionErrorKind::Unrepresentable) if the handle is smaller than
+  /// three words or the owner shows more than `isize::MAX` elements, and
+  /// [`AllocError`](crate::ConversionErrorKind::AllocError) if `alloc` refuses the block.
+  ///
+  /// The error drops `alloc`. To keep an arena, pass `&arena`.
+  pub fn try_from_owner_in<O>(owner: O, alloc: A) -> Result<Self, ConversionError<O>>
+  where
+    T: Sync,
+    O: AsRef<[T]> + Send + 'static,
+  {
+    if !Layout::<T, S>::FITS_EXTERNAL {
+      return Err(ConversionError::unrepresentable(owner));
+    }
+    // Once projected, an opaque owner's value is never accessed again until
+    // final drop. Even a Send, !Sync owner may therefore back concurrent
+    // readers of Sync elements.
+    Self::keep(Owner::<T, A, O>::OPAQUE_OPS, owner, alloc)
+  }
+
+  // The caller has checked `FITS_EXTERNAL`, and `ops` is a table for this owner.
+  #[inline]
+  fn keep<O: AsRef<[T]>>(
+    ops: *const StorageVtable<T, A>,
+    owner: O,
+    alloc: A,
+  ) -> Result<Self, ConversionError<O>> {
+    let kept = Kept::new(ops, owner, alloc)?;
+    let values = kept.owner().as_ref();
+    let (data, len) = (values.as_ptr(), values.len());
+    // SAFETY: The owner stays where it was when it showed these elements, and is not touched again
+    // until its destructor.
+    unsafe { kept.into_handle(data, len) }.map_err(ConversionError::unrepresentable)
+  }
 }
 
 impl<T, S: InlineSize> Vec<T, S> {
-  pub(crate) fn try_from_window(window: OwnedWindow<T>) -> Result<Self, OwnedWindow<T>>
-  where
-    T: Send + Sync,
-  {
-    let values = window.as_slice();
-    let Some(mut layout) = super::Layout::try_external(
-      initial_data(values.as_ptr()),
-      core::ptr::null(),
-      values.len(),
-    ) else {
-      return Err(window);
-    };
-    let managed = Arc::new(Managed {
-      ops: Managed::<T, OwnedWindow<T>>::WINDOW_OPS,
-      value: window,
-    });
-    layout.external_prefix_mut().owner = Managed::into_owner(managed);
-    Ok(Self::from_layout(layout))
-  }
-
   /// Keeps an owner alive until the last handle or subrange is dropped. The
   /// owner's slice is borrowed once at its final address, even for a short or
   /// empty slice. Returns the owner if the handle cannot hold an external
@@ -461,36 +605,7 @@ impl<T, S: InlineSize> Vec<T, S> {
     T: Sync,
     O: AsRef<[T]> + Send + 'static,
   {
-    if !super::Layout::<T, S>::FITS_EXTERNAL {
-      return Err(owner);
-    }
-    // Once projected, an opaque owner's value is never accessed again until
-    // final drop. Even a Send, !Sync owner may therefore back concurrent
-    // readers of Sync elements.
-    Self::adopt_managed(Arc::new(Managed {
-      ops: Managed::<T, O>::OPAQUE_OPS,
-      value: owner,
-    }))
-  }
-
-  // Projects the owner's slice once its value reaches its stable address and
-  // stores the tagged owner, or hands the owner back where the slice is longer
-  // than a descriptor holds. The caller has checked `FITS_EXTERNAL`.
-  #[inline]
-  fn adopt_managed<O: AsRef<[T]>>(managed: Arc<Managed<T, O>>) -> Result<Self, O> {
-    let values = managed.value.as_ref();
-    let Some(mut layout) =
-      super::Layout::try_external(values.as_ptr(), core::ptr::null(), values.len())
-    else {
-      return Err(
-        Arc::try_unwrap(managed)
-          .ok()
-          .expect("owner has not been shared")
-          .value,
-      );
-    };
-    layout.external_prefix_mut().owner = Managed::into_owner(managed);
-    Ok(Self::from_layout(layout))
+    Self::try_from_owner_in(owner, DEFAULT_ALLOC).map_err(ConversionError::unfit)
   }
 }
 
@@ -502,15 +617,12 @@ impl<S: InlineSize> Vec<u8, S> {
   /// instead of wrapping the handle in a second owner. Returns the value where
   /// the budget cannot hold an external descriptor.
   pub(crate) fn try_from_bytes_owner(owner: ::bytes::Bytes) -> Result<Self, ::bytes::Bytes> {
-    if !super::Layout::<u8, S>::FITS_EXTERNAL {
+    if !Layout::<u8, S>::FITS_EXTERNAL {
       return Err(owner);
     }
-    // The type is spelled out: `foreign_bytes` casts an owner whose table is
-    // `BYTES_OPS` to exactly this `Managed`.
-    Self::adopt_managed(Arc::new(Managed::<u8, ::bytes::Bytes> {
-      ops: Managed::<u8, ::bytes::Bytes>::BYTES_OPS,
-      value: owner,
-    }))
+    // `keep` makes a block of exactly the type that `foreign_bytes` casts to:
+    // `Managed<StorageVtable<u8, DefaultAlloc>, AtomicUsize, DefaultAlloc, bytes::Bytes>`.
+    Self::keep::<::bytes::Bytes>(BYTES_OPS, owner, DEFAULT_ALLOC).map_err(ConversionError::unfit)
   }
 }
 
@@ -524,17 +636,18 @@ impl Vec<u8> {
   }
 }
 
-impl<T, S: InlineSize> Vec<T, S> {
+impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
   #[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
   fn try_from_byte_owner_with<O>(
     owner: O,
+    alloc: A,
     cast: impl FnOnce(&[u8]) -> Result<&[T], crate::error::ByteOwnerErrorKind>,
   ) -> Result<Self, crate::error::ByteOwnerError<O>>
   where
     T: Sync,
     O: AsRef<[u8]> + Send + 'static,
   {
-    if !super::Layout::<T, S>::FITS_EXTERNAL {
+    if !Layout::<T, S>::FITS_EXTERNAL {
       return Err(crate::error::ByteOwnerError::new(
         crate::error::ByteOwnerErrorKind::HandleTooSmall,
         owner,
@@ -546,33 +659,74 @@ impl<T, S: InlineSize> Vec<T, S> {
         owner,
       ));
     }
-    let managed = Arc::new(Managed {
-      ops: Managed::<T, O>::OPAQUE_OPS,
-      value: owner,
-    });
+    let kept = match Kept::new(Owner::<T, A, O>::OPAQUE_OPS, owner, alloc) {
+      Ok(kept) => kept,
+      Err(error) => {
+        return Err(crate::error::ByteOwnerError::new(
+          crate::error::ByteOwnerErrorKind::AllocError,
+          error.into_value(),
+        ));
+      }
+    };
     // Project only after the owner reaches its stable address. Once projected,
     // its value is never accessed again until final drop.
-    let result = cast(managed.value.as_ref()).map(|values| {
-      // The budget holds an external descriptor, checked above, and a slice of nonzero-sized
-      // elements cast from bytes has at most `isize::MAX` of them.
-      super::Layout::try_external(values.as_ptr(), core::ptr::null(), values.len())
-        .expect("a cast slice fits an external descriptor")
-    });
-    match result {
-      Ok(mut layout) => {
-        layout.external_prefix_mut().owner = Managed::into_owner(managed);
-        Ok(Self::from_layout(layout))
-      }
-      Err(kind) => Err(crate::error::ByteOwnerError::new(
-        kind,
-        Arc::try_unwrap(managed)
-          .ok()
-          .expect("owner has not been shared")
-          .value,
-      )),
+    match cast(kept.owner().as_ref()).map(|values| (values.as_ptr(), values.len())) {
+      // SAFETY: The owner stays where it was when it showed these elements, and is not touched again
+      // until its destructor. The budget is checked above, and a slice has at most `isize::MAX`
+      // elements with a size, so the handle takes them.
+      Ok((data, len)) => unsafe { kept.into_handle(data, len) }.map_err(|owner| {
+        crate::error::ByteOwnerError::new(crate::error::ByteOwnerErrorKind::HandleTooSmall, owner)
+      }),
+      Err(kind) => Err(crate::error::ByteOwnerError::new(kind, kept.into_owner())),
     }
   }
 
+  /// Reinterprets a byte owner's slice as `[T]`, as [`Vec::try_from_bytemuck_owner`] does, in a block
+  /// from `alloc`. The allocator lives in that block, and is dropped after the owner.
+  ///
+  /// # Errors
+  ///
+  /// Returns the errors of [`Vec::try_from_bytemuck_owner`], with
+  /// [`AllocError`](crate::ByteOwnerErrorKind::AllocError) if `alloc` refuses the block.
+  ///
+  /// The error drops `alloc`. To keep an arena, pass `&arena`.
+  #[cfg(feature = "bytemuck")]
+  #[cfg_attr(docsrs, doc(cfg(all(packvec_atomic, feature = "bytemuck"))))]
+  pub fn try_from_bytemuck_owner_in<O>(
+    owner: O,
+    alloc: A,
+  ) -> Result<Self, crate::error::ByteOwnerError<O>>
+  where
+    T: bytemuck::AnyBitPattern + Sync,
+    O: AsRef<[u8]> + Send + 'static,
+  {
+    Self::try_from_byte_owner_with(owner, alloc, crate::error::cast_bytemuck_bytes::<T>)
+  }
+
+  /// Reinterprets a byte owner's slice as `[T]`, as [`Vec::try_from_zerocopy_owner`] does, in a block
+  /// from `alloc`. The allocator lives in that block, and is dropped after the owner.
+  ///
+  /// # Errors
+  ///
+  /// Returns the errors of [`Vec::try_from_zerocopy_owner`], with
+  /// [`AllocError`](crate::ByteOwnerErrorKind::AllocError) if `alloc` refuses the block.
+  ///
+  /// The error drops `alloc`. To keep an arena, pass `&arena`.
+  #[cfg(feature = "zerocopy")]
+  #[cfg_attr(docsrs, doc(cfg(all(packvec_atomic, feature = "zerocopy"))))]
+  pub fn try_from_zerocopy_owner_in<O>(
+    owner: O,
+    alloc: A,
+  ) -> Result<Self, crate::error::ByteOwnerError<O>>
+  where
+    T: zerocopy::FromBytes + zerocopy::Immutable + zerocopy::KnownLayout + Sync,
+    O: AsRef<[u8]> + Send + 'static,
+  {
+    Self::try_from_byte_owner_with(owner, alloc, crate::error::cast_zerocopy_bytes::<T>)
+  }
+}
+
+impl<T, S: InlineSize> Vec<T, S> {
   /// Reinterprets a byte owner's slice as `[T]` using [`bytemuck::AnyBitPattern`]
   /// and keeps the owner alive until the last handle or subrange drops.
   ///
@@ -609,10 +763,11 @@ impl<T, S: InlineSize> Vec<T, S> {
   ///
   /// Returns [`ByteOwnerError`](crate::ByteOwnerError), which hands the owner
   /// back, if the handle budget is smaller than three machine words, `T` is
-  /// zero-sized, the byte pointer is misaligned for `T`, or the byte length is
-  /// not a multiple of `size_of::<T>()`. For the last two the owner has been
-  /// moved to the heap, borrowed once through `as_ref` there, and moved back
-  /// out; for the first two it was never borrowed.
+  /// zero-sized, the memory for the owner is refused, the byte pointer is
+  /// misaligned for `T`, or the byte length is not a multiple of
+  /// `size_of::<T>()`. For the last two the owner has been moved to the heap,
+  /// borrowed once through `as_ref` there, and moved back out; for the others it
+  /// was never borrowed.
   #[cfg(feature = "bytemuck")]
   #[cfg_attr(docsrs, doc(cfg(all(packvec_atomic, feature = "bytemuck"))))]
   pub fn try_from_bytemuck_owner<O>(owner: O) -> Result<Self, crate::error::ByteOwnerError<O>>
@@ -620,7 +775,7 @@ impl<T, S: InlineSize> Vec<T, S> {
     T: bytemuck::AnyBitPattern + Sync,
     O: AsRef<[u8]> + Send + 'static,
   {
-    Self::try_from_byte_owner_with(owner, crate::error::cast_bytemuck_bytes::<T>)
+    Self::try_from_bytemuck_owner_in(owner, DEFAULT_ALLOC)
   }
 
   /// Reinterprets a byte owner's slice as `[T]` using [`zerocopy::FromBytes`],
@@ -641,10 +796,11 @@ impl<T, S: InlineSize> Vec<T, S> {
   ///
   /// Returns [`ByteOwnerError`](crate::ByteOwnerError), which hands the owner
   /// back, if the handle budget is smaller than three machine words, `T` is
-  /// zero-sized, the byte pointer is misaligned for `T`, or the byte length is
-  /// not a multiple of `size_of::<T>()`. For the last two the owner has been
-  /// moved to the heap, borrowed once through `as_ref` there, and moved back
-  /// out; for the first two it was never borrowed.
+  /// zero-sized, the memory for the owner is refused, the byte pointer is
+  /// misaligned for `T`, or the byte length is not a multiple of
+  /// `size_of::<T>()`. For the last two the owner has been moved to the heap,
+  /// borrowed once through `as_ref` there, and moved back out; for the others it
+  /// was never borrowed.
   #[cfg(feature = "zerocopy")]
   #[cfg_attr(docsrs, doc(cfg(all(packvec_atomic, feature = "zerocopy"))))]
   pub fn try_from_zerocopy_owner<O>(owner: O) -> Result<Self, crate::error::ByteOwnerError<O>>
@@ -652,7 +808,7 @@ impl<T, S: InlineSize> Vec<T, S> {
     T: zerocopy::FromBytes + zerocopy::Immutable + zerocopy::KnownLayout + Sync,
     O: AsRef<[u8]> + Send + 'static,
   {
-    Self::try_from_byte_owner_with(owner, crate::error::cast_zerocopy_bytes::<T>)
+    Self::try_from_zerocopy_owner_in(owner, DEFAULT_ALLOC)
   }
 }
 
@@ -662,15 +818,16 @@ mod covariance {
 
   type AnyArg = for<'a> fn(&'a str) -> &'a str;
   type StaticArg = fn(&'static str) -> &'static str;
-  type Frozen<T> = Managed<T, OwnedWindow<T>>;
 
   // A handle can undergo this subtype coercion with its original table and
   // allocation still inside. Both stored types must admit the same coercion.
   const _: fn(StorageVtable<AnyArg>) -> StorageVtable<StaticArg> = |ops| ops;
-  const _: fn(Frozen<AnyArg>) -> Frozen<StaticArg> = |managed| managed;
+  const _: fn(Frozen<AnyArg, DefaultAlloc>) -> Frozen<StaticArg, DefaultAlloc> = |block| block;
   const _: fn(VecHeader<AnyArg>) -> VecHeader<StaticArg> = |buffer| buffer;
 
   // The allocator's lifetime shortens in the same way.
   type Over<'a> = StorageVtable<u8, &'a std::alloc::Global>;
   const _: for<'a> fn(Over<'static>) -> Over<'a> = |ops| ops;
+  type FrozenOver<'a> = Frozen<u8, &'a std::alloc::Global>;
+  const _: for<'a> fn(FrozenOver<'static>) -> FrozenOver<'a> = |block| block;
 }

@@ -1,5 +1,9 @@
 use super::*;
 use crate::VecN;
+#[cfg(feature = "extra-platforms")]
+use portable_atomic_util::Arc;
+#[cfg(not(feature = "extra-platforms"))]
+use std::sync::Arc;
 use std::vec;
 use std::vec::Vec as StdVec;
 
