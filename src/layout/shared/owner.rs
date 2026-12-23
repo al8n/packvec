@@ -94,7 +94,7 @@ type Kept<T, A, O> = block::Kept<StorageVtable<T, A>, AtomicUsize, A, O>;
 // A frozen buffer. The allocator in the block made the block, and is the one beside the window.
 type Frozen<T, A> = Owner<T, A, Window<T, A>>;
 
-const _: () = assert!(size_of::<Frozen<u8, DefaultAlloc>>() == 8 * size_of::<usize>());
+const _: () = assert!(size_of::<Frozen<u8, DefaultAlloc>>() == size_of::<[usize; 8]>());
 
 impl<T, A: Allocator, O> Owner<T, A, O> {
   const OPAQUE_OPS: *const StorageVtable<T, A> = &StorageVtable {
