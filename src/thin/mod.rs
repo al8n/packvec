@@ -21,7 +21,7 @@ use crate::layout::DefaultAlloc;
 #[cfg(any(feature = "std", feature = "alloc"))]
 use crate::{
   block::{Count, Memory},
-  error::{ConversionError, TryReserveError},
+  error::{ConversionError, Refusal, TryReserveError},
 };
 
 /// Tagged non-null sentinel representing an empty slice without heap allocation.
@@ -577,8 +577,8 @@ impl<T, A: Allocator> ThinRaw<T, A> {
   }
 
   /// Moves the elements and the allocator of a block that this handle holds alone into a vector,
-  /// and frees the block. Clones neither. `Err`, with nothing changed, if the handle is empty, if
-  /// another one shares the block, or if the vector's buffer is refused.
+  /// and frees the block. Clones neither. Its error changes nothing: `Shape` if the handle is empty
+  /// or another one shares the block, and `Memory` if the vector's buffer is refused.
   ///
   /// # Safety
   ///
@@ -587,10 +587,10 @@ impl<T, A: Allocator> ThinRaw<T, A> {
   /// borrow into the block: a count of 1 says that no other handle holds the block, and nothing
   /// about who else can reach this one. After `Ok` the block is gone, and `self` must not be used
   /// again, nor dropped by `drop_with`.
-  unsafe fn try_unwrap_into_vec<C: Count>(&self) -> Result<StdVec<T, A>, ()> {
+  unsafe fn try_unwrap_into_vec<C: Count>(&self) -> Result<StdVec<T, A>, Refusal> {
     // SAFETY: The caller's: `self` is empty, which counts 0, or holds a live `Header<C, A>`.
     if unsafe { self.strong_count::<C>() } != 1 {
-      return Err(());
+      return Err(Refusal::Shape);
     }
     // The block is this handle's alone from here on. The count was read with `Acquire`, and each
     // other handle gave its reference up with `Release`, so what those handles read happened before.
@@ -615,7 +615,7 @@ impl<T, A: Allocator> ThinRaw<T, A> {
       };
       match Memory::allocate(alloc, elements) {
         Ok(memory) => memory.into_ptr().cast::<T>(),
-        Err(_) => return Err(()),
+        Err(_) => return Err(Refusal::Memory(elements)),
       }
     };
 
@@ -1232,16 +1232,21 @@ impl<T, A: Allocator> ThinVec<T, A> {
   ///
   /// # Errors
   ///
-  /// Returns the handle unchanged if it is empty, since an empty handle has no allocator to give, if
-  /// [`Self::strong_count`] is not 1, or if the allocator refuses the buffer.
-  pub fn try_unwrap_into_vec(self) -> Result<StdVec<T, A>, Self> {
+  /// Returns the handle unchanged in a [`ConversionError`]:
+  /// [`Unrepresentable`](crate::ConversionErrorKind::Unrepresentable) if [`Self::strong_count`] is
+  /// not 1, or if the handle is empty and so has no allocator to give, and
+  /// [`AllocError`](crate::ConversionErrorKind::AllocError) if the allocator refuses the buffer.
+  pub fn try_unwrap_into_vec(self) -> Result<StdVec<T, A>, ConversionError<Self>> {
     let this = ManuallyDrop::new(self);
     // SAFETY: `ThinVec` initializes heap blocks with `Header<AtomicUsize, A>`, and `this` owns one
     // strong reference. It was passed by value, so nothing else refers to it or borrows from it.
     // After `Ok` it stays in its `ManuallyDrop` and is never used again.
     match unsafe { this.raw.try_unwrap_into_vec::<AtomicUsize>() } {
       Ok(values) => Ok(values),
-      Err(()) => Err(ManuallyDrop::into_inner(this)),
+      Err(refusal) => Err(ConversionError::new(
+        ManuallyDrop::into_inner(this),
+        refusal,
+      )),
     }
   }
 
@@ -1707,16 +1712,21 @@ impl<T, A: Allocator> LocalThinVec<T, A> {
   ///
   /// # Errors
   ///
-  /// Returns the handle unchanged if it is empty, since an empty handle has no allocator to give, if
-  /// [`Self::strong_count`] is not 1, or if the allocator refuses the buffer.
-  pub fn try_unwrap_into_vec(self) -> Result<StdVec<T, A>, Self> {
+  /// Returns the handle unchanged in a [`ConversionError`]:
+  /// [`Unrepresentable`](crate::ConversionErrorKind::Unrepresentable) if [`Self::strong_count`] is
+  /// not 1, or if the handle is empty and so has no allocator to give, and
+  /// [`AllocError`](crate::ConversionErrorKind::AllocError) if the allocator refuses the buffer.
+  pub fn try_unwrap_into_vec(self) -> Result<StdVec<T, A>, ConversionError<Self>> {
     let this = ManuallyDrop::new(self);
     // SAFETY: `LocalThinVec` initializes heap blocks with `Header<Cell<usize>, A>`, and `this` owns
     // one strong reference. It was passed by value, so nothing else refers to it or borrows from
     // it. After `Ok` it stays in its `ManuallyDrop` and is never used again.
     match unsafe { this.raw.try_unwrap_into_vec::<Cell<usize>>() } {
       Ok(values) => Ok(values),
-      Err(()) => Err(ManuallyDrop::into_inner(this)),
+      Err(refusal) => Err(ConversionError::new(
+        ManuallyDrop::into_inner(this),
+        refusal,
+      )),
     }
   }
 

@@ -1934,7 +1934,7 @@ mod atomic_tests {
         match handle.try_unwrap_into_vec() {
           Ok(values) => break values,
           Err(shared) => {
-            handle = shared;
+            handle = shared.into_value();
             std::thread::yield_now();
           }
         }
@@ -1956,7 +1956,7 @@ macro_rules! into_vectors {
     mod $module {
       use super::heap_allocators::{FailAfterNAlloc, FailState, IndependentBumpArena};
       use super::*;
-      use packvec::$handle;
+      use packvec::{$handle, ConversionErrorKind};
       use std::panic::{AssertUnwindSafe, catch_unwind};
 
       #[derive(Debug)]
@@ -1976,7 +1976,9 @@ macro_rules! into_vectors {
         assert_zero_global_allocs(|| {
           let thin = $handle::from_exact_iter_in([Counted(&drops, 1), Counted(&drops, 2)], alloc);
           let peer = thin.clone();
-          let thin = thin.try_unwrap_into_vec().unwrap_err();
+          let error = thin.try_unwrap_into_vec().unwrap_err();
+          assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
+          let thin = error.into_value();
           assert_eq!(thin.strong_count(), 2);
           assert_eq!(thin[0].1, 1);
           assert_eq!(peer[1].1, 2);
@@ -1996,7 +1998,9 @@ macro_rules! into_vectors {
         stats.assert_clean();
 
         let empty = $handle::<u32, _>::new_in(CountingAlloc::with_stats(&stats, 43));
-        assert!(empty.try_unwrap_into_vec().unwrap_err().is_empty());
+        let error = empty.try_unwrap_into_vec().unwrap_err();
+        assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
+        assert!(error.into_value().is_empty());
         stats.assert_clean();
       }
 
@@ -2010,7 +2014,9 @@ macro_rules! into_vectors {
           FailAfterNAlloc::with_state(&state),
         );
         let data = thin.as_slice().as_ptr();
-        let thin = thin.try_unwrap_into_vec().unwrap_err();
+        let error = thin.try_unwrap_into_vec().unwrap_err();
+        assert_eq!(error.kind(), ConversionErrorKind::AllocError);
+        let thin = error.into_value();
         assert_eq!(thin.strong_count(), 1);
         assert_eq!(thin.as_slice().as_ptr(), data);
         assert!(thin.iter().map(|value| value.1).eq(0..3));
