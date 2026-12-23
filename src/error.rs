@@ -439,6 +439,7 @@ impl From<TryPutError> for TryPutIntegerCheckedError {
 /// The error of [`Buf::try_copy_to_bytes`](crate::Buf::try_copy_to_bytes): too few bytes remain,
 /// or a [`Bytes`](crate::Bytes) cannot hold the copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TryCopyToBytesError {
   /// Fewer bytes remain than the copy asks for.
   NotEnoughBytes(TryGetError),
