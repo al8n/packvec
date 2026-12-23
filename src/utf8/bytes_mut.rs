@@ -338,7 +338,7 @@ impl<S: InlineSize, A: Allocator> Utf8VecMut<S, A> {
   }
 
   /// Borrows this buffer's allocator, which makes its next heap storage. After a split it may be a
-  /// clone of the one the buffer was made in, as [`VecMut::allocator`] says.
+  /// clone of the one the buffer was made in, as `allocator` of [`VecMut`] says.
   #[inline]
   pub fn allocator(&self) -> &A {
     self.inner.allocator()
