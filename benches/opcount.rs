@@ -53,7 +53,8 @@
 //!   `Rc`-backed or owner-backed one. `range`, on `local`, takes an owner-backed source.
 //! - `first_share`: the first clone of a handle over an exact vector. `thaw` and `thaw_frozen`:
 //!   `try_into_mut` of such a handle, never shared, and of a frozen buffer. `into_mut_shared`:
-//!   `into_mut` of a clone of the source, which copies.
+//!   `into_mut` of a clone of the source, which copies. `trim_into_vec`: `advance(1)` and then
+//!   `try_into_vec` of a handle that was never shared, which moves the other elements to the front.
 //! - `first_split`, `first_split_to`: `split_off` or `split_to` of a heap buffer. `next_split`,
 //!   `next_split_to`: the same of the left half of a buffer already split once.
 //! - `freeze`: a heap buffer, or a `Utf8BytesMut`. At `64c128` the buffer has spare capacity,
@@ -156,7 +157,8 @@ mod driver {
     ("drop", 64),
   ];
   // For the `n_*` labels, beside `OPS`.
-  const OWNED_CASES: [(&str, usize); 10] = [
+  const OWNED_CASES: [(&str, usize); 11] = [
+    ("trim_into_vec", 64),
     ("copy_from_slice", 7),
     ("copy_from_slice", 64),
     ("from_owner", 64),
@@ -895,6 +897,15 @@ mod driver {
       "thaw_frozen" => run_made::<_, _, FORGET>(
         move || heap::<S>(len, len).freeze(),
         |handle: Vec<u8, S>| handle.try_into_mut().expect("a handle alone"),
+        setup_only,
+        k,
+      ),
+      "trim_into_vec" => run_made::<_, _, FORGET>(
+        fresh,
+        |mut handle: Vec<u8, S>| {
+          handle.advance(black_box(1));
+          handle.try_into_vec().expect("a handle alone")
+        },
         setup_only,
         k,
       ),
