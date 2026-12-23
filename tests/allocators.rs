@@ -869,7 +869,8 @@ mod vectors {
       Self: 'a;
     fn new() -> Self;
     fn alloc(&self) -> Self::Alloc<'_>;
-    fn check(&self);
+    /// As `Source::check`, by a name of its own: an `Arc<Book>` has both.
+    fn settle(&self);
   }
 
   impl<E: Source> Maker for E {
@@ -883,7 +884,7 @@ mod vectors {
     fn alloc(&self) -> E::Alloc<'_> {
       Source::alloc(self)
     }
-    fn check(&self) {
+    fn settle(&self) {
       Source::check(self);
     }
   }
@@ -898,7 +899,7 @@ mod vectors {
     fn alloc(&self) -> Token {
       Token::new()
     }
-    fn check(&self) {}
+    fn settle(&self) {}
   }
 
   type Handle<T, S, A> = packvec::Vec<T, S, A>;
@@ -1093,7 +1094,7 @@ mod vectors {
           }
         }
       }
-      source.check();
+      source.settle();
       if !path.next() {
         return;
       }
