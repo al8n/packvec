@@ -370,7 +370,8 @@ mod ownership {
         Vec::<u8, S>::try_from_shared_vec(values).unwrap()
       });
     } else {
-      let values = shared.expect_err("external vector does not fit");
+      let error = shared.expect_err("external vector does not fit");
+      let values = error.into_value();
       assert_eq!(values, &CONTENTS[..SHORT_LEN]);
       assert_eq!(values.capacity(), SHORT_LEN);
     }
