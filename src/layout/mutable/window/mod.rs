@@ -754,72 +754,72 @@ impl<T, A: Allocator> WindowBlock<T, A> {
   }
 }
 
-/// What [`WindowBlock::split`] answers: the block of the elements before the boundary, the block of
-/// those from it, and the allocator that made the second one.
-pub(super) type Halves<T, A> = (NonNull<WindowBlock<T, A>>, NonNull<WindowBlock<T, A>>, A);
-
 impl<T, A: Allocator + Clone> WindowBlock<T, A> {
-  /// Splits the window in `block` at `at`, counted from its start. Two windows then share the
-  /// buffer.
+  /// Splits the window in `*block` at `at`, counted from its start. Two windows then share the
+  /// buffer. It answers the block of the elements from the boundary on, and the allocator that made
+  /// that block. `*block` is left with the block of those before it.
   ///
-  /// `front` belongs beside `*alloc` as this leaves it, and `rest` beside the returned clone: each is
-  /// the allocator that made the block. Whoever gives `front` away gives `*alloc` with it.
+  /// `*block` belongs beside `*alloc`, as this leaves both, and the answer's block beside the
+  /// answer's allocator: each is the one that made it. Whoever gives `*block` away gives `*alloc`
+  /// with it.
   ///
   /// A clone of an allocator may be another allocator, so the one that made a block stays with that
   /// block, and a clone serves new blocks alone:
   ///
   /// - The first split of a buffer makes two blocks, each from a clone of its own. The window moves
-  ///   into `front`. `block`, which it left, becomes the [`Shared`] record of the buffer, and takes
-  ///   the original allocator, which made both the buffer and this block. The clone that made
-  ///   `front` takes its place in `*alloc`.
-  /// - A later split makes `rest` alone. `front` is `block`, and `*alloc` stays.
+  ///   into the first. The block that it left becomes the [`Shared`] record of the buffer, and takes
+  ///   the original allocator, which made both the buffer and this block. The new block and the clone
+  ///   that made it take their places in `*block` and `*alloc`.
+  /// - A later split makes one block. `*block` and `*alloc` stay, and neither is written: a move of
+  ///   the handle right after it still finds the words it was built from.
   ///
   /// The clones and the requests come first, while the window is whole. If one of them unwinds,
   /// nothing has changed. After them nothing can fail.
   ///
   /// It is out of line, and generic over neither the budget nor the public form. For the default
-  /// allocator it returns two words in registers.
+  /// allocator it returns one word in a register.
   ///
   /// # Safety
   ///
-  /// `block` holds a window that the caller owns alone, `alloc` is the allocator beside it, and `at`
-  /// is at most the window's capacity. The caller goes on with the three that this returns, and does
-  /// not use `block` again.
+  /// `*block` holds a window that the caller owns alone, `alloc` is the allocator beside it, and `at`
+  /// is at most the window's capacity.
   #[cfg(packvec_atomic)]
   #[inline(never)]
-  pub(super) unsafe fn split(block: NonNull<Self>, alloc: &mut A, at: usize) -> Halves<T, A> {
+  pub(super) unsafe fn split(
+    block: &mut NonNull<Self>,
+    alloc: &mut A,
+    at: usize,
+  ) -> (NonNull<Self>, A) {
     let rest_alloc = alloc.clone();
     let rest = match Self::reserve(&rest_alloc) {
       Ok(memory) => memory,
       Err(refused) => refused.end(),
     };
     let window = block.as_ptr().cast::<Window<T, A>>();
-    // SAFETY: The caller's: `block` holds a window.
-    let (front, shared) = match unsafe { &(*window).buffer } {
-      Buffer::Exclusive(Allocation { base, capacity }) => {
-        let allocation = Allocation {
-          base: *base,
-          capacity: *capacity,
-        };
+    // SAFETY: The caller's: `*block` holds a window. The buffer is read out by value, so nothing below
+    // borrows the memory that the record is written over. It has no destructor.
+    let shared = match unsafe { (&raw const (*window).buffer).read() } {
+      Buffer::Exclusive(allocation) => {
         let front_alloc = alloc.clone();
         let front = match Self::reserve(&front_alloc) {
           Ok(memory) => memory.into_ptr(),
           Err(refused) => refused.end(),
         };
         // SAFETY: Nothing below unwinds. The window is read out of its block before the record is
-        // written over it, and its bit copy of the buffer is overwritten, not dropped: neither has a
-        // destructor. The union gives the record room. `front` is fresh memory for a block. The
+        // written over it, and its copy of the buffer is overwritten, not dropped. The union gives the
+        // record room. `front` is fresh memory for a block. The
         // record's allocator made the buffer and the block that holds the record.
         unsafe {
+          let shared = *block;
           let mut moved = window.read();
-          moved.buffer = Buffer::Shared(block);
-          let front = Self::fill(front, moved);
-          block.as_ptr().cast::<Shared<T, A>>().write(Shared {
+          moved.buffer = Buffer::Shared(shared);
+          *block = Self::fill(front, moved);
+          shared.as_ptr().cast::<Shared<T, A>>().write(Shared {
             strong: Count::new(2),
             allocation,
             alloc: mem::replace(alloc, front_alloc),
           });
-          (front, block)
+          shared
         }
       }
       Buffer::Shared(shared) => {
@@ -828,29 +828,33 @@ impl<T, A: Allocator + Clone> WindowBlock<T, A> {
           let strong = &raw const (*shared.as_ptr().cast::<Shared<T, A>>()).strong;
           (*strong).increment();
         }
-        (block, *shared)
+        shared
       }
     };
-    // SAFETY: `front` holds this window, which nothing else reaches, and `rest` is fresh memory for a
+    // SAFETY: `*block` holds this window, which nothing else reaches, and `rest` is fresh memory for a
     // block. The two windows cover disjoint ranges of the buffer, and there are references for both.
     unsafe {
-      let window = &mut *front.as_ptr().cast::<Window<T, A>>();
+      let window = &mut *block.as_ptr().cast::<Window<T, A>>();
       let part = window.cut(at, Buffer::Shared(shared));
-      (front, Self::fill(rest.into_ptr(), part), rest_alloc)
+      (Self::fill(rest.into_ptr(), part), rest_alloc)
     }
   }
 
   /// As above. Without a shared buffer the elements from the boundary move into a buffer of their
-  /// own, which comes from the same clone as its block. `front` is `block`, and `*alloc` stays.
+  /// own, which comes from the same clone as its block. `*block` and `*alloc` stay.
   ///
   /// # Safety
   ///
   /// As above.
   #[cfg(not(packvec_atomic))]
   #[inline(never)]
-  pub(super) unsafe fn split(block: NonNull<Self>, alloc: &mut A, at: usize) -> Halves<T, A> {
+  pub(super) unsafe fn split(
+    block: &mut NonNull<Self>,
+    alloc: &mut A,
+    at: usize,
+  ) -> (NonNull<Self>, A) {
     let rest_alloc = alloc.clone();
-    // SAFETY: The caller's: `block` holds a window that the caller owns alone.
+    // SAFETY: The caller's: `*block` holds a window that the caller owns alone.
     let window = unsafe { &mut *block.as_ptr().cast::<Window<T, A>>() };
     let boundary = window.start + at;
     let len = window.end.saturating_sub(boundary);
@@ -872,7 +876,7 @@ impl<T, A: Allocator + Clone> WindowBlock<T, A> {
     // SAFETY: A new block, which holds a window. The buffer of a zero-sized element has more room
     // than this part of the old one had.
     unsafe { (*rest.as_ptr().cast::<Window<T, A>>()).limit = capacity };
-    (block, rest, rest_alloc)
+    (rest, rest_alloc)
   }
 }
 

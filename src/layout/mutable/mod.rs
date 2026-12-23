@@ -231,19 +231,22 @@ impl<T, S: InlineSize> Layout<T, S> {
     unsafe { layout.assume_init() }
   }
 
-  // Points a heap handle to another block, in one store.
+  // The word that holds the block's pointer.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline(always)]
-  fn set_block<A: Allocator>(&mut self, block: NonNull<WindowBlock<T, A>>) {
-    debug_assert!(Self::FITS_WINDOW && self.tag == HEAP);
-    // SAFETY: The payload's first word holds the pointer of a heap handle, as `heap` wrote it.
-    unsafe {
-      self
-        .payload
-        .as_mut_ptr()
-        .cast::<NonNull<WindowBlock<T, A>>>()
-        .write(block)
-    };
+  fn block_mut<A: Allocator>(&mut self) -> Option<&mut NonNull<WindowBlock<T, A>>> {
+    if Self::FITS_WINDOW && self.tag == HEAP {
+      // SAFETY: As in block_ptr. The word is aligned, holds a pointer, and is borrowed with the
+      // handle.
+      Some(unsafe {
+        &mut *self
+          .payload
+          .as_mut_ptr()
+          .cast::<NonNull<WindowBlock<T, A>>>()
+      })
+    } else {
+      None
+    }
   }
 
   fn writable_range(&self) -> Range<usize> {
@@ -1158,7 +1161,7 @@ impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
   }
 
   /// Takes a vector without moving its elements, including its spare capacity, and its allocator. It
-  /// asks that allocator for one small block, unless the vector has no memory.
+  /// asks that allocator for one small block, unless the capacity is zero.
   ///
   /// # Errors
   ///
@@ -1242,7 +1245,10 @@ impl<T, S: InlineSize, A: Allocator + Clone> VecMut<T, S, A> {
   }
 
   /// Splits at an index relative to the current start, as [`Self::split_off`]
-  /// does, or returns an error where it panics.
+  /// does, or returns [`OutOfBounds`] if `at` exceeds the capacity.
+  ///
+  /// The `try_` is for the bound alone. Each half needs one small block from a clone of the allocator,
+  /// and the first split two: a refusal ends the process, as in the form without it.
   pub fn try_split_off(&mut self, at: usize) -> Result<Self, OutOfBounds> {
     let capacity = self.capacity();
     if at > capacity {
@@ -1265,12 +1271,11 @@ impl<T, S: InlineSize, A: Allocator + Clone> VecMut<T, S, A> {
   fn split_off_heap(&mut self, at: usize) -> Option<(NonNull<WindowBlock<T, A>>, A)> {
     debug_assert!(at <= self.capacity());
     let (layout, alloc) = self.storage.parts_mut();
-    let block = layout.block_ptr::<A>()?;
+    let block = layout.block_mut::<A>()?;
+    // The front stays here, beside `alloc`, as the split leaves both.
+    //
     // SAFETY: The block is this handle's, `alloc` is beside it, and `at` is within the capacity.
-    let (front, rest, clone) = unsafe { WindowBlock::split(block, alloc, at) };
-    // `front` stays here, beside `alloc` as the split left it.
-    layout.set_block(front);
-    Some((rest, clone))
+    Some(unsafe { WindowBlock::split(block, alloc, at) })
   }
 
   // The inline arms of split_off, out of line, one wrapper per form, so that
@@ -1349,6 +1354,9 @@ impl<T, S: InlineSize, A: Allocator + Clone> VecMut<T, S, A> {
   ///
   /// Returns [`OutOfBounds`] if `at` exceeds the current length, and leaves
   /// the buffer unchanged.
+  ///
+  /// The `try_` is for the bound alone. Each half needs one small block from a clone of the allocator,
+  /// and the first split two: a refusal ends the process, as in the form without it.
   pub fn try_split_to(&mut self, at: usize) -> Result<Self, OutOfBounds> {
     let len = self.len();
     if at > len {
@@ -1374,10 +1382,11 @@ impl<T, S: InlineSize, A: Allocator + Clone> VecMut<T, S, A> {
   fn split_to_heap(&mut self, at: usize) -> Option<(NonNull<WindowBlock<T, A>>, A)> {
     debug_assert!(at <= self.len());
     let (layout, alloc) = self.storage.parts_mut();
-    let block = layout.block_ptr::<A>()?;
+    let block = layout.block_mut::<A>()?;
     // SAFETY: The block is this handle's, `alloc` is beside it, and `at` is within the length, which
     // the capacity covers.
-    let (front, rest, clone) = unsafe { WindowBlock::split(block, alloc, at) };
+    let (rest, clone) = unsafe { WindowBlock::split(block, alloc, at) };
+    let front = *block;
     *layout = Layout::heap(rest);
     Some((front, mem::replace(alloc, clone)))
   }
