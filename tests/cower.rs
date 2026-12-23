@@ -5,14 +5,18 @@
 
 use cower::{Cow, CowRepr};
 #[cfg(packvec_atomic)]
+use packvec::Bytes;
+#[cfg(any(feature = "std", feature = "alloc"))]
+use packvec::BytesMut;
+#[cfg(packvec_atomic)]
 use packvec::typenum::U0;
-use packvec::{AssocInlineSize, Bytes, BytesMut, Packed, PackedMut, Utf8Bytes, Utf8BytesMut};
+use packvec::{AssocInlineSize, Packed, PackedMut, Utf8Bytes, Utf8BytesMut, Utf8Vec, Utf8VecMut};
 use std::{
   collections::hash_map::DefaultHasher,
   hash::{Hash, Hasher},
 };
 
-// The budget of one word, whose mutable handle holds no heap buffer.
+// The budget of one word, whose handles hold only what fits inline.
 type OneWord = <[u8; size_of::<usize>()] as AssocInlineSize>::Size;
 
 // Longer than every inline capacity of the default budget.
@@ -44,6 +48,7 @@ fn a_borrow_stays_a_borrow() {
   }
 }
 
+#[cfg(packvec_atomic)]
 #[test]
 fn a_short_copy_is_inline() {
   let source = String::from("tea");
@@ -87,13 +92,17 @@ fn a_long_copy_asks_once_and_its_clones_never() {
   assert_eq!(owned.as_slice(), elements);
 }
 
-// Without shared ownership a handle holds only what fits inline.
-#[cfg(not(packvec_atomic))]
+// One word promotes nothing by itself: the caller copies, and learns that it did not fit.
 #[test]
-#[should_panic(expected = "slice does not fit this handle")]
-fn a_long_copy_panics_without_shared_ownership() {
-  let text: Cow<'_, str, Packed> = Cow::borrowed(LONG);
-  let _ = text.into_owned();
+fn a_small_budget_takes_a_copy_that_the_caller_made() {
+  let copy = Utf8Vec::<OneWord>::try_copy_from_str("tea").unwrap();
+  let text: Cow<'_, str, Packed<OneWord>> = Cow::owned(copy);
+  assert_eq!(text.clone(), text);
+  assert_eq!(text, "tea");
+  assert!(Utf8Vec::<OneWord>::try_copy_from_str(LONG).is_err());
+  let borrowed: Cow<'_, str, Packed<OneWord>> = Cow::borrowed(LONG);
+  assert!(borrowed.clone().is_borrowed());
+  assert!(borrowed != text);
 }
 
 #[cfg(packvec_atomic)]
@@ -104,6 +113,7 @@ fn a_budget_without_inline_bytes_copies_into_shared_storage() {
   assert_eq!(owned, "tea");
 }
 
+#[cfg(packvec_atomic)]
 #[test]
 fn to_mut_gives_the_immutable_handle() {
   let mut text: Cow<'_, str, Packed> = Cow::borrowed("teapot");
@@ -149,6 +159,7 @@ fn a_mutable_borrow_stays_a_borrow() {
   assert_eq!(count, 0);
 }
 
+#[cfg(any(feature = "std", feature = "alloc"))]
 #[test]
 fn a_short_mutable_copy_is_edited_inline() {
   let source = String::from("tea");
@@ -215,19 +226,24 @@ fn a_clone_of_a_long_mutable_copy_copies() {
   assert_eq!(other.as_ref()[0], 8);
 }
 
+// No buffer grows here, so `into_owned` is not there, and the fallible form is.
 #[cfg(not(any(feature = "std", feature = "alloc")))]
 #[test]
-#[should_panic(expected = "requested capacity exceeds bounded inline storage")]
-fn a_long_mutable_copy_panics_without_an_allocator() {
-  let text: Cow<'_, str, PackedMut> = Cow::borrowed(LONG);
-  let _ = text.into_owned();
+fn a_mutable_copy_without_an_allocator_can_fail() {
+  let short: Cow<'_, str, PackedMut> = Cow::borrowed("tea");
+  assert_eq!(short.try_into_owned().unwrap(), *"tea");
+  let mut long: Cow<'_, str, PackedMut> = Cow::borrowed(LONG);
+  assert!(long.try_to_mut().is_err());
+  assert!(long.is_borrowed());
 }
 
 #[test]
-#[should_panic(expected = "requested capacity exceeds bounded inline storage")]
-fn a_long_copy_panics_at_one_word() {
-  let text: Cow<'_, str, PackedMut<OneWord>> = Cow::borrowed(LONG);
-  let _ = text.into_owned();
+fn a_small_mutable_budget_takes_a_copy_that_the_caller_made() {
+  let copy = Utf8VecMut::<OneWord>::try_copy_from_str("te").unwrap();
+  let text: Cow<'_, str, PackedMut<OneWord>> = Cow::owned(copy);
+  assert_eq!(text.clone(), text);
+  assert_eq!(text, "te");
+  assert!(Utf8VecMut::<OneWord>::try_copy_from_str(LONG).is_err());
 }
 
 #[test]

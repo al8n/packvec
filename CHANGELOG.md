@@ -74,7 +74,7 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 - New feature `cower`: two policies of `cower::Cow`. `Packed<S>` owns the immutable handle,
   `Utf8Vec<S>` for `str` and `Vec<T, S>` for `[T]`, whose clones share. `PackedMut<S>` owns the
   mutable one, `Utf8VecMut<S>` and `VecMut<T, S>`, which `to_mut` edits in place. Their storage is
-  `PackedRepr`.
+  `PackedRepr`. `into_owned` and `to_mut` exist only at the budgets that hold any length.
 - With the `vitrina` feature, `Vec<T, S>`, `VecMut<T, S>`, `ThinVec<T>` and (with `alloc` or `std`)
   `LocalVec<T, S>` and `LocalThinVec<T>` implement `vitrina::Layer`, of the list kind, and
   `vitrina::Nested` over their elements, at every budget. The UTF-8 handles state no layer. The
