@@ -1482,3 +1482,794 @@ mod vectors {
     assert_eq!(arena.live_blocks(), 0);
   }
 }
+
+#[test]
+fn an_inline_freeze_drops_the_allocator_once() {
+  fn check<S: WritableSize<u8>>() {
+    let book = Book::new();
+    let mut buffer = VecMut::<u8, S, _>::new_in(book.ledger());
+    buffer.extend([1, 2]);
+    let frozen = buffer.freeze();
+    assert!(frozen.allocator().is_none());
+    // The handle still lives, and the allocator is gone.
+    book.check();
+    assert_eq!(frozen.as_slice(), [1, 2]);
+  }
+  check::<Words<WORD>>();
+  check::<Words<{ 2 * WORD }>>();
+  check::<Words<{ 4 * WORD }>>();
+}
+
+// ---- owners and frozen buffers ----
+
+#[cfg(packvec_atomic)]
+mod owners {
+  use super::*;
+  use packvec::{Bytes, ConversionError, VecN};
+  use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+  type Handle<T, S, A> = packvec::Vec<T, S, A>;
+  type TwoWords = Words<{ 2 * WORD }>;
+
+  /// An owner of a vector.
+  struct Keeps<T>(Vec<T>);
+
+  impl<T> AsRef<[T]> for Keeps<T> {
+    fn as_ref(&self) -> &[T] {
+      &self.0
+    }
+  }
+
+  // ---- every sequence of operations on buffers and handles ----
+
+  enum Form<T, S: InlineSize, A: Allocator> {
+    Buffer(VecMut<T, S, A>),
+    Handle(Handle<T, S, A>),
+  }
+
+  struct Part<T, S: InlineSize, A: Allocator> {
+    form: Form<T, S, A>,
+    model: Vec<T>,
+  }
+
+  /// What a buffer became, or that buffer.
+  fn frozen<T, S: InlineSize, A: Allocator>(
+    result: Result<Handle<T, S, A>, ConversionError<VecMut<T, S, A>>>,
+  ) -> Form<T, S, A> {
+    match result {
+      Ok(handle) => Form::Handle(handle),
+      Err(error) => {
+        assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
+        Form::Buffer(error.into_value())
+      }
+    }
+  }
+
+  /// As above, for a handle that was `alone` or not.
+  fn thawed<T, S: InlineSize, A: Allocator>(
+    result: Result<VecMut<T, S, A>, ConversionError<Handle<T, S, A>>>,
+    alone: bool,
+  ) -> Form<T, S, A> {
+    assert_eq!(result.is_ok(), alone);
+    match result {
+      Ok(buffer) => Form::Buffer(buffer),
+      Err(error) => {
+        assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
+        Form::Handle(error.into_value())
+      }
+    }
+  }
+
+  fn elements<T: Element>(from: u8, len: u8) -> Vec<T> {
+    (from..from + len).map(T::make).collect()
+  }
+
+  fn step<T: Element + Send + Sync + 'static, S: WritableSize<T>, A: Allocator + Clone>(
+    parts: &mut Vec<Part<T, S, A>>,
+    choice: usize,
+    fresh: impl FnOnce() -> A,
+  ) {
+    let (operation, index) = (choice % OPERATIONS, choice / OPERATIONS);
+    let room = parts.len() < HANDLES;
+    if operation < 2 {
+      if !room {
+        return;
+      }
+      let model = elements::<T>(1, 3);
+      let form = if operation == 0 {
+        let mut buffer = VecMut::with_capacity_in(40, fresh());
+        buffer.extend(model.iter().cloned());
+        Form::Buffer(buffer)
+      } else {
+        match Handle::try_from_owner_in(Keeps(model.clone()), fresh()) {
+          Ok(handle) => Form::Handle(handle),
+          Err(error) => {
+            assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
+            assert_eq!(error.into_value().0, model);
+            return;
+          }
+        }
+      };
+      parts.push(Part { form, model });
+      return;
+    }
+    if index >= parts.len() || operation == 12 {
+      if index < parts.len() {
+        parts.remove(index);
+      }
+      return;
+    }
+    let Part { form, mut model } = parts.remove(index);
+    let mut other = None;
+    let form = match form {
+      Form::Buffer(mut buffer) => match operation {
+        2 => frozen(buffer.try_freeze()),
+        3 => frozen(buffer.try_freeze_shared()),
+        4 if room && buffer.capacity() >= 1 => {
+          let rest = buffer.split_off(1);
+          let model = model.split_off(model.len().min(1));
+          other = Some((Form::Buffer(rest), model));
+          Form::Buffer(buffer)
+        }
+        5 if !model.is_empty() => {
+          buffer.advance(1);
+          model.remove(0);
+          Form::Buffer(buffer)
+        }
+        6 => {
+          buffer.truncate(1);
+          model.truncate(1);
+          Form::Buffer(buffer)
+        }
+        7 if room => {
+          other = Some((Form::Buffer(buffer.clone()), model.clone()));
+          Form::Buffer(buffer)
+        }
+        8 => {
+          let values = elements::<T>(10, 2);
+          model.extend(values.iter().cloned());
+          buffer.extend(values);
+          Form::Buffer(buffer)
+        }
+        10 => {
+          let values = buffer.into_vec();
+          assert_eq!(values.as_slice(), model);
+          Form::Buffer(VecMut::try_from_vec(values).unwrap())
+        }
+        11 if room && !model.is_empty() => {
+          let front = buffer.split_to(1);
+          let rest = model.split_off(1);
+          other = Some((Form::Buffer(front), std::mem::replace(&mut model, rest)));
+          Form::Buffer(buffer)
+        }
+        _ => Form::Buffer(buffer),
+      },
+      Form::Handle(mut handle) => match operation {
+        2 if room => {
+          other = Some((Form::Handle(handle.clone()), model.clone()));
+          Form::Handle(handle)
+        }
+        3 if room && !model.is_empty() => {
+          other = Some((Form::Handle(handle.slice(1..)), model[1..].to_vec()));
+          Form::Handle(handle)
+        }
+        4 if room && !model.is_empty() => {
+          let rest = handle.split_off(1);
+          other = Some((Form::Handle(rest), model.split_off(1)));
+          Form::Handle(handle)
+        }
+        5 if !model.is_empty() => {
+          handle.advance(1);
+          model.remove(0);
+          Form::Handle(handle)
+        }
+        6 => {
+          handle.truncate(1);
+          model.truncate(1);
+          Form::Handle(handle)
+        }
+        7 => {
+          handle.clear();
+          model.clear();
+          Form::Handle(handle)
+        }
+        9 => {
+          let alone = handle.is_unique();
+          thawed(handle.try_into_mut_in(fresh()), alone)
+        }
+        10 => {
+          let alone = handle.is_unique();
+          let taken = handle.try_into_vec_in(fresh());
+          thawed(
+            taken.map(|values| {
+              assert_eq!(values.as_slice(), model);
+              VecMut::try_from_vec(values).unwrap()
+            }),
+            alone,
+          )
+        }
+        _ => Form::Handle(handle),
+      },
+    };
+    parts.insert(index, Part { form, model });
+    if let Some((form, model)) = other {
+      parts.push(Part { form, model });
+    }
+  }
+
+  fn drive<E: Source, T: Element + Send + Sync + 'static, S: WritableSize<T>>(depth: usize) {
+    let mut path = Path::default();
+    loop {
+      let source = E::new();
+      {
+        let capacity = [4, 40][path.choose(2)];
+        let model = elements::<T>(1, 4);
+        let mut buffer = VecMut::<T, S, _>::with_capacity_in(capacity, source.alloc());
+        buffer.extend(model.iter().cloned());
+        let form = Form::Buffer(buffer);
+        let mut parts = vec![Part { form, model }];
+        for _ in 0..depth {
+          let choice = path.choose(OPERATIONS * parts.len().max(1));
+          step(&mut parts, choice, || source.alloc());
+          for Part { form, model } in &parts {
+            let elements = match form {
+              Form::Buffer(buffer) => buffer.as_slice(),
+              Form::Handle(handle) => handle.as_slice(),
+            };
+            assert_eq!(elements, model, "{:?}", path.steps);
+          }
+        }
+      }
+      source.check();
+      if !path.next() {
+        return;
+      }
+    }
+  }
+
+  fn drive_sources<T: Element + Send + Sync + 'static, S: WritableSize<T>>(depth: usize) {
+    drive::<Arc<Book>, T, S>(depth);
+    let depth = if cfg!(miri) { depth.min(1) } else { depth };
+    drive::<Bump, T, S>(depth);
+    drive::<Tls, T, S>(depth);
+  }
+
+  fn drive_budgets<T: Element + Copy + Send + Sync + 'static>(depth: usize) {
+    drive_sources::<T, TwoWords>(depth);
+    drive_sources::<T, Words<{ 3 * WORD }>>(depth);
+    drive_sources::<T, Words<{ 4 * WORD }>>(depth);
+    drive_sources::<T, U136>(depth);
+    drive_sources::<T, U0>(depth);
+  }
+
+  const OTHERS: usize = if cfg!(miri) { 1 } else { SHALLOW };
+
+  #[test]
+  fn every_sequence_of_both_over_bytes() {
+    drive_sources::<u8, DefaultSize>(if cfg!(miri) { SHALLOW } else { DEEP });
+    drive_budgets::<u8>(OTHERS);
+  }
+
+  #[test]
+  fn every_sequence_of_both_over_other_elements() {
+    drive_budgets::<usize>(OTHERS);
+    drive_budgets::<()>(OTHERS);
+    drive_budgets::<Wide>(OTHERS);
+  }
+
+  #[test]
+  fn every_sequence_of_both_over_boxes() {
+    drive_sources::<Box<u8>, U0>(SHALLOW);
+  }
+
+  // ---- an arena of one thread ----
+
+  #[test]
+  fn a_threads_own_arena_goes_the_whole_way() {
+    const BYTES: [u8; 100] = [7; 100];
+    fn whole_way() {
+      let mut left = BytesMut::new_in(TlsBump::new());
+      left.extend_from_slice(&BYTES);
+      let right = left.split_off(60);
+      let left = left.freeze();
+      let right: Bytes<TlsBump> = right.into();
+      assert_eq!((left.as_slice(), right.as_slice()), BYTES.split_at(60));
+      let slice = left.slice(10..40);
+      let clone = right.clone();
+      assert_eq!((slice.as_slice(), clone.len()), (&BYTES[10..40], 40));
+      drop(clone);
+      let mut buffer = right.try_into_mut_in(TlsBump::new()).unwrap();
+      buffer.extend_from_slice(&BYTES);
+      assert_eq!(buffer.len(), 140);
+      let values = buffer.into_vec();
+      assert_eq!((&values[..100], &values[40..]), (&BYTES[..], &BYTES[..]));
+      drop((left, slice));
+      let owner = Bytes::from_owner_in(BYTES, TlsBump::new());
+      assert_eq!(owner.slice(90..).as_slice(), &BYTES[90..]);
+    }
+    assert_eq!(TlsBump::live_blocks(), 0);
+    #[cfg(all(feature = "std", not(miri)))]
+    assert_eq!(allocation_counter::measure(whole_way).count_total, 0);
+    #[cfg(not(all(feature = "std", not(miri))))]
+    whole_way();
+    assert_eq!(TlsBump::live_blocks(), 0);
+  }
+
+  // ---- owners ----
+
+  /// An owner of its own elements, which notes where it showed them.
+  struct Placed {
+    bytes: [u8; 8],
+    shown: Cell<usize>,
+    drops: Arc<AtomicUsize>,
+  }
+
+  impl AsRef<[u8]> for Placed {
+    fn as_ref(&self) -> &[u8] {
+      assert_eq!(self.shown.replace(std::ptr::from_ref(self).addr()), 0);
+      &self.bytes
+    }
+  }
+
+  impl Drop for Placed {
+    fn drop(&mut self) {
+      self.drops.fetch_add(1, SeqCst);
+      assert_eq!(self.shown.get(), std::ptr::from_ref(self).addr());
+      assert_eq!(self.bytes, *b"unmoved!");
+    }
+  }
+
+  #[test]
+  fn an_owner_stays_where_it_was_shown() {
+    let book = Book::new();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let placed = || Placed {
+      bytes: *b"unmoved!",
+      shown: Cell::new(0),
+      drops: drops.clone(),
+    };
+    let mut handle = Bytes::from_owner_in(placed(), book.ledger());
+    let clone = handle.clone();
+    let slice = clone.slice(2..5);
+    handle.advance(4);
+    drop(clone);
+    assert_eq!(
+      (handle.as_slice(), slice.as_slice()),
+      (&b"ved!"[..], &b"mov"[..])
+    );
+    assert!(!handle.is_unique());
+    drop(handle);
+    assert_eq!(drops.load(SeqCst), 0);
+    drop(slice);
+    assert_eq!(drops.load(SeqCst), 1);
+    book.check();
+
+    drop(Bytes::from_owner(placed()));
+    assert_eq!(drops.load(SeqCst), 2);
+  }
+
+  #[test]
+  fn an_owner_whose_as_ref_panics() {
+    struct Shy(Arc<AtomicUsize>);
+    impl AsRef<[u8]> for Shy {
+      fn as_ref(&self) -> &[u8] {
+        panic!("as_ref panic")
+      }
+    }
+    impl Drop for Shy {
+      fn drop(&mut self) {
+        self.0.fetch_add(1, SeqCst);
+      }
+    }
+    const MAKES: &[fn(Shy, Ledger)] = &[
+      |owner, alloc| drop(Bytes::try_from_owner_in(owner, alloc)),
+      #[cfg(feature = "bytemuck")]
+      |owner, alloc| drop(Bytes::try_from_bytemuck_owner_in(owner, alloc)),
+      #[cfg(feature = "zerocopy")]
+      |owner, alloc| drop(Bytes::try_from_zerocopy_owner_in(owner, alloc)),
+    ];
+    for make in MAKES {
+      let book = Book::new();
+      let drops = Arc::new(AtomicUsize::new(0));
+      let (owner, alloc) = (Shy(drops.clone()), book.ledger());
+      assert!(catch_unwind(AssertUnwindSafe(|| make(owner, alloc))).is_err());
+      assert_eq!(drops.load(SeqCst), 1);
+      book.check();
+    }
+  }
+
+  #[test]
+  fn an_owner_whose_destructor_panics() {
+    struct Loud;
+    impl AsRef<[u8]> for Loud {
+      fn as_ref(&self) -> &[u8] {
+        b"loud"
+      }
+    }
+    impl Drop for Loud {
+      fn drop(&mut self) {
+        panic!("owner drop panic")
+      }
+    }
+    let book = Book::new();
+    let handle = Bytes::from_owner_in(Loud, book.ledger());
+    assert!(catch_unwind(AssertUnwindSafe(|| drop(handle))).is_err());
+    book.check();
+  }
+
+  #[test]
+  fn an_owner_too_long_comes_back() {
+    #[derive(Debug, PartialEq)]
+    struct Long(u8);
+    impl AsRef<[()]> for Long {
+      fn as_ref(&self) -> &[()] {
+        // SAFETY: Units have no bytes, so any length is valid at any aligned address.
+        unsafe {
+          std::slice::from_raw_parts(
+            std::ptr::NonNull::dangling().as_ptr(),
+            isize::MAX as usize + 1,
+          )
+        }
+      }
+    }
+    let book = Book::new();
+    let error =
+      Handle::<(), DefaultSize, _>::try_from_owner_in(Long(9), book.ledger()).unwrap_err();
+    assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
+    assert_eq!(error.into_value(), Long(9));
+    book.check();
+
+    // A handle of two words asks for nothing.
+    let owner = Keeps(vec![1u8]);
+    let error = Handle::<u8, TwoWords, _>::try_from_owner_in(owner, book.ledger()).unwrap_err();
+    assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
+    assert_eq!(error.into_value().0, [1]);
+    assert_eq!(book.requests(), 1);
+    book.check();
+  }
+
+  // ---- refused memory ----
+
+  #[test]
+  fn refused_memory_gives_the_owner_back() {
+    let book = Book::new();
+    book.refuse(Some(0));
+    let error = Bytes::try_from_owner_in(Keeps(vec![1u8, 2]), book.ledger()).unwrap_err();
+    assert_eq!(error.kind(), ConversionErrorKind::AllocError);
+    let owner = error.into_value();
+    book.check();
+
+    #[cfg(feature = "bytemuck")]
+    let owner = {
+      book.refuse(Some(0));
+      let error = Bytes::try_from_bytemuck_owner_in(owner, book.ledger()).unwrap_err();
+      assert_eq!(error.kind(), packvec::ByteOwnerErrorKind::AllocError);
+      error.into_owner()
+    };
+    #[cfg(feature = "zerocopy")]
+    let owner = {
+      book.refuse(Some(0));
+      let error = Bytes::try_from_zerocopy_owner_in(owner, book.ledger()).unwrap_err();
+      assert_eq!(error.kind(), packvec::ByteOwnerErrorKind::AllocError);
+      error.into_owner()
+    };
+    book.check();
+
+    // One request is all there is.
+    book.refuse(Some(1));
+    let handle = Bytes::from_owner_in(owner, book.ledger());
+    assert_eq!(handle.as_slice(), [1, 2]);
+    drop(handle);
+    book.check();
+  }
+
+  #[test]
+  fn refused_memory_gives_the_buffer_back() {
+    type Buffer<S> = VecMut<u8, S, Ledger>;
+    type Freezes<S> =
+      [fn(Buffer<S>) -> Result<Handle<u8, S, Ledger>, ConversionError<Buffer<S>>>; 2];
+
+    // An exact buffer, which leaves no room for a header.
+    fn exact<S: WritableSize<u8>>(book: &Arc<Book>) -> Buffer<S> {
+      let mut values = Vec::with_capacity_in(80, book.ledger());
+      values.extend(0..80);
+      VecMut::try_from_vec(values).unwrap()
+    }
+
+    fn check<S: WritableSize<u8>>() {
+      let freezes: Freezes<S> = [
+        |buffer| buffer.try_freeze(),
+        |buffer| buffer.try_freeze_shared(),
+      ];
+      let shares = S::HANDLE_BYTES > 2 * WORD;
+      for freeze in freezes {
+        // Alone, after a sibling is gone, and beside one.
+        for state in 0..if shares { 3 } else { 2 } {
+          let book = Book::new();
+          let mut buffer = exact::<S>(&book);
+          let sibling = (state != 0).then(|| buffer.split_off(70));
+          let sibling = sibling.filter(|_| state == 2);
+          let (base, len) = (buffer.as_slice().as_ptr(), buffer.len());
+          let (id, blocks) = (buffer.allocator().id(), book.live_blocks());
+          book.refuse(Some(0));
+          let error = freeze(buffer).unwrap_err();
+          assert_eq!(error.kind(), ConversionErrorKind::AllocError);
+          let buffer = error.into_value();
+          assert_eq!((buffer.as_slice().as_ptr(), buffer.len()), (base, len));
+          assert_eq!((buffer.allocator().id(), book.live_blocks()), (id, blocks));
+          book.no_faults();
+
+          let handle = freeze(buffer).unwrap();
+          book.refuse(Some(0));
+          let error = handle.try_into_mut_in(book.ledger()).unwrap_err();
+          assert_eq!(error.kind(), ConversionErrorKind::AllocError);
+          let mut handle = error.into_value();
+          assert_eq!((handle.as_slice().as_ptr(), handle.len()), (base, len));
+          handle.advance(1);
+
+          // The buffer is handed over where it is alone, and copied beside a sibling.
+          book.refuse(Some(0));
+          let taken = handle.try_into_vec_in(book.ledger());
+          book.refuse(None);
+          let values = if sibling.is_some() {
+            let error = taken.unwrap_err();
+            assert_eq!(error.kind(), ConversionErrorKind::AllocError);
+            let handle = error.into_value();
+            assert_eq!(handle.as_slice().as_ptr(), base.wrapping_add(1));
+            handle.try_into_vec_in(book.ledger()).unwrap()
+          } else {
+            taken.unwrap()
+          };
+          assert_eq!(values, (1..len as u8).collect::<Vec<_>>());
+          assert_eq!(values.as_ptr() == base, sibling.is_none());
+          drop((values, sibling));
+          book.check();
+        }
+      }
+    }
+    check::<TwoWords>();
+    check::<Words<{ 3 * WORD }>>();
+    check::<DefaultSize>();
+    check::<U136>();
+    check::<U0>();
+  }
+
+  // ---- how often a freeze asks ----
+
+  #[test]
+  fn a_two_word_freeze_asks_only_where_it_must() {
+    // The spare capacity, the skipped prefix, and the requests over a ledger and by default.
+    const CASES: [(usize, usize, usize, u64); 5] = [
+      (0, 0, 1, 0),
+      (100, 0, 0, 0),
+      (1, 0, 1, 1),
+      (0, 3, 1, 1),
+      (100, 3, 0, 0),
+    ];
+    fn buffer<A: Allocator>(spare: usize, skipped: usize, alloc: A) -> VecMut<u8, TwoWords, A> {
+      let mut values = Vec::with_capacity_in(40 + spare, alloc);
+      values.extend(0..40);
+      let mut buffer = VecMut::try_from_vec(values).unwrap();
+      buffer.advance(skipped);
+      buffer
+    }
+    for (spare, skipped, by_ledger, by_default) in CASES {
+      let book = Book::new();
+      let source = buffer(spare, skipped, book.ledger());
+      let (base, before) = (source.as_slice().as_ptr(), book.requests());
+      let frozen = source.freeze();
+      assert_eq!(book.requests() - before, by_ledger, "{spare} {skipped}");
+      assert_eq!(frozen.as_slice().as_ptr(), base);
+      assert_eq!((frozen.len(), frozen[0]), (40 - skipped, skipped as u8));
+      drop(frozen);
+      book.check();
+
+      #[cfg(all(feature = "std", not(miri)))]
+      {
+        let source = buffer(spare, skipped, packvec::Global);
+        let mut frozen = None;
+        let requests = allocation_counter::measure(|| frozen = Some(source.freeze()));
+        assert_eq!(requests.count_total, by_default, "{spare} {skipped}");
+        assert_eq!(frozen.unwrap().len(), 40 - skipped);
+      }
+      #[cfg(not(all(feature = "std", not(miri))))]
+      let _ = by_default;
+    }
+  }
+
+  #[test]
+  fn an_inline_freeze_into_shared_storage_asks_once() {
+    fn check<T: Element + Copy + Send + Sync>() {
+      let book = Book::new();
+      let model = elements::<T>(1, 3);
+      let mut buffer = VecMut::<T, DefaultSize, _>::new_in(book.ledger());
+      buffer.extend(model.iter().copied());
+      let id = buffer.allocator().id();
+      assert_eq!(book.requests(), 0);
+      book.refuse(Some(0));
+      let error = buffer.try_freeze_shared().unwrap_err();
+      assert_eq!(error.kind(), ConversionErrorKind::AllocError);
+      let buffer = error.into_value();
+      assert_eq!(
+        (buffer.as_slice(), buffer.allocator().id()),
+        (&model[..], id)
+      );
+      book.no_faults();
+
+      let before = book.requests();
+      let frozen = buffer.try_freeze_shared().unwrap();
+      let clone = frozen.clone();
+      assert_eq!(book.requests() - before, 1);
+      assert_eq!(
+        (frozen.as_slice(), clone.as_slice()),
+        (&model[..], &model[..])
+      );
+      assert_eq!(clone.allocator().map(Ledger::id), Some(id));
+      drop((frozen, clone));
+      book.check();
+
+      #[cfg(all(feature = "std", not(miri)))]
+      {
+        let buffer = model.iter().copied().collect::<VecMut<T, DefaultSize>>();
+        let mut frozen = None;
+        let requests = allocation_counter::measure(|| {
+          frozen = buffer.try_freeze_shared().ok();
+        });
+        assert_eq!(requests.count_total, 1);
+        assert_eq!(frozen.unwrap().as_slice(), model);
+      }
+    }
+    check::<u8>();
+    check::<u16>();
+    check::<()>();
+
+    // Without elements there is nothing to keep a block for.
+    let book = Book::new();
+    let empty = Bytes::new_in(book.ledger()).try_into_mut_in(book.ledger());
+    let frozen = empty.unwrap().try_freeze_shared().unwrap();
+    assert!(frozen.is_empty() && frozen.allocator().is_none());
+    assert_eq!(book.requests(), 0);
+    book.check();
+  }
+
+  // ---- who frees what ----
+
+  #[test]
+  fn a_two_word_freeze_after_a_split_uses_the_original() {
+    let book = Book::new();
+    let mut buffer = BytesMutN::<{ 2 * WORD }, _>::with_capacity_in(40, book.ledger());
+    buffer.extend(0..40u8);
+    let original = buffer.allocator().id();
+    drop(buffer.split_off(30));
+    assert_ne!(buffer.allocator().id(), original);
+    let frozen: VecN<u8, { 2 * WORD }, _> = buffer.freeze();
+    assert_eq!(frozen.allocator().map(Ledger::id), Some(original));
+    // The buffer, and the header that ten spare bytes do not hold.
+    assert_eq!(book.live_blocks(), 2);
+    let values = frozen.try_into_vec_in(book.ledger()).unwrap();
+    assert_eq!(values.allocator().id(), original);
+    drop(values);
+    book.check();
+  }
+
+  #[test]
+  fn a_frozen_buffer_takes_the_allocator_beside_the_window() {
+    let book = Book::new();
+    let mut left = Boxes::with_capacity_in(8, book.ledger());
+    left.extend(boxes(0..4));
+    let right = left.split_off(2);
+    let (one, two) = (left.allocator().id(), right.allocator().id());
+    let (left, right) = (left.freeze(), right.freeze());
+    assert_eq!(left.allocator().map(Ledger::id), Some(one));
+    assert_eq!(right.allocator().map(Ledger::id), Some(two));
+    assert!(left.is_unique() && right.is_unique());
+    let thawed = left.try_into_mut_in(book.ledger()).unwrap();
+    assert_eq!(thawed.allocator().id(), one);
+    assert_eq!(
+      (thawed.as_slice(), right.as_slice()),
+      (&*boxes(0..2), &*boxes(2..4))
+    );
+    drop((right, thawed));
+    book.check();
+  }
+
+  #[cfg(not(target_arch = "wasm32"))]
+  #[test]
+  fn a_frozen_half_and_its_sibling_on_two_threads() {
+    for round in 0..if cfg!(miri) { 4 } else { 200 } {
+      let book = Book::new();
+      let mut left = Boxes::with_capacity_in(8, book.ledger());
+      left.extend(boxes(0..4));
+      let right = left.split_off(2);
+      let (mut half, frozen) = if round % 2 == 0 {
+        (left, right.freeze())
+      } else {
+        (right, left.freeze())
+      };
+      let clone = frozen.clone();
+      std::thread::scope(|scope| {
+        scope.spawn(move || {
+          *half[0] += 1;
+          drop(half);
+        });
+        scope.spawn(move || {
+          let sum: u64 = clone.iter().map(|number| **number).sum();
+          assert!(sum == 1 || sum == 5);
+          drop(clone);
+        });
+        if round % 4 < 2 {
+          drop(frozen);
+        } else {
+          let mut frozen = frozen;
+          // Alone once the clone is gone, which the count alone orders before this.
+          let mut buffer = loop {
+            match frozen.try_into_mut_in(book.ledger()) {
+              Ok(buffer) => break buffer,
+              Err(error) => frozen = error.into_value(),
+            }
+            std::thread::yield_now();
+          };
+          *buffer[0] += 1;
+          buffer.extend(boxes(6..12));
+        }
+      });
+      book.check();
+    }
+  }
+
+  #[test]
+  fn a_destructor_that_panics_as_a_frozen_buffer_goes() {
+    type Bombs<'a> = VecMut<Bomb<'a>, U0, Ledger>;
+    // Each gets six elements in room for eight, and drops everything.
+    const TAKES: [fn(Bombs<'_>, Ledger); 7] = [
+      |buffer, _| drop(buffer.freeze()),
+      |mut buffer, _| {
+        let _right = buffer.split_off(3);
+        drop(buffer.freeze());
+      },
+      |mut buffer, _| {
+        let right = buffer.split_off(3);
+        drop(buffer);
+        drop(right.freeze());
+      },
+      |buffer, alloc| {
+        let mut frozen = buffer.freeze();
+        frozen.advance(2);
+        frozen.truncate(2);
+        drop(frozen.try_into_mut_in(alloc));
+      },
+      |buffer, alloc| {
+        let mut frozen = buffer.freeze();
+        frozen.advance(2);
+        frozen.truncate(2);
+        drop(frozen.try_into_vec_in(alloc));
+      },
+      |mut buffer, alloc| {
+        let _right = buffer.split_off(5);
+        let mut frozen = buffer.freeze();
+        frozen.advance(2);
+        frozen.truncate(1);
+        drop(frozen.try_into_mut_in(alloc));
+      },
+      |mut buffer, alloc| {
+        let _right = buffer.split_off(5);
+        let mut frozen = buffer.freeze();
+        frozen.advance(2);
+        frozen.truncate(1);
+        drop(frozen.try_into_vec_in(alloc));
+      },
+    ];
+    for take in TAKES {
+      for k in 1..=6 {
+        let book = Book::new();
+        let fuse = Fuse::new(k);
+        let mut buffer = Bombs::with_capacity_in(8, book.ledger());
+        buffer.extend((0..6).map(|_| Bomb(&fuse)));
+        let alloc = book.ledger();
+        assert!(catch_unwind(AssertUnwindSafe(|| take(buffer, alloc))).is_err());
+        assert_eq!(fuse.drops(), 6);
+        book.check();
+      }
+    }
+  }
+}
