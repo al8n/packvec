@@ -11,7 +11,6 @@ use crate::{
 };
 use core::{
   alloc::{Allocator, Layout as AllocLayout},
-  mem::ManuallyDrop,
   num::NonZeroU8,
   ops::Range,
   ptr::NonNull,
@@ -90,6 +89,7 @@ impl<T, A: Allocator> StorageVtable<T, A> {
 // Tagging the address by adding one leaves a low 001 on every target,
 // distinct from inline Arc geometry (101), raw vectors and actual headers.
 type Owner<T, A, O> = block::Managed<StorageVtable<T, A>, AtomicUsize, A, O>;
+type Kept<T, A, O> = block::Kept<StorageVtable<T, A>, AtomicUsize, A, O>;
 
 // A frozen buffer. The allocator in the block made the block, and is the one beside the window.
 type Frozen<T, A> = Owner<T, A, Window<T, A>>;
@@ -457,58 +457,24 @@ unsafe fn release_window<T, A: Allocator>(owner: *const ()) {
   }
 }
 
-/// An owner in its block, whose one reference this holds: dropping it drops the owner. So a panic
-/// while the owner shows its elements leaks nothing.
-struct Kept<T, A: Allocator, O>(NonNull<Owner<T, A, O>>);
-
-impl<T, A: Allocator, O> Kept<T, A, O> {
-  /// `ops` must be a table for exactly this kind of block. A refusal gives the owner back.
-  #[inline]
-  fn new(ops: *const StorageVtable<T, A>, owner: O, alloc: A) -> Result<Self, ConversionError<O>> {
-    Owner::new(ops, owner, alloc).map(Self)
-  }
-
-  /// The owner, at its final address.
-  #[inline]
-  fn owner(&self) -> &O {
-    // SAFETY: This has a reference to the block.
-    unsafe { Owner::value(self.0) }
-  }
-
-  /// The owner, out of its block, which is freed. The allocator is dropped.
-  fn into_owner(self) -> O {
-    let this = ManuallyDrop::new(self);
-    // SAFETY: The one reference was this one, which is not used again.
-    let (owner, _) = unsafe { Owner::take(this.0) };
-    owner
-  }
-
-  /// A handle over the `len` elements at `data`, which has the reference from here on, or the owner
-  /// back where the budget holds no external descriptor or the length is above `isize::MAX`.
-  ///
-  /// # Safety
-  ///
-  /// The owner showed these elements, and they stay valid and unchanged until its destructor.
-  #[inline]
-  unsafe fn into_handle<S: InlineSize>(
-    self,
-    data: *const T,
-    len: usize,
-  ) -> Result<Vec<T, S, A>, O> {
-    match Layout::try_external(data, tag(self.0), len) {
-      Some(layout) => {
-        core::mem::forget(self);
-        Ok(Vec::from_layout(layout))
-      }
-      None => Err(self.into_owner()),
+/// A handle over the `len` elements at `data`, which has the reference of `kept` from here on, or the
+/// owner back where the budget holds no external descriptor or the length is above `isize::MAX`.
+///
+/// # Safety
+///
+/// The owner showed these elements, and they stay valid and unchanged until its destructor.
+#[inline]
+unsafe fn into_handle<T, S: InlineSize, A: Allocator, O>(
+  kept: Kept<T, A, O>,
+  data: *const T,
+  len: usize,
+) -> Result<Vec<T, S, A>, O> {
+  match Layout::try_external(data, tag(kept.block()), len) {
+    Some(layout) => {
+      core::mem::forget(kept);
+      Ok(Vec::from_layout(layout))
     }
-  }
-}
-
-impl<T, A: Allocator, O> Drop for Kept<T, A, O> {
-  fn drop(&mut self) {
-    // SAFETY: This gives up the reference that it has.
-    unsafe { Owner::release(self.0) };
+    None => Err(kept.into_owner()),
   }
 }
 
@@ -585,7 +551,7 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
     let (data, len) = (values.as_ptr(), values.len());
     // SAFETY: The owner stays where it was when it showed these elements, and is not touched again
     // until its destructor.
-    unsafe { kept.into_handle(data, len) }.map_err(ConversionError::unrepresentable)
+    unsafe { into_handle(kept, data, len) }.map_err(ConversionError::unrepresentable)
   }
 }
 
@@ -674,7 +640,7 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
       // SAFETY: The owner stays where it was when it showed these elements, and is not touched again
       // until its destructor. The budget is checked above, and a slice has at most `isize::MAX`
       // elements with a size, so the handle takes them.
-      Ok((data, len)) => unsafe { kept.into_handle(data, len) }.map_err(|owner| {
+      Ok((data, len)) => unsafe { into_handle(kept, data, len) }.map_err(|owner| {
         crate::error::ByteOwnerError::new(crate::error::ByteOwnerErrorKind::HandleTooSmall, owner)
       }),
       Err(kind) => Err(crate::error::ByteOwnerError::new(kind, kept.into_owner())),

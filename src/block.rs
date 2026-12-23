@@ -15,7 +15,6 @@ use core::{
 #[cfg(all(packvec_atomic, feature = "extra-platforms"))]
 pub(crate) use portable_atomic::AtomicUsize;
 
-#[cfg(packvec_atomic)]
 use crate::error::ConversionError;
 
 /// The strong count of a block: `AtomicUsize` for a handle that crosses threads, and `Cell<usize>`
@@ -199,7 +198,6 @@ pub(crate) unsafe fn grow<T, A: Allocator>(
 /// The value does not move from when the block is made until its destructor has run, unless
 /// [`Self::take`] takes it out, and no `&mut` to it is formed before that. An owner may hold the very
 /// elements that it shows. As for any count, no reference covers more than one field.
-#[cfg(packvec_atomic)]
 #[repr(C, align(8))]
 pub(crate) struct Managed<V, C, A: Allocator, O> {
   ops: *const V,
@@ -208,7 +206,6 @@ pub(crate) struct Managed<V, C, A: Allocator, O> {
   value: O,
 }
 
-#[cfg(packvec_atomic)]
 impl<V, C: Count, A: Allocator, O> Managed<V, C, A, O> {
   const LAYOUT: AllocLayout = AllocLayout::new::<Self>();
 
@@ -266,6 +263,7 @@ impl<V, C: Count, A: Allocator, O> Managed<V, C, A, O> {
   /// # Safety
   ///
   /// The caller has a reference to the block.
+  #[cfg(packvec_atomic)]
   #[inline]
   pub(crate) unsafe fn is_unique(block: NonNull<Self>) -> bool {
     // SAFETY: The caller's. The borrow covers the count alone.
@@ -353,12 +351,52 @@ impl<V, C: Count, A: Allocator, O> Managed<V, C, A, O> {
   }
 }
 
+/// An owner in its block, whose one reference this holds: dropping it drops the owner. So a panic
+/// while the owner shows its elements leaks nothing.
+pub(crate) struct Kept<V, C: Count, A: Allocator, O>(NonNull<Managed<V, C, A, O>>);
+
+impl<V, C: Count, A: Allocator, O> Kept<V, C, A, O> {
+  /// `ops` must be a table for exactly this kind of block. A refusal gives the owner back and drops
+  /// `alloc`.
+  #[inline]
+  pub(crate) fn new(ops: *const V, owner: O, alloc: A) -> Result<Self, ConversionError<O>> {
+    Managed::new(ops, owner, alloc).map(Self)
+  }
+
+  /// The owner, at its final address.
+  #[inline]
+  pub(crate) fn owner(&self) -> &O {
+    // SAFETY: This has a reference to the block.
+    unsafe { Managed::value(self.0) }
+  }
+
+  /// The block, whose reference stays here.
+  #[inline]
+  pub(crate) fn block(&self) -> NonNull<Managed<V, C, A, O>> {
+    self.0
+  }
+
+  /// The owner, out of its block, which is freed. The allocator is dropped.
+  pub(crate) fn into_owner(self) -> O {
+    let this = ManuallyDrop::new(self);
+    // SAFETY: The one reference was this one, which is not used again.
+    let (owner, _) = unsafe { Managed::take(this.0) };
+    owner
+  }
+}
+
+impl<V, C: Count, A: Allocator, O> Drop for Kept<V, C, A, O> {
+  fn drop(&mut self) {
+    // SAFETY: This gives up the reference that it has.
+    unsafe { Managed::release(self.0) };
+  }
+}
+
 /// Adds a reference to a block of any owner, any allocator and any table.
 ///
 /// # Safety
 ///
 /// `block` is a live [`Managed`] whose count is a `C`, and the caller has a reference to it.
-#[cfg(packvec_atomic)]
 #[inline]
 pub(crate) unsafe fn retain_managed<C: Count>(block: *const ()) {
   // SAFETY: `repr(C)` puts the count behind one thin pointer, whatever the other parameters are. The
