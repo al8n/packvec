@@ -1245,7 +1245,8 @@ impl<T, A: Allocator> ThinVec<T, A> {
     }
   }
 
-  /// Clones the elements into a `std::vec::Vec<T, A>` in `alloc`, and drops this handle.
+  /// Clones the elements into a `std::vec::Vec<T, B>` in `alloc`, and drops this handle. The two
+  /// allocators need not be of one type.
   ///
   /// Every element is cloned, also when this handle is the only one:
   /// [`Self::try_unwrap_into_vec`] moves them instead. An empty handle allocates nothing.
@@ -1254,7 +1255,7 @@ impl<T, A: Allocator> ThinVec<T, A> {
   ///
   /// Panics if a `clone` of an element does. The clones made before it, `alloc` and this handle are
   /// dropped. Allocation failure invokes the global allocation error handler.
-  pub fn into_vec_in(self, alloc: A) -> StdVec<T, A>
+  pub fn into_vec_in<B: Allocator>(self, alloc: B) -> StdVec<T, B>
   where
     T: Clone,
   {
@@ -1719,7 +1720,8 @@ impl<T, A: Allocator> LocalThinVec<T, A> {
     }
   }
 
-  /// Clones the elements into a `std::vec::Vec<T, A>` in `alloc`, and drops this handle.
+  /// Clones the elements into a `std::vec::Vec<T, B>` in `alloc`, and drops this handle. The two
+  /// allocators need not be of one type.
   ///
   /// Every element is cloned, also when this handle is the only one:
   /// [`Self::try_unwrap_into_vec`] moves them instead. An empty handle allocates nothing.
@@ -1728,7 +1730,7 @@ impl<T, A: Allocator> LocalThinVec<T, A> {
   ///
   /// Panics if a `clone` of an element does. The clones made before it, `alloc` and this handle are
   /// dropped. Allocation failure invokes the global allocation error handler.
-  pub fn into_vec_in(self, alloc: A) -> StdVec<T, A>
+  pub fn into_vec_in<B: Allocator>(self, alloc: B) -> StdVec<T, B>
   where
     T: Clone,
   {

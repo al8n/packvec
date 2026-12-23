@@ -21,7 +21,7 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   serialization, their `vitrina` traits and their `wasm` conversions.
 - `ThinVec::try_unwrap_into_vec` moves the elements of a handle that is the only one into a
   `std::vec::Vec<T, A>`, through one new buffer, and `ThinVec::into_vec_in(alloc)` clones them into a
-  vector in `alloc`. `LocalThinVec` has both.
+  vector in `alloc`, an allocator of any type. `LocalThinVec` has both.
 - The crate root re-exports `Allocator` and `AllocError` from `core::alloc`, and, with `alloc` or
   `std`, `Global` from `std::alloc`.
 - `VecMut<T, S, A>`, and with it `VecMutN`, `BytesMut` and `BytesMutN`, takes an allocator `A`,

@@ -2095,6 +2095,8 @@ macro_rules! into_vectors {
         assert_eq!(values.allocator().live_blocks(), 1);
         assert_eq!(peer.strong_count(), 1);
         assert_eq!(peer.as_slice(), &[5, 6, 7, 8]);
+        let global: std::vec::Vec<u16> = peer.into_vec_in(packvec::Global);
+        assert_eq!(global, [5, 6, 7, 8]);
 
         let stats = CountingStats::new();
         let empty = $handle::<u32, _>::new_in(CountingAlloc::with_stats(&stats, 1));
