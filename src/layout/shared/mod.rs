@@ -362,7 +362,8 @@ impl<T: Send + Sync, S: InlineSize, A: Allocator> Vec<T, S, A> {
 #[cold]
 #[inline(never)]
 fn header_refused<T, A: Allocator>(values: StdVec<T, A>) -> ! {
-  drop(values);
+  // The process ends here. No element's destructor runs on the way, where it could unwind.
+  core::mem::forget(values);
   std::alloc::handle_alloc_error(vector::VecHeader::<T, A>::LAYOUT)
 }
 
