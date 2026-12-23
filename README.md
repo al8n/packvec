@@ -321,7 +321,7 @@ own dependency, and the tiers forward to its `std`/`alloc` weakly.
 | `async-graphql` | GraphQL scalars; links `std` and `bytes` |
 | `simdutf8` | SIMD UTF-8 validation; `std` adds runtime CPU detection |
 | `vitrina` | `vitrina` `Viewable` and `ViewableMut` impls for every handle type, and `Layer` and `Nested` for the vector handles |
-| `cower` | The `Packed` policy of `cower::Cow`: the owned half is `Utf8Bytes`, `Bytes` or `Vec<T>` |
+| `cower` | `cower::Cow` policies: `Packed` owns an immutable handle (cheap clones), `PackedMut` a mutable one (edits in place) |
 
 With `extra-platforms`, `try_from_arc` takes `alloc::sync::Arc` where native
 atomics exist and `portable_atomic_util::Arc` elsewhere. On a target without native

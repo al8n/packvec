@@ -62,7 +62,7 @@ use core::{
 };
 #[cfg(feature = "cower")]
 #[cfg_attr(docsrs, doc(cfg(feature = "cower")))]
-pub use cower_interop::{Packed, PackedRepr};
+pub use cower_interop::{Packed, PackedMut, PackedRepr};
 pub use error::{
   ByteEditError, ConversionError, ConversionErrorKind, FromBytesError, FromUtf8Error,
   InvalidCharBoundary, InvalidIntegerLength, LengthMismatch, OutOfBounds, RangeOutOfBounds,

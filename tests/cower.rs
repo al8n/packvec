@@ -1,15 +1,19 @@
-//! The `cower` integration: cows whose owned half is an immutable handle.
+//! The `cower` integration: cows whose owned half is a handle, immutable under `Packed` and mutable
+//! under `PackedMut`.
 
 #![cfg(feature = "cower")]
 
 use cower::{Cow, CowRepr};
 #[cfg(packvec_atomic)]
 use packvec::typenum::U0;
-use packvec::{Bytes, Packed, Utf8Bytes};
+use packvec::{AssocInlineSize, Bytes, BytesMut, Packed, PackedMut, Utf8Bytes, Utf8BytesMut};
 use std::{
   collections::hash_map::DefaultHasher,
   hash::{Hash, Hasher},
 };
+
+// The budget of one word, whose mutable handle holds no heap buffer.
+type OneWord = <[u8; size_of::<usize>()] as AssocInlineSize>::Size;
 
 // Longer than every inline capacity of the default budget.
 const LONG: &str = "a text that is longer than the inline capacity of the default budget";
@@ -131,4 +135,107 @@ fn equality_hash_and_formatting_are_the_contents() {
   }
   let empty: Cow<'_, str, Packed> = Cow::default();
   assert!(empty.is_owned() && empty.is_empty());
+}
+
+#[test]
+fn a_mutable_borrow_stays_a_borrow() {
+  let source = LONG.to_owned();
+  let count = requests(|| {
+    let text: Cow<'_, str, PackedMut> = Cow::borrowed(&source);
+    let clone = text.clone();
+    assert!(clone.is_borrowed());
+    assert!(core::ptr::eq(clone.as_borrowed().unwrap(), source.as_str()));
+  });
+  assert_eq!(count, 0);
+}
+
+#[test]
+fn a_short_mutable_copy_is_edited_inline() {
+  let source = String::from("tea");
+  let count = requests(|| {
+    let mut text: Cow<'_, str, PackedMut> = Cow::borrowed(&source);
+    text.to_mut().push_str("pot");
+    let mut clone = text.clone();
+    clone.to_mut().make_ascii_uppercase();
+    assert_eq!(text, "teapot");
+    assert_eq!(clone, "TEAPOT");
+
+    let bytes: Cow<'_, [u8], PackedMut> = Cow::borrowed(source.as_bytes());
+    let mut bytes: BytesMut = bytes.into_owned();
+    bytes.extend_from_slice(b"cup");
+    assert_eq!(bytes.as_slice(), b"teacup");
+
+    let mut list: Cow<'_, [u32], PackedMut> = Cow::borrowed(&[1, 2]);
+    list.to_mut().as_mut_slice()[0] = 3;
+    assert_eq!(list.as_ref(), [3, 2]);
+  });
+  assert_eq!(count, 0);
+  assert_eq!(source, "tea");
+}
+
+// A heap buffer is two requests: its block and its elements.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[test]
+fn a_clone_of_a_long_mutable_copy_copies() {
+  let source = LONG.to_owned();
+  let mut text: Cow<'_, str, PackedMut> = Cow::borrowed(&source);
+  let count = requests(|| {
+    text.to_mut();
+  });
+  assert_eq!(count, 2);
+  assert!(text.is_owned());
+
+  let mut clone = None;
+  assert_eq!(requests(|| clone = Some(text.clone())), 2);
+  let mut clone = clone.unwrap();
+  assert_ne!(clone.as_ref().as_ptr(), text.as_ref().as_ptr());
+
+  let count = requests(|| clone.to_mut().make_ascii_uppercase());
+  assert_eq!(count, 0);
+  assert_eq!(clone.as_ref(), LONG.to_ascii_uppercase());
+  assert_eq!(text, LONG);
+  assert_eq!(source, LONG);
+
+  clone.to_mut().push('!');
+  assert!(clone.ends_with('!'));
+  let owned: Utf8BytesMut = text.into_owned();
+  assert_eq!(owned.as_str(), LONG);
+
+  let elements = [7_u32; 64];
+  let mut list: Cow<'_, [u32], PackedMut> = Cow::borrowed(&elements);
+  assert_eq!(
+    requests(|| {
+      list.to_mut();
+    }),
+    2
+  );
+  let mut other = list.clone();
+  other.to_mut().as_mut_slice()[0] = 8;
+  assert_eq!(list.as_ref(), elements);
+  assert_eq!(other.as_ref()[0], 8);
+}
+
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+#[test]
+#[should_panic(expected = "requested capacity exceeds bounded inline storage")]
+fn a_long_mutable_copy_panics_without_an_allocator() {
+  let text: Cow<'_, str, PackedMut> = Cow::borrowed(LONG);
+  let _ = text.into_owned();
+}
+
+#[test]
+#[should_panic(expected = "requested capacity exceeds bounded inline storage")]
+fn a_long_copy_panics_at_one_word() {
+  let text: Cow<'_, str, PackedMut<OneWord>> = Cow::borrowed(LONG);
+  let _ = text.into_owned();
+}
+
+#[test]
+fn mutable_cows_compare_hash_and_format_by_their_contents() {
+  let borrowed: Cow<'_, str, PackedMut> = Cow::borrowed("tea");
+  let owned: Cow<'_, str, PackedMut> = Cow::owned(Utf8BytesMut::copy_from_str("tea"));
+  assert_eq!(borrowed, owned);
+  assert_eq!(hash(&owned), hash("tea"));
+  assert_eq!(owned.to_string(), "tea");
+  assert_eq!(format!("{borrowed:?} {owned:?}"), "\"tea\" \"tea\"");
 }
