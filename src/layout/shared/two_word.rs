@@ -1,7 +1,7 @@
 use super::vector::{self, AtomicPtr, HeaderPlace, Parts, VecHeader};
-use super::{HandleWord, InlineSize, Layout, OwnedWindow, Untaken, Vec, VecMut};
+use super::{HandleWord, InlineSize, Layout, OwnedWindow, Vec, VecMut};
 use crate::{
-  error::{ConversionError, Refusal},
+  error::Refusal,
   layout::mutable::{Prefix, Thaw},
 };
 use core::{
@@ -339,7 +339,11 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
 impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
   // `alloc` serves an inline window alone. A vector comes out with its own allocator.
   #[inline]
-  pub(super) fn take_two_word_vec(self, alloc: A) -> Result<StdVec<T, A>, Untaken<T, S, A>> {
+  pub(super) fn take_two_word_vec<E>(
+    self,
+    alloc: A,
+    fail: impl FnOnce(Self, Refusal, A) -> E,
+  ) -> Result<StdVec<T, A>, E> {
     let mut this = ManuallyDrop::new(self);
     let tag = this.layout.tag.get();
     let exact = if tag & 0xc0 == SHORT || tag & 0xfe == EVEN_FULL {
@@ -367,7 +371,7 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
       // The initial inline tag describes a zero endpoint and owns no elements.
       return Ok(StdVec::new_in(alloc));
     } else if this.layout.is_inline() {
-      return ManuallyDrop::into_inner(this).move_inline_into_vec(alloc);
+      return ManuallyDrop::into_inner(this).move_inline_into_vec(alloc, fail);
     } else {
       let words = ptr::from_ref(&*this).cast::<HandleWord>();
       // SAFETY: The first word, remaining body bytes and niche tag together
@@ -376,7 +380,7 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
         Self::take_two_words(words.read_unaligned(), words.add(1).cast(), this.layout.tag)
       };
       let Some(values) = values else {
-        return Err((ManuallyDrop::into_inner(this), Refusal::Shape, alloc));
+        return Err(fail(ManuallyDrop::into_inner(this), Refusal::Shape, alloc));
       };
       values.into_raw_parts_with_allocator()
     };
@@ -419,16 +423,17 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
   }
 
   // As `owner::vector_into_mut`, for a two-word handle.
-  pub(super) fn take_two_word_mut(self) -> Result<VecMut<T, S, A>, ConversionError<Self>> {
+  pub(super) fn take_two_word_mut<R: InlineSize, E>(
+    self,
+    fail: impl FnOnce(Self, Refusal) -> E,
+  ) -> Result<VecMut<T, R, A>, E> {
     let mut this = ManuallyDrop::new(self);
     let meta = this.layout.two_word_meta();
     let state = this.layout.exclusive_state();
     let raw = state.addr() & 1 != 0;
     // SAFETY: An even state is a live header, to which this handle has a reference.
     if !raw && unsafe { VecHeader::<T, A>::strong_count(state) } != 1 {
-      return Err(ConversionError::unrepresentable(ManuallyDrop::into_inner(
-        this,
-      )));
+      return Err(fail(ManuallyDrop::into_inner(this), Refusal::Shape));
     }
     let alloc = if raw {
       vector::unit_ref::<A>()
@@ -439,9 +444,9 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
     let memory = match OwnedWindow::<T, A>::reserve(alloc) {
       Ok(memory) => memory,
       Err(layout) => {
-        return Err(ConversionError::refused(
+        return Err(fail(
           ManuallyDrop::into_inner(this),
-          layout,
+          Refusal::Memory(layout),
         ));
       }
     };

@@ -33,10 +33,6 @@ pub(super) const fn header_layout<T, A: Allocator>() -> core::alloc::Layout {
 #[cfg(packvec_atomic)]
 type HandleWord = core::mem::MaybeUninit<[u8; size_of::<usize>()]>;
 
-// A handle that did not become a vector: the handle, why, and the allocator that was passed for it.
-#[cfg(any(feature = "std", feature = "alloc"))]
-type Untaken<T, S, A> = (Vec<T, S, A>, Refusal, A);
-
 /// Memory for elements that are about to be shared, and the place of their header where the elements
 /// have no bytes that could hold it. It owns nothing.
 #[cfg(packvec_atomic)]
@@ -616,17 +612,25 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
     if self.layout.is_inline() {
       return Ok(self.into_inline_mut(alloc));
     }
-    self.thaw()
+    self.thaw(ConversionError::new)
   }
 
-  // The buffer of a handle that is not inline, which has an allocator of its own if it can be taken.
+  // The buffer, at any budget that holds a heap window, of a handle that is not inline, which has an
+  // allocator of its own if it can be taken.
+  //
+  // `fail` makes the error of the public form out of the handle and the reason. So the buffer is
+  // written once, into that form's own result: to change the error of a finished result moves the
+  // buffer too, by loads that are wider than the stores before them.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline(always)]
-  fn thaw(self) -> Result<VecMut<T, S, A>, ConversionError<Self>> {
+  fn thaw<R: InlineSize, E>(
+    self,
+    fail: impl FnOnce(Self, Refusal) -> E,
+  ) -> Result<VecMut<T, R, A>, E> {
     #[cfg(packvec_atomic)]
     {
       if Layout::<T, S>::TWO_WORD_VEC {
-        return self.take_two_word_mut();
+        return self.take_two_word_mut(fail);
       }
       let mut this = ManuallyDrop::new(self);
       let prefix = this.layout.external_prefix_mut();
@@ -635,14 +639,11 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
       // success or unwind, and leaves it here on an error, which restores the handle.
       match unsafe { (owner::operations::<T, A>(owner).into_mut)(owner, data, len) } {
         Ok(thaw) => Ok(VecMut::from_thaw(thaw)),
-        Err(refusal) => Err(ConversionError::new(
-          ManuallyDrop::into_inner(this),
-          refusal,
-        )),
+        Err(refusal) => Err(fail(ManuallyDrop::into_inner(this), refusal)),
       }
     }
     #[cfg(not(packvec_atomic))]
-    Err(ConversionError::unrepresentable(self))
+    Err(fail(self, Refusal::Shape))
   }
 
   /// Takes exclusive access to the current window, as [`Self::try_into_mut_in`] does, and otherwise
@@ -655,10 +656,10 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
     if self.layout.is_inline() {
       return self.into_inline_mut(alloc);
     }
-    match self.thaw() {
+    match self.thaw(Self::unfit) {
       Ok(buffer) => buffer,
-      Err(error) => {
-        let copy = clone_in(error.unfit().as_slice(), alloc);
+      Err(shared) => {
+        let copy = clone_in(shared.as_slice(), alloc);
         VecMut::from_owned(OwnedWindow::from_vec(copy))
       }
     }
@@ -683,9 +684,9 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline]
   pub fn try_into_vec_in(self, alloc: A) -> Result<StdVec<T, A>, ConversionError<Self>> {
-    self
-      .take_vec(alloc)
-      .map_err(|(vector, refusal, _)| ConversionError::new(vector, refusal))
+    self.take_vec(alloc, |vector, refusal, _| {
+      ConversionError::new(vector, refusal)
+    })
   }
 
   /// Moves the current elements into a vector, as [`Self::try_into_vec_in`] does, and otherwise
@@ -699,19 +700,31 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
   where
     T: Clone,
   {
-    match self.take_vec(alloc) {
+    let taken = self.take_vec(alloc, |vector, refusal, alloc| {
+      (vector.unfit(refusal), alloc)
+    });
+    match taken {
       Ok(values) => values,
-      Err((vector, refusal, alloc)) => clone_in(
-        ConversionError::new(vector, refusal).unfit().as_slice(),
-        alloc,
-      ),
+      Err((shared, alloc)) => clone_in(shared.as_slice(), alloc),
     }
   }
 
-  // Inlined into each form, so that what comes back beside the handle costs nothing.
+  // This handle, which could not be taken apart, for a form whose error has one meaning. Refused memory
+  // ends the process.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline(always)]
-  fn take_vec(self, alloc: A) -> Result<StdVec<T, A>, Untaken<T, S, A>> {
+  fn unfit(self, refusal: Refusal) -> Self {
+    ConversionError::new(self, refusal).unfit()
+  }
+
+  // `fail` makes the error of the public form out of the handle, the reason and `alloc`, as for `thaw`.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[inline(always)]
+  fn take_vec<E>(
+    self,
+    alloc: A,
+    fail: impl FnOnce(Self, Refusal, A) -> E,
+  ) -> Result<StdVec<T, A>, E> {
     if S::HANDLE_BYTES == size_of::<usize>() {
       let capacity = Layout::<T, S>::INLINE_CAPACITY;
       if self.layout.tag.get() == super::TINY_INLINE | capacity as u8
@@ -722,7 +735,7 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
         // This initial cursor covers the entire inline payload, whose size is a constant.
         let memory = Memory::allocate(&alloc, layout).map(Memory::into_ptr);
         let Ok(memory) = memory else {
-          return Err((self, Refusal::Memory(layout), alloc));
+          return Err(fail(self, Refusal::Memory(layout), alloc));
         };
         let data = memory.as_ptr().cast::<T>();
         // SAFETY: Copy exactly `capacity` elements, including padding, to fresh memory made for
@@ -732,11 +745,11 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
           StdVec::from_raw_parts_in(data, capacity, capacity, alloc)
         });
       }
-      return self.move_inline_into_vec(alloc);
+      return self.move_inline_into_vec(alloc, fail);
     }
     #[cfg(packvec_atomic)]
     if Layout::<T, S>::TWO_WORD_VEC {
-      return self.take_two_word_vec(alloc);
+      return self.take_two_word_vec(alloc, fail);
     }
     #[cfg(packvec_atomic)]
     if self.layout.uses_external_owner() {
@@ -756,7 +769,7 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
         let values = unsafe { Self::take_backing_vec(&mut this) };
         match values {
           Ok(values) => values.into_raw_parts_with_allocator(),
-          Err(refusal) => return Err((ManuallyDrop::into_inner(this), refusal, alloc)),
+          Err(refusal) => return Err(fail(ManuallyDrop::into_inner(this), refusal, alloc)),
         }
       };
       // SAFETY: A full raw marker carries the original length and has matching
@@ -768,22 +781,26 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
         // A zero-budget inline window is empty for every element type.
         return Ok(StdVec::new_in(alloc));
       }
-      return self.move_inline_into_vec(alloc);
+      return self.move_inline_into_vec(alloc, fail);
     }
-    Err((self, Refusal::Shape, alloc))
+    Err(fail(self, Refusal::Shape, alloc))
   }
 
   // An inline handle's elements in a vector in `alloc`, by one exact request.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline(always)]
-  fn move_inline_into_vec(self, alloc: A) -> Result<StdVec<T, A>, Untaken<T, S, A>> {
+  fn move_inline_into_vec<E>(
+    self,
+    alloc: A,
+    fail: impl FnOnce(Self, Refusal, A) -> E,
+  ) -> Result<StdVec<T, A>, E> {
     let (data, len) = self.copy_out(&alloc);
     if data.is_null() {
       let refusal = match core::alloc::Layout::array::<T>(len) {
         Ok(layout) => Refusal::Memory(layout),
         Err(_) => Refusal::Shape,
       };
-      return Err((self, refusal, alloc));
+      return Err(fail(self, refusal, alloc));
     }
     // The elements are the vector's. An inline handle drops none.
     core::mem::forget(self);
@@ -1556,7 +1573,7 @@ impl<T, S: InlineSize> Vec<T, S> {
     }
     #[cfg(any(feature = "std", feature = "alloc"))]
     {
-      self.thaw().map_err(ConversionError::unfit)
+      self.thaw(Self::unfit)
     }
     #[cfg(not(any(feature = "std", feature = "alloc")))]
     {
@@ -1581,9 +1598,7 @@ impl<T, S: InlineSize> Vec<T, S> {
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline]
   pub fn try_into_vec(self) -> Result<StdVec<T>, Self> {
-    self
-      .try_into_vec_in(DEFAULT_ALLOC)
-      .map_err(ConversionError::unfit)
+    self.take_vec(DEFAULT_ALLOC, |vector, refusal, _| vector.unfit(refusal))
   }
 
   /// Moves the current elements into a vector, cloning the visible window
@@ -1785,13 +1800,9 @@ impl<S: InlineSize> Vec<u8, S> {
     if self.layout.is_inline() {
       return None;
     }
-    match core::mem::take(self).try_into_mut() {
-      // An external window thaws into a heap window: every take ends in `VecMut::from_thaw`. The
-      // default budget holds every heap window.
-      Ok(frame) => Some(match frame.try_into_budget::<crate::DefaultSize>() {
-        Ok(frame) => frame,
-        Err(_) => unreachable!("an external window thaws into a heap window"),
-      }),
+    // Every external window thaws into a heap window, which the default budget holds.
+    match core::mem::take(self).thaw(Self::unfit) {
+      Ok(frame) => Some(frame),
       Err(shared) => {
         *self = shared;
         None
