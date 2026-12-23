@@ -1,6 +1,10 @@
 //! The handles over a caller's allocator: each block goes back to the allocator that made it, in
 //! every order, with memory refused, and with a panic in a clone or a destructor.
 #![cfg(any(feature = "std", feature = "alloc"))]
+#![allow(
+  clippy::type_complexity,
+  reason = "tables of functions, each used where it is written"
+)]
 
 mod support;
 
@@ -23,6 +27,10 @@ type Words<const N: usize> = <[u8; N] as packvec::AssocInlineSize>::Size;
 
 type Boxes<A> = VecMut<Box<u64>, U0, A>;
 
+#[allow(
+  clippy::vec_box,
+  reason = "each element is a heap block, so that a leak or a second drop shows"
+)]
 fn boxes(numbers: impl IntoIterator<Item = u64>) -> Vec<Box<u64>> {
   numbers.into_iter().map(Box::new).collect()
 }
@@ -617,7 +625,7 @@ fn into_vec_returns_the_allocator_that_made_the_buffer() {
     let mut left = Boxes::with_capacity_in(8, book.ledger());
     left.extend(boxes(0..4));
     let original = left.allocator().id();
-    let right = Some(left.split_off(2)).filter(|_| sibling_lives);
+    let right = sibling_lives.then_some(left.split_off(2));
     let clone = left.allocator().id();
     let values = left.into_vec();
     let id = if sibling_lives { clone } else { original };
