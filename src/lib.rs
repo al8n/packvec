@@ -53,6 +53,7 @@ mod vitrina_interop;
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
 pub mod wasm;
 pub use buf::{Buf, BufMut};
+pub use core::alloc::{AllocError, Allocator};
 use core::ops::{Bound, Range, RangeBounds};
 pub use error::{
   ByteEditError, FromBytesError, FromUtf8Error, InvalidCharBoundary, InvalidIntegerLength,
@@ -71,6 +72,9 @@ pub use layout::{AssocInlineSize, InlineSize, MAX_HANDLE_BYTES, SharedSize};
 #[cfg(all(feature = "pyo3", feature = "std"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "pyo3", feature = "std"))))]
 pub use python::register_classes;
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+pub use std::alloc::Global;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use thin::LocalThinVec;
 pub use thin::ThinVec;
