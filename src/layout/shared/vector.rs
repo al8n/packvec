@@ -2,7 +2,7 @@
 pub(super) use core::sync::atomic::AtomicPtr;
 use core::{
   alloc::{Allocator, Layout as AllocLayout},
-  mem::needs_drop,
+  mem::{ManuallyDrop, needs_drop},
   ptr::{self, NonNull},
   sync::atomic::Ordering,
 };
@@ -116,25 +116,58 @@ const IN_TAIL: usize = 1 << (usize::BITS - 1);
 // constructor: that is arithmetic and four stores. Only a header that needs
 // an allocation leaves it, and through a single call. If that is refused, the
 // vector comes back as it was.
+//
+// The vector is taken apart first, and only its words go on. A call that took it by
+// its address would keep it in memory on every path of the constructor, the one
+// without a call included, which then copies it once more.
 #[inline(always)]
 pub(super) fn place_header<T, A: Allocator>(
-  mut values: StdVec<T, A>,
+  values: StdVec<T, A>,
 ) -> Result<(*mut T, *const ()), StdVec<T, A>> {
-  let base = values.as_mut_ptr();
-  let len = values.len();
-  let capacity = values.capacity();
-  let (header, len) = match spare_header::<T, A>(base, len, capacity) {
-    Some(header) => (header, len | IN_TAIL),
-    None => {
-      let header = own_header(&values);
-      if header.is_null() {
-        return Err(values);
-      }
-      (header, len)
+  let (base, len, capacity, alloc) = values.into_raw_parts_with_allocator();
+  let mut alloc = ManuallyDrop::new(alloc);
+  // SAFETY: These are the parts of the vector, which nothing else holds. `alloc` moves out once: into
+  // the header, or back into the vector after a refusal, which leaves it here.
+  unsafe {
+    let owner = match spare_header::<T, A>(base, len, capacity) {
+      Some(header) => write_header(
+        header,
+        Parts::new(base, len | IN_TAIL, capacity),
+        ManuallyDrop::take(&mut alloc),
+      ),
+      None => own_header(base, len, capacity, &mut alloc),
+    };
+    if owner.is_null() {
+      let alloc = ManuallyDrop::take(&mut alloc);
+      return Err(StdVec::from_raw_parts_in(base, len, capacity, alloc));
     }
-  };
-  // SAFETY: The header lies in memory of its own, made with its layout, or in the spare capacity.
-  Ok(unsafe { fill_header(values, HeaderPlace { header, len }) })
+    Ok((base, owner))
+  }
+}
+
+/// As [`place_header`], out of line, for a vector in its words. The answer is null for a refusal.
+///
+/// # Safety
+///
+/// As for [`own_header`].
+#[inline(never)]
+pub(super) unsafe fn place_header_of<T, A: Allocator>(
+  base: *mut T,
+  len: usize,
+  capacity: usize,
+  alloc: &mut ManuallyDrop<A>,
+) -> *const () {
+  // SAFETY: The caller's. The spare capacity holds the header, which takes the allocator.
+  unsafe {
+    match spare_header::<T, A>(base, len, capacity) {
+      Some(header) => write_header(
+        header,
+        Parts::new(base, len | IN_TAIL, capacity),
+        ManuallyDrop::take(alloc),
+      ),
+      None => own_header(base, len, capacity, alloc),
+    }
+  }
 }
 
 /// Where the header of a vector goes, with its length word, which says whether that is in the
@@ -180,20 +213,28 @@ pub(super) unsafe fn fill_header<T, A: Allocator>(
 ) -> (*mut T, *const ()) {
   let HeaderPlace { header, len } = place;
   let (base, _, capacity, alloc) = values.into_raw_parts_with_allocator();
-  let parts = Parts {
-    base: base.cast_const(),
-    len,
-    capacity,
-  };
-  // SAFETY: The caller's: memory of the header's own, or aligned bytes that the exclusive
-  // std::vec::Vec owns beyond all of its initialized elements. The raw base retains the original
-  // provenance. The allocator that made the vector, and a header of its own, moves into it, and
-  // nothing unwinds.
+  // SAFETY: The caller's. These are the parts of the vector, which moves into the header.
+  let owner = unsafe { write_header(header, Parts::new(base, len, capacity), alloc) };
+  (base, owner)
+}
+
+// Writes a header with one reference, which takes the vector with these parts and its allocator.
+//
+// SAFETY: `header` is memory of the header's own, made with its layout by `alloc`, or aligned bytes
+// that the exclusive std::vec::Vec owns beyond all of its initialized elements, which the length word
+// says. The caller gives the vector up. The raw base retains the original provenance. Nothing unwinds.
+#[inline(always)]
+unsafe fn write_header<T, A: Allocator>(
+  header: *mut VecHeader<T, A>,
+  parts: Parts<T>,
+  alloc: A,
+) -> *const () {
+  // SAFETY: The caller's.
   unsafe {
     parts.write::<A>(header, 1);
     (&raw mut (*header).alloc).write(alloc);
   }
-  (base, header.cast_const().cast())
+  header.cast_const().cast()
 }
 
 /// Drops the first `count` elements of a vector, and moves the others to its start, also when a
@@ -253,13 +294,39 @@ fn spare_header<T, A: Allocator>(
   tail_header::<T, A>(base, len, capacity)
 }
 
-// Memory for a header of its own, from the vector's allocator, or null for a refusal. The
-// allocation and its call stay out of the constructors.
+/// Moves a vector, given in its words, into a header in memory of its own from the vector's
+/// allocator, or answers null for a refusal. The allocation and its call stay out of the constructors.
+///
+/// # Safety
+///
+/// The parts are those of one vector over the allocator in `alloc`, which the caller has taken apart.
+/// The vector is the header's afterwards, and `alloc` has moved out. After a null both are the
+/// caller's again, with the allocator in `alloc`. If the allocator unwinds, both are gone.
 #[inline(never)]
-fn own_header<T, A: Allocator>(values: &StdVec<T, A>) -> *mut VecHeader<T, A> {
-  match Memory::allocate(values.allocator(), VecHeader::<T, A>::LAYOUT) {
-    Ok(memory) => memory.into_ptr().as_ptr().cast(),
-    Err(_) => ptr::null_mut(),
+unsafe fn own_header<T, A: Allocator>(
+  base: *mut T,
+  len: usize,
+  capacity: usize,
+  alloc: &mut ManuallyDrop<A>,
+) -> *const () {
+  // SAFETY: The caller's. The vector is whole while the allocator is asked, so that an unwind drops it.
+  let values = unsafe { StdVec::from_raw_parts_in(base, len, capacity, ManuallyDrop::take(alloc)) };
+  let memory =
+    Memory::allocate(values.allocator(), VecHeader::<T, A>::LAYOUT).map(Memory::into_ptr);
+  let (_, _, _, maker) = values.into_raw_parts_with_allocator();
+  match memory {
+    // SAFETY: Fresh memory with the layout of a header, from the allocator that moves into it.
+    Ok(header) => unsafe {
+      write_header(
+        header.as_ptr().cast(),
+        Parts::new(base, len, capacity),
+        maker,
+      )
+    },
+    Err(_) => {
+      *alloc = ManuallyDrop::new(maker);
+      ptr::null()
+    }
   }
 }
 

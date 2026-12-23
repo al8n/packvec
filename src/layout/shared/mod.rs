@@ -85,14 +85,18 @@ impl<T, S: InlineSize> Layout<T, S> {
     assert!(vector::AVAILABLE && size_of::<T>() != 0);
     let len = values.len();
     let capacity = values.capacity();
-    if capacity == len && len == 0 {
-      // There is no memory to keep, so there is no block for the allocator, which is dropped.
-      return Ok(Self::empty_inline());
-    }
-    let (data, owner) = if capacity == len && vector::keeps_raw::<A>() {
-      let data = values.as_mut_ptr();
-      core::mem::forget(values);
-      (data, vector::full_owner(len))
+    let (data, owner) = if capacity == len {
+      if len == 0 {
+        // There is no memory to keep, so there is no block for the allocator, which is dropped.
+        return Ok(Self::empty_inline());
+      }
+      if vector::keeps_raw::<A>() {
+        let data = values.as_mut_ptr();
+        core::mem::forget(values);
+        (data, vector::full_owner(len))
+      } else {
+        vector::place_header(values)?
+      }
     } else {
       vector::place_header(values)?
     };
@@ -907,8 +911,7 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
     Ok(Self::from_layout(Layout::copy_inline(&values)))
   }
 
-  // A layout that took a vector, or the vector whose header was refused. The refusal leaves the
-  // inlined adoption by an arm of its own.
+  // A layout that took a vector, or the vector whose header was refused.
   #[cfg(packvec_atomic)]
   #[inline(always)]
   fn adopted(
@@ -920,8 +923,10 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
     }
   }
 
+  // Inlined: a call would write the error through its address, and so keep the result of the whole
+  // adoption in memory.
   #[cfg(packvec_atomic)]
-  #[cold]
+  #[inline(always)]
   fn header_error(values: StdVec<T, A>) -> ConversionError<StdVec<T, A>> {
     ConversionError::refused(values, vector::VecHeader::<T, A>::LAYOUT)
   }

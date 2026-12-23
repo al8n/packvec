@@ -116,12 +116,24 @@ impl<T, S: InlineSize> Layout<T, S> {
       return Ok(Self::empty_inline());
     }
     if values.capacity() != len || !vector::keeps_raw::<A>() {
-      let mut values = ManuallyDrop::new(values);
-      let state = Self::two_word_spare(&mut values);
-      if state.is_null() {
-        return Err(ManuallyDrop::into_inner(values));
+      // A vector with spare capacity places its header out of line. Inlined here, the placement kept a
+      // second stack copy of the std::vec::Vec, and the exact path then loaded its pointer and length
+      // with one pair load whose halves came from two different stores. So the call takes the words of
+      // the vector, and not its address, and it answers the header pointer alone: returning the handle
+      // sent the exact path's handle through the call's return slot, a store and a reload, where both
+      // paths build it in registers.
+      let (base, len, capacity, alloc) = values.into_raw_parts_with_allocator();
+      let mut alloc = ManuallyDrop::new(alloc);
+      // SAFETY: These are the parts of the vector, which nothing else holds. After a null they and the
+      // allocator are still here, and make the vector again.
+      unsafe {
+        let state = vector::place_header_of(base, len, capacity, &mut alloc);
+        if state.is_null() {
+          let alloc = ManuallyDrop::take(&mut alloc);
+          return Err(StdVec::from_raw_parts_in(base, len, capacity, alloc));
+        }
+        return Ok(Self::two_words(state.cast_mut(), window(0, len)));
       }
-      return Ok(Self::two_words(state, window(0, len)));
     }
     let base = values.as_mut_ptr().cast::<()>();
     let adjustment = usize::from(base.addr() & 1 == 0);
@@ -138,28 +150,6 @@ impl<T, S: InlineSize> Layout<T, S> {
     let layout = Self::two_words(state, meta);
     core::mem::forget(values);
     Ok(layout)
-  }
-
-  // A vector with spare capacity places its header out of line. Inlined into
-  // two_word_vec, the placement kept a second stack copy of the std::vec::Vec, and the
-  // exact path then loaded its pointer and length with one pair load whose
-  // halves came from two different stores. It returns the header pointer
-  // alone: returning the handle sent the exact path's handle through the
-  // call's return slot, a store and a reload, where both paths build it
-  // in registers. It is null where the header was refused, and `values` is then as it was.
-  // Otherwise `values` is given up. The vector goes by reference, so that a refusal has a place to
-  // put it back beside that one word: a vector passed by value is three words, which the call passes
-  // by their address too.
-  #[inline(never)]
-  fn two_word_spare<A: Allocator>(values: &mut ManuallyDrop<StdVec<T, A>>) -> *mut () {
-    // SAFETY: The caller reads `values` again only where this puts the vector back.
-    match vector::place_header(unsafe { ManuallyDrop::take(values) }) {
-      Ok((_, owner)) => owner.cast_mut(),
-      Err(refused) => {
-        *values = ManuallyDrop::new(refused);
-        ptr::null_mut()
-      }
-    }
   }
 
   // The whole vector behind a raw state.
