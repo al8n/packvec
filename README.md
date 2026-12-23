@@ -72,7 +72,9 @@ assert_eq!(Bytes::from("hello"), frozen);
 
 `Buf` and `BufMut` (root and `buf` module) are the traits of `bytes`, with a
 `try_*` twin for each method that can panic. `Vec<u8>` reads from its cursor
-and `VecMut<u8>` writes after its elements.
+and `VecMut<u8>` writes after its elements, over every allocator. `copy_to_bytes`
+and `put` move storage without a copy only between handles of the default
+allocator; `split_to`, `freeze` and `unsplit` do it over any.
 
 ```rust
 use packvec::{Buf, BufMut, BytesMut};
@@ -349,8 +351,10 @@ allocation aborts, as in `std`.
   `ByteOwnerError` and `ByteOwnerErrorKind`.
 - **`bytes`**: `Vec<u8, S>` and `VecMut<u8, S>` implement `bytes::Buf`, and
   `VecMut<u8, S>` `bytes::BufMut`; `bytes::Bytes` and `BytesMut` implement
-  `packvec::Buf`/`BufMut`; `TryGetError` converts both ways. `copy_to_bytes`
-  splits static and shared storage without copying. With shared ownership,
+  `packvec::Buf`/`BufMut`; `TryGetError` converts both ways. The traits are there
+  for every allocator. `copy_to_bytes` splits static and shared storage without
+  copying, over the default allocator. `bytes::Bytes::from` a handle copies no
+  heap storage over any allocator that is `Send`, `Sync` and `'static`. With shared ownership,
   `From`/`TryFrom` move between `bytes::{Bytes, BytesMut}` and `Bytes`,
   `BytesMut`, `Utf8Bytes` and `Utf8BytesMut`: heap storage moves without
   copying, a short value is copied. A round trip nests no owner. Without shared

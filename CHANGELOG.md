@@ -54,7 +54,14 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   `Utf8VecMut` `new_in`, `with_capacity_in`, `try_with_capacity_in`, `copy_from_str_in`,
   `try_copy_from_str_in` and `allocator()`. `clone`, `slice` and the splits of a buffer ask for
   `A: Clone`, and so do `Utf8Buf` and `Utf8BufMut` for it.
-- `BufMut` for `std::vec::Vec<u8, A>` takes any allocator.
+- `Buf` and `BufMut` take any allocator, for `Vec`, `VecMut`, `LocalVec`, `std::vec::Vec<u8, A>` and
+  `Box<T, A>`. So do `bytes::Buf` and `bytes::BufMut` for `Vec` and `VecMut`. `copy_to_bytes` returns
+  a `Bytes` of the default allocator, which copies a frame out of a heap block of any other. `put`
+  takes storage over only between two handles of the default allocator. The docs of each method name
+  the way that copies nothing. A write that the allocator refuses ends the process, as `bytes` and
+  std do; `try_reserve` first avoids it.
+- The conversions of `Vec`, `BytesMut`, `Utf8Vec` and `Utf8BytesMut` into `bytes::Bytes` take any
+  allocator that is `Send`, `Sync` and `'static`, and copy no heap storage.
 - `try_freeze` and `try_freeze_shared` of `VecMut` and `Utf8VecMut` return a `ConversionError`. **This
   breaks code that used the buffer in `Err`:** `into_value()` gives it.
 - `ConversionError<V>` and `ConversionErrorKind`: a conversion that was not made gives the value back
