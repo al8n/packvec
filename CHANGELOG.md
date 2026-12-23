@@ -6,10 +6,6 @@ before 1.0, a minor bump (0.x to 0.y) signals a breaking change.
 New entries go under `## Unreleased`. A release renames that section to `## X.Y.Z (YYYY-MM-DD)` and
 opens a new, empty `## Unreleased` above it. `ci/changelog.sh` checks this structure on every pull
 request, and `release.yml` publishes the released section as the GitHub Release notes.
-- New feature `cower`: two policies of `cower::Cow`. `Packed<S>` owns the immutable handle,
-  `Utf8Vec<S>` for `str` and `Vec<T, S>` for `[T]`, whose clones share. `PackedMut<S>` owns the
-  mutable one, `Utf8VecMut<S>` and `VecMut<T, S>`, which `to_mut` edits in place. Their storage is
-  `PackedRepr`.
 
 ## Unreleased
 
@@ -73,6 +69,10 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   `VecMut::try_from_vec`, of `try_from_vec` and `try_from_boxed_slice` of the thin handles, and of
   `Vec`'s `try_from_vec`, `try_from_shared_vec`, `try_from_boxed_slice` and `TryFrom<Box<[T]>>`, which
   returned the bare value. `into_value()` gives what `Err` held before.
+- New feature `cower`: two policies of `cower::Cow`. `Packed<S>` owns the immutable handle,
+  `Utf8Vec<S>` for `str` and `Vec<T, S>` for `[T]`, whose clones share. `PackedMut<S>` owns the
+  mutable one, `Utf8VecMut<S>` and `VecMut<T, S>`, which `to_mut` edits in place. Their storage is
+  `PackedRepr`.
 - With the `vitrina` feature, `Vec<T, S>`, `VecMut<T, S>`, `ThinVec<T>` and (with `alloc` or `std`)
   `LocalVec<T, S>` and `LocalThinVec<T>` implement `vitrina::Layer`, of the list kind, and
   `vitrina::Nested` over their elements, at every budget. The UTF-8 handles state no layer. The
