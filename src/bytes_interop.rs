@@ -43,9 +43,12 @@ impl From<TryGetError> for bytes::TryGetError {
 /// instead, by `bytes::Bytes::copy_from_slice(&handle)`.
 ///
 /// ```
+/// # #[cfg(all(any(feature = "std", feature = "alloc"), any(target_has_atomic = "ptr", feature = "extra-platforms")))]
+/// # {
 /// use std::alloc::System;
 /// let handle = packvec::Bytes::copy_from_slice_in(&[7; 100], &System);
 /// assert_eq!(bytes::Bytes::from(handle), [7; 100][..]);
+/// # }
 /// ```
 ///
 /// ```compile_fail,E0597
