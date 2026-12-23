@@ -56,10 +56,10 @@ pub use buf::{Buf, BufMut};
 pub use core::alloc::{AllocError, Allocator};
 use core::ops::{Bound, Range, RangeBounds};
 pub use error::{
-  ByteEditError, FromBytesError, FromUtf8Error, InvalidCharBoundary, InvalidIntegerLength,
-  LengthMismatch, OutOfBounds, RangeOutOfBounds, TryCopyToBytesError, TryGetError,
-  TryGetIntegerError, TryPutError, TryPutIntegerCheckedError, TryPutIntegerError, TryReserveError,
-  Utf8EditError, Utf8FormatError, Utf8IndexError,
+  ByteEditError, ConversionError, ConversionErrorKind, FromBytesError, FromUtf8Error,
+  InvalidCharBoundary, InvalidIntegerLength, LengthMismatch, OutOfBounds, RangeOutOfBounds,
+  TryCopyToBytesError, TryGetError, TryGetIntegerError, TryPutError, TryPutIntegerCheckedError,
+  TryPutIntegerError, TryReserveError, Utf8EditError, Utf8FormatError, Utf8IndexError,
 };
 #[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "bytemuck", feature = "zerocopy"))))]

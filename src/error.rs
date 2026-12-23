@@ -618,6 +618,142 @@ pub(crate) fn cast_zerocopy_bytes<T: zerocopy::FromBytes + zerocopy::Immutable>(
   }
 }
 
+/// Why a conversion was not made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ConversionErrorKind {
+  /// The target cannot hold the value: its budget is too small, the value is too long, or other
+  /// handles share the storage.
+  Unrepresentable,
+  /// The allocator could not provide the memory.
+  AllocError,
+}
+
+impl fmt::Display for ConversionErrorKind {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::Unrepresentable => f.write_str("the target handle cannot hold the value"),
+      Self::AllocError => fmt::Display::fmt(&TryReserveError::AllocError, f),
+    }
+  }
+}
+
+impl core::error::Error for ConversionErrorKind {}
+
+/// A conversion that was not made. It gives the value back as it was, and says why.
+///
+/// A conversion that works for every allocator returns it, since for an arena refused memory is an
+/// ordinary event.
+///
+/// ```
+/// # #[cfg(any(feature = "std", feature = "alloc"))]
+/// # fn run() {
+/// use packvec::{ConversionErrorKind, LocalThinVec};
+///
+/// let error = LocalThinVec::try_from_vec(vec![(); usize::MAX]).unwrap_err();
+/// assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
+/// assert_eq!(error.into_value().len(), usize::MAX);
+/// # }
+/// # #[cfg(any(feature = "std", feature = "alloc"))]
+/// # run();
+/// ```
+pub struct ConversionError<V> {
+  value: V,
+  refusal: Refusal,
+}
+
+// The kind, with the layout that `handle_alloc_error` asks for.
+#[cfg_attr(
+  not(any(feature = "std", feature = "alloc")),
+  allow(
+    dead_code,
+    reason = "without an allocator no conversion returns the error"
+  )
+)]
+#[derive(Clone, Copy)]
+enum Refusal {
+  Shape,
+  Memory(core::alloc::Layout),
+}
+
+impl<V> ConversionError<V> {
+  /// Returns why the conversion was not made.
+  #[inline]
+  pub const fn kind(&self) -> ConversionErrorKind {
+    match self.refusal {
+      Refusal::Shape => ConversionErrorKind::Unrepresentable,
+      Refusal::Memory(_) => ConversionErrorKind::AllocError,
+    }
+  }
+
+  /// Borrows the value.
+  #[inline]
+  pub const fn value(&self) -> &V {
+    &self.value
+  }
+
+  /// Returns the value as it was before the conversion.
+  #[inline]
+  pub fn into_value(self) -> V {
+    self.value
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<V> ConversionError<V> {
+  /// The target cannot hold `value`.
+  #[inline]
+  pub(crate) const fn unrepresentable(value: V) -> Self {
+    Self {
+      value,
+      refusal: Refusal::Shape,
+    }
+  }
+
+  /// The allocator refused a request for `layout`.
+  #[inline]
+  pub(crate) const fn refused(value: V, layout: core::alloc::Layout) -> Self {
+    Self {
+      value,
+      refusal: Refusal::Memory(layout),
+    }
+  }
+
+  #[inline]
+  pub(crate) fn map<W>(self, f: impl FnOnce(V) -> W) -> ConversionError<W> {
+    ConversionError {
+      value: f(self.value),
+      refusal: self.refusal,
+    }
+  }
+
+  /// The value, for code that knows one reason alone: that the target cannot hold it. Refused
+  /// memory ends the process here, by `handle_alloc_error`, as in std.
+  #[inline]
+  pub(crate) fn unfit(self) -> V {
+    if let Refusal::Memory(layout) = self.refusal {
+      std::alloc::handle_alloc_error(layout);
+    }
+    self.value
+  }
+}
+
+impl<V> fmt::Debug for ConversionError<V> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("ConversionError")
+      .field("kind", &self.kind())
+      .finish_non_exhaustive()
+  }
+}
+
+impl<V> fmt::Display for ConversionError<V> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt::Display::fmt(&self.kind(), f)
+  }
+}
+
+impl<V> core::error::Error for ConversionError<V> {}
+
 /// A byte index that does not lie on a UTF-8 character boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InvalidCharBoundary {

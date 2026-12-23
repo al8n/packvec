@@ -827,7 +827,7 @@ fn core_tier_thin_vec_empty_new_in_covariance_and_auto_traits() {
 mod local_tests {
   use super::heap_allocators::{FailAfterNAlloc, FailState, IndependentBumpArena};
   use super::*;
-  use packvec::{Global, LocalThinVec, LocalVec, TryReserveError};
+  use packvec::{ConversionErrorKind, Global, LocalThinVec, LocalVec, TryReserveError};
   use std::panic::{AssertUnwindSafe, catch_unwind};
   use std::rc::Rc;
 
@@ -1161,7 +1161,9 @@ mod local_tests {
       }
       let res = LocalThinVec::try_from_vec(vec);
       if fail_at == 1 {
-        let returned = res.unwrap_err();
+        let error = res.unwrap_err();
+        assert_eq!(error.kind(), ConversionErrorKind::AllocError);
+        let returned = error.into_value();
         assert_eq!(returned.len(), 4);
         assert_eq!(drops.get(), 0);
         assert_eq!(returned[2].1, 2);
@@ -1187,7 +1189,9 @@ mod local_tests {
       let boxed = vec.into_boxed_slice();
       let res = LocalThinVec::try_from_boxed_slice(boxed);
       if fail_at == 1 {
-        let returned = res.unwrap_err();
+        let error = res.unwrap_err();
+        assert_eq!(error.kind(), ConversionErrorKind::AllocError);
+        let returned = error.into_value();
         assert_eq!(returned.len(), 3);
         assert_eq!(returned[1].1, 1);
         assert_eq!(drops.get(), 0);
@@ -1490,7 +1494,7 @@ mod local_tests {
 mod atomic_tests {
   use super::heap_allocators::{FailAfterNAlloc, FailState, IndependentBumpArena};
   use super::*;
-  use packvec::{Global, LocalThinVec, TryReserveError};
+  use packvec::{ConversionErrorKind, Global, LocalThinVec, TryReserveError};
   use std::panic::{AssertUnwindSafe, catch_unwind};
 
   const _: () = {
@@ -1748,7 +1752,9 @@ mod atomic_tests {
       }
       let res = ThinVec::try_from_vec(vec);
       if fail_at == 1 {
-        let returned = res.unwrap_err();
+        let error = res.unwrap_err();
+        assert_eq!(error.kind(), ConversionErrorKind::AllocError);
+        let returned = error.into_value();
         assert_eq!(returned.len(), 3);
         assert_eq!(returned[1].1, 1);
         assert_eq!(drops.load(Ordering::SeqCst), 0);
@@ -1770,7 +1776,9 @@ mod atomic_tests {
       let boxed = vec.into_boxed_slice();
       let res = ThinVec::try_from_boxed_slice(boxed);
       if fail_at == 1 {
-        let returned = res.unwrap_err();
+        let error = res.unwrap_err();
+        assert_eq!(error.kind(), ConversionErrorKind::AllocError);
+        let returned = error.into_value();
         assert_eq!(returned.len(), 3);
         assert_eq!(returned[1].1, 1);
         assert_eq!(drops.load(Ordering::SeqCst), 0);

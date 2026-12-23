@@ -21,7 +21,7 @@ use crate::layout::DefaultAlloc;
 #[cfg(any(feature = "std", feature = "alloc"))]
 use crate::{
   block::{Count, Memory},
-  error::TryReserveError,
+  error::{ConversionError, TryReserveError},
 };
 
 /// Tagged non-null sentinel representing an empty slice without heap allocation.
@@ -134,6 +134,24 @@ fn allocation_failed<T, C, A: Allocator>(len: usize, error: TryReserveError) -> 
       std::alloc::handle_alloc_error(layout);
     }
     TryReserveError::Bounded(_) => unreachable!("thin vectors have no bounded inline capacity"),
+  }
+}
+
+/// `values`, which `try_from_vec` gave back, with the reason that `error` states.
+#[cfg(any(feature = "std", feature = "alloc"))]
+fn not_converted<T, C, A: Allocator>(
+  values: StdVec<T, A>,
+  error: TryReserveError,
+) -> ConversionError<StdVec<T, A>> {
+  match error {
+    TryReserveError::AllocError => {
+      let layout =
+        block_layout::<T, C, A>(values.len()).expect("allocation layout was already validated");
+      ConversionError::refused(values, layout)
+    }
+    TryReserveError::CapacityOverflow | TryReserveError::Bounded(_) => {
+      ConversionError::unrepresentable(values)
+    }
   }
 }
 
@@ -1177,10 +1195,13 @@ impl<T, A: Allocator> ThinVec<T, A> {
   ///
   /// # Errors
   ///
-  /// Returns `values` unchanged, with all its elements and its allocator, if the block layout
-  /// exceeds `isize::MAX` bytes or `values.len() > isize::MAX`, or if allocation fails.
-  pub fn try_from_vec(values: StdVec<T, A>) -> Result<Self, StdVec<T, A>> {
-    Self::try_from_vec_inner(values).map_err(|(values, _)| values)
+  /// Returns `values` unchanged, with all its elements and its allocator, in a [`ConversionError`]:
+  /// [`Unrepresentable`](crate::ConversionErrorKind::Unrepresentable) if the block layout exceeds
+  /// `isize::MAX` bytes or `values.len() > isize::MAX`, and
+  /// [`AllocError`](crate::ConversionErrorKind::AllocError) if allocation fails.
+  pub fn try_from_vec(values: StdVec<T, A>) -> Result<Self, ConversionError<StdVec<T, A>>> {
+    Self::try_from_vec_inner(values)
+      .map_err(|(values, error)| not_converted::<T, AtomicUsize, A>(values, error))
   }
 
   /// Moves the elements and allocator of a `Box<[T], A>` into a tightly packed `ThinVec<T, A>`.
@@ -1189,11 +1210,13 @@ impl<T, A: Allocator> ThinVec<T, A> {
   ///
   /// # Errors
   ///
-  /// Returns `values` unchanged, with all its elements and its allocator, if the block layout
-  /// exceeds `isize::MAX` bytes or `values.len() > isize::MAX`, or if allocation fails.
+  /// Returns `values` unchanged, with all its elements and its allocator, in a [`ConversionError`]:
+  /// [`Unrepresentable`](crate::ConversionErrorKind::Unrepresentable) if the block layout exceeds
+  /// `isize::MAX` bytes or `values.len() > isize::MAX`, and
+  /// [`AllocError`](crate::ConversionErrorKind::AllocError) if allocation fails.
   #[inline]
-  pub fn try_from_boxed_slice(values: Box<[T], A>) -> Result<Self, Box<[T], A>> {
-    Self::try_from_vec(values.into_vec()).map_err(StdVec::into_boxed_slice)
+  pub fn try_from_boxed_slice(values: Box<[T], A>) -> Result<Self, ConversionError<Box<[T], A>>> {
+    Self::try_from_vec(values.into_vec()).map_err(|error| error.map(StdVec::into_boxed_slice))
   }
 
   /// Moves the elements of a handle that is the only one, and its allocator, into a
@@ -1645,10 +1668,13 @@ impl<T, A: Allocator> LocalThinVec<T, A> {
   ///
   /// # Errors
   ///
-  /// Returns `values` unchanged, with all its elements and its allocator, if the block layout
-  /// exceeds `isize::MAX` bytes or `values.len() > isize::MAX`, or if allocation fails.
-  pub fn try_from_vec(values: StdVec<T, A>) -> Result<Self, StdVec<T, A>> {
-    Self::try_from_vec_inner(values).map_err(|(values, _)| values)
+  /// Returns `values` unchanged, with all its elements and its allocator, in a [`ConversionError`]:
+  /// [`Unrepresentable`](crate::ConversionErrorKind::Unrepresentable) if the block layout exceeds
+  /// `isize::MAX` bytes or `values.len() > isize::MAX`, and
+  /// [`AllocError`](crate::ConversionErrorKind::AllocError) if allocation fails.
+  pub fn try_from_vec(values: StdVec<T, A>) -> Result<Self, ConversionError<StdVec<T, A>>> {
+    Self::try_from_vec_inner(values)
+      .map_err(|(values, error)| not_converted::<T, Cell<usize>, A>(values, error))
   }
 
   /// Moves the elements and allocator of a `Box<[T], A>` into a tightly packed
@@ -1658,11 +1684,13 @@ impl<T, A: Allocator> LocalThinVec<T, A> {
   ///
   /// # Errors
   ///
-  /// Returns `values` unchanged, with all its elements and its allocator, if the block layout
-  /// exceeds `isize::MAX` bytes or `values.len() > isize::MAX`, or if allocation fails.
+  /// Returns `values` unchanged, with all its elements and its allocator, in a [`ConversionError`]:
+  /// [`Unrepresentable`](crate::ConversionErrorKind::Unrepresentable) if the block layout exceeds
+  /// `isize::MAX` bytes or `values.len() > isize::MAX`, and
+  /// [`AllocError`](crate::ConversionErrorKind::AllocError) if allocation fails.
   #[inline]
-  pub fn try_from_boxed_slice(values: Box<[T], A>) -> Result<Self, Box<[T], A>> {
-    Self::try_from_vec(values.into_vec()).map_err(StdVec::into_boxed_slice)
+  pub fn try_from_boxed_slice(values: Box<[T], A>) -> Result<Self, ConversionError<Box<[T], A>>> {
+    Self::try_from_vec(values.into_vec()).map_err(|error| error.map(StdVec::into_boxed_slice))
   }
 
   /// Moves the elements of a handle that is the only one, and its allocator, into a
