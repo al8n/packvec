@@ -286,12 +286,18 @@ fn drive<E: Source, T: Element, S: WritableSize<T>>(depth: usize) {
 }
 
 // From one buffer there are 468 sequences of two steps, 11,232 of three and 349,362 of four.
-const DEEP: usize = if cfg!(any(miri, debug_assertions)) {
-  3
+const SHALLOW: usize = if cfg!(any(miri, debug_assertions)) {
+  2
 } else {
-  4
+  3
 };
-const SHALLOW: usize = DEEP - 1;
+// Miri gives few freed addresses out again, and all tests of this file share one process, so on 32
+// bits the deepest sequences would use up the address space. Miri takes them on 64 bits.
+const DEEP: usize = if cfg!(all(miri, target_pointer_width = "32")) {
+  SHALLOW
+} else {
+  SHALLOW + 1
+};
 
 fn drive_sources<T: Element, S: WritableSize<T>>(depth: usize) {
   drive::<Arc<Book>, T, S>(depth);
