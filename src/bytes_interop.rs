@@ -264,6 +264,9 @@ impl<S: InlineSize, A: Allocator> bytes::Buf for Vec<u8, S, A> {
       <Self>::advance(self, len);
       return frame;
     }
+    if let Some(bytes) = self.as_default_bytes() {
+      return bytes::Bytes::from(bytes.split_to(len));
+    }
     if let Some(frame) = self.hand_over(len) {
       return bytes::Bytes::from(frame);
     }
@@ -335,6 +338,12 @@ impl<S: InlineSize, A: Allocator> bytes::Buf for VecMut<u8, S, A> {
     }
     if len == 0 {
       return bytes::Bytes::new();
+    }
+    #[cfg(packvec_atomic)]
+    if len > Bytes::INLINE_CAPACITY
+      && let Some(buffer) = self.as_default_bytes_mut()
+    {
+      return bytes::Bytes::from(buffer.split_to(len).freeze());
     }
     #[cfg(packvec_atomic)]
     if let Some(frame) = self.hand_over(len) {

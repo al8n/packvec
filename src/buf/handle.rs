@@ -62,6 +62,9 @@ impl<S: InlineSize, A: Allocator> Buf for Vec<u8, S, A> {
         available,
       });
     }
+    if let Some(bytes) = self.as_default_bytes() {
+      return bytes.split_to(len);
+    }
     if let Some(frame) = self.hand_over(len) {
       return frame;
     }
@@ -83,6 +86,9 @@ impl<S: InlineSize, A: Allocator> Buf for Vec<u8, S, A> {
         requested: len,
         available,
       }));
+    }
+    if let Some(bytes) = self.as_default_bytes() {
+      return Ok(bytes.split_to(len));
     }
     if let Some(frame) = self.hand_over(len) {
       return Ok(frame);
@@ -204,6 +210,12 @@ impl<S: InlineSize, A: Allocator> Buf for VecMut<u8, S, A> {
       });
     }
     #[cfg(packvec_atomic)]
+    if len > Bytes::INLINE_CAPACITY
+      && let Some(buffer) = self.as_default_bytes_mut()
+    {
+      return buffer.split_to(len).freeze();
+    }
+    #[cfg(packvec_atomic)]
     if let Some(frame) = self.hand_over(len) {
       return frame;
     }
@@ -225,6 +237,12 @@ impl<S: InlineSize, A: Allocator> Buf for VecMut<u8, S, A> {
         requested: len,
         available,
       }));
+    }
+    #[cfg(packvec_atomic)]
+    if len > Bytes::INLINE_CAPACITY
+      && let Some(buffer) = self.as_default_bytes_mut()
+    {
+      return Ok(buffer.split_to(len).freeze());
     }
     #[cfg(packvec_atomic)]
     if let Some(frame) = self.hand_over(len) {
@@ -272,17 +290,21 @@ impl<S: InlineSize, A: Allocator> Buf for VecMut<u8, S, A> {
 }
 
 impl<S: InlineSize, A: Allocator> Vec<u8, S, A> {
+  /// This handle, when it is a `Bytes` by its full name.
+  ///
+  /// The callers of [`Self::hand_over`] ask it first, and return its split as it is. Out of an
+  /// `Option` the frame is moved once more, by loads that are wider than the stores before them.
+  #[inline(always)]
+  pub(crate) fn as_default_bytes(&mut self) -> Option<&mut Bytes> {
+    S::as_default_vec(self.as_default_alloc()?)
+  }
+
   /// The next `len` bytes, which the caller has checked against the length, as a `Bytes` on this
   /// handle's own storage. `None`, with nothing changed, where a `Bytes` cannot have it: the bytes lie
   /// in the handle itself, or in a block that only `A` may free.
-  ///
-  /// The default budget splits as it is, which copies bytes that lie in the handle.
   #[inline(always)]
   pub(crate) fn hand_over(&mut self, len: usize) -> Option<Bytes> {
     if let Some(this) = self.as_default_alloc() {
-      if let Some(bytes) = S::as_default_vec(this) {
-        return Some(bytes.split_to(len));
-      }
       return this.split_to_default(len);
     }
     let frame = Bytes::from_static(&self.as_static_slice()?[..len]);
@@ -293,20 +315,24 @@ impl<S: InlineSize, A: Allocator> Vec<u8, S, A> {
 
 #[cfg(packvec_atomic)]
 impl<S: InlineSize, A: Allocator> VecMut<u8, S, A> {
+  /// This buffer, when it is a `BytesMut` by its full name, as [`Vec::as_default_bytes`]. It freezes
+  /// without failing.
+  #[inline(always)]
+  pub(crate) fn as_default_bytes_mut(&mut self) -> Option<&mut BytesMut> {
+    S::as_default_vec_mut(self.as_default_alloc()?)
+  }
+
   /// The next `len` bytes, which the caller has checked against the length, split off and frozen where
   /// they lie. `None`, with nothing changed, where a `Bytes` cannot have the storage or holds the bytes
   /// inline.
   ///
-  /// The default budget freezes without failing. Another budget splits its heap window as its own
-  /// `split_to` does, and the frame freezes at the default budget.
+  /// The buffer splits its heap window as its own `split_to` does, and the frame freezes at the default
+  /// budget.
   #[inline(always)]
   pub(crate) fn hand_over(&mut self, len: usize) -> Option<Bytes> {
     let this = self.as_default_alloc()?;
     if len <= Bytes::INLINE_CAPACITY {
       return None;
-    }
-    if let Some(buffer) = S::as_default_vec_mut(this) {
-      return Some(buffer.split_to(len).freeze());
     }
     this.split_to_default(len).map(|frame| frame.freeze())
   }
