@@ -316,7 +316,7 @@ own dependency, and the tiers forward to its `std`/`alloc` weakly.
 | `sqlx` | `sqlx` `Type`/`Encode`/`Decode`; links `std` |
 | `async-graphql` | GraphQL scalars; links `std` and `bytes` |
 | `simdutf8` | SIMD UTF-8 validation; `std` adds runtime CPU detection |
-| `vitrina` | `vitrina` `Viewable` and `ViewableMut` impls for every handle type |
+| `vitrina` | `vitrina` `Viewable` and `ViewableMut` impls for every handle type, and `Layer` and `Nested` for the vector handles |
 
 With `extra-platforms`, `try_from_arc` takes `alloc::sync::Arc` where native
 atomics exist and `portable_atomic_util::Arc` elsewhere. On a target without native
@@ -388,13 +388,19 @@ allocation aborts, as in `std`.
   the other integrations (`AVX2`/`SSE4.2`, `NEON`, `simd128`; scalar elsewhere and
   under Miri). A malformed input falls back to `core::str::from_utf8`, so
   `Utf8Error` details are exact.
-- **`vitrina`** (0.1): `Viewable` and `ViewableMut` (with `ConstViewableMut` and
+- **`vitrina`** (0.1.3): `Viewable` and `ViewableMut` (with `ConstViewableMut` and
   `ConstOptionViewableMut` on immutable handles) across every budget: `Vec<T, S>`,
   `ThinVec<T>`, `LocalVec<T, S>` and `LocalThinVec<T>` project to `&[T]` on read
   and `&mut Self` on write; `Utf8Vec<S>` projects to `&str` and `&mut Self`;
   `VecMut<T, S>` and `Utf8VecMut<S>` project to `&[T]` / `&mut [T]` and `&str` /
   `&mut str`. Compatible with `core`-only `no_std` builds; `alloc` and `std`
-  forward weakly to `vitrina`.
+  forward weakly to `vitrina`. `Vec`, `VecMut`, `LocalVec`, `ThinVec` and
+  `LocalThinVec` are `Layer`s of the list kind and `Nested` over their elements,
+  and the UTF-8 handles state no layer. No release up to 0.1.2 has these two
+  traits. A project that takes them from git, with a `[patch.crates-io]` entry
+  pinned by `rev`, must not move `rev` to or past the commit that makes the
+  version 0.2.0: from there the patch no longer matches `0.1`, cargo only warns,
+  and the registry's packvec, without the traits, is built.
 
 ## Development
 
