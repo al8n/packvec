@@ -8,7 +8,7 @@ use std::{
   marker::PhantomData,
   ptr::NonNull,
   sync::{
-    Arc, Mutex, MutexGuard,
+    Arc, LazyLock, Mutex, MutexGuard,
     atomic::{AtomicUsize, Ordering::SeqCst},
   },
 };
@@ -300,5 +300,87 @@ impl Drop for Bomb<'_> {
   fn drop(&mut self) {
     let drops = self.0.drops.fetch_add(1, SeqCst) + 1;
     assert_ne!(drops, self.0.panics, "element drop panic");
+  }
+}
+
+// SAFETY: The slab is this arena's alone, and a thread that has the arena has all of it.
+unsafe impl Send for Bump {}
+
+static SHARED_ARENA: LazyLock<Mutex<Bump>> = LazyLock::new(|| Mutex::new(Bump::new()));
+
+/// A handle without a size to one arena of the process, for tests with threads.
+#[derive(Clone, Copy)]
+pub struct StaticBump;
+
+impl StaticBump {
+  pub fn live_blocks() -> usize {
+    SHARED_ARENA.lock().unwrap().live_blocks()
+  }
+}
+
+// SAFETY: The arena lives as long as the process, and the lock gives it to one thread at a time.
+unsafe impl Allocator for StaticBump {
+  fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+    SHARED_ARENA.lock().unwrap().allocate(layout)
+  }
+
+  unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+    // SAFETY: The caller's: the arena made the block.
+    unsafe { SHARED_ARENA.lock().unwrap().deallocate(ptr, layout) };
+  }
+}
+
+/// Without a size and a destructor, and not `Clone`: a value of which there are only so many.
+pub struct Token(());
+
+impl Token {
+  pub fn new() -> Self {
+    Self(())
+  }
+}
+
+// SAFETY: `System` serves every call.
+unsafe impl Allocator for Token {
+  fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+    System.allocate(layout)
+  }
+
+  unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+    // SAFETY: The caller's.
+    unsafe { System.deallocate(ptr, layout) };
+  }
+}
+
+static OWNED_TOKENS: AtomicUsize = AtomicUsize::new(0);
+
+/// Without a size, and with a destructor that counts. One test uses it, which reads the count.
+pub struct OwnedToken(());
+
+impl OwnedToken {
+  pub fn new() -> Self {
+    OWNED_TOKENS.fetch_add(1, SeqCst);
+    Self(())
+  }
+
+  pub fn live() -> usize {
+    OWNED_TOKENS.load(SeqCst)
+  }
+}
+
+impl Drop for OwnedToken {
+  fn drop(&mut self) {
+    OWNED_TOKENS.fetch_sub(1, SeqCst);
+  }
+}
+
+// SAFETY: `System` serves every call.
+unsafe impl Allocator for OwnedToken {
+  fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+    System.allocate(layout)
+  }
+
+  unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+    // SAFETY: The caller's.
+    unsafe { System.deallocate(ptr, layout) };
   }
 }

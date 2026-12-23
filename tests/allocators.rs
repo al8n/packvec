@@ -102,6 +102,11 @@ impl Element for u8 {
     n
   }
 }
+impl Element for u16 {
+  fn make(n: u8) -> Self {
+    n.into()
+  }
+}
 impl Element for usize {
   fn make(n: u8) -> Self {
     n.into()
@@ -847,4 +852,615 @@ fn a_buffer_moves_to_another_thread_with_an_allocator_that_can() {
   }
   is_send::<VecMut<u8, DefaultSize, SendOnly>>();
   drop(BytesMut::new_in(SendOnly(PhantomData)));
+}
+
+// ---- the immutable handle over vectors ----
+
+#[cfg(packvec_atomic)]
+mod vectors {
+  use super::*;
+  use packvec::{Bytes, Global, VecN};
+  use support::{OwnedToken, StaticBump, Token};
+
+  /// As `Source`, for an allocator that need not be `Clone`.
+  trait Maker {
+    type Alloc<'a>: Allocator
+    where
+      Self: 'a;
+    fn new() -> Self;
+    fn alloc(&self) -> Self::Alloc<'_>;
+    fn check(&self);
+  }
+
+  impl<E: Source> Maker for E {
+    type Alloc<'a>
+      = E::Alloc<'a>
+    where
+      Self: 'a;
+    fn new() -> Self {
+      E::new()
+    }
+    fn alloc(&self) -> E::Alloc<'_> {
+      Source::alloc(self)
+    }
+    fn check(&self) {
+      Source::check(self);
+    }
+  }
+
+  struct Tokens;
+
+  impl Maker for Tokens {
+    type Alloc<'a> = Token;
+    fn new() -> Self {
+      Tokens
+    }
+    fn alloc(&self) -> Token {
+      Token::new()
+    }
+    fn check(&self) {}
+  }
+
+  type Handle<T, S, A> = packvec::Vec<T, S, A>;
+
+  /// How the driver copies a slice into an allocator, or gives the allocator back.
+  trait CopyIn<T> {
+    fn copy<S: InlineSize, A: Allocator>(values: &[T], alloc: A) -> Result<Handle<T, S, A>, A>;
+  }
+
+  struct Copies;
+
+  impl<T: Copy + Send + Sync> CopyIn<T> for Copies {
+    fn copy<S: InlineSize, A: Allocator>(values: &[T], alloc: A) -> Result<Handle<T, S, A>, A> {
+      // Two words hold no zero-sized elements past the inline capacity.
+      if size_of::<T>() == 0 && S::HANDLE_BYTES <= 2 * WORD {
+        return Err(alloc);
+      }
+      Ok(Handle::copy_from_slice_in(values, alloc))
+    }
+  }
+
+  /// For elements that are not `Copy`.
+  struct NoCopies;
+
+  impl<T> CopyIn<T> for NoCopies {
+    fn copy<S: InlineSize, A: Allocator>(_: &[T], alloc: A) -> Result<Handle<T, S, A>, A> {
+      Err(alloc)
+    }
+  }
+
+  struct View<T, S: InlineSize, A: Allocator> {
+    handle: Handle<T, S, A>,
+    model: Vec<T>,
+  }
+
+  /// Hands `values` over in room for `spare` more. A handle that cannot hold them stays empty.
+  fn adopt<T: Element + Send + Sync, S: InlineSize, A: Allocator>(
+    values: Vec<T>,
+    spare: usize,
+    alloc: A,
+  ) -> View<T, S, A> {
+    let mut vector = Vec::with_capacity_in(values.len() + spare, alloc);
+    vector.extend(values.iter().cloned());
+    match Handle::try_from_shared_vec(vector) {
+      Ok(handle) => View {
+        handle,
+        model: values,
+      },
+      Err(error) => {
+        assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
+        let vector = error.into_value();
+        assert_eq!(vector, values);
+        View {
+          handle: Handle::new_in(allocator_of(vector)),
+          model: Vec::new(),
+        }
+      }
+    }
+  }
+
+  fn allocator_of<T, A: Allocator>(mut values: Vec<T, A>) -> A {
+    values.clear();
+    values.shrink_to_fit();
+    let (.., alloc) = values.into_raw_parts_with_allocator();
+    alloc
+  }
+
+  // `owned` counts the allocators that went into a block, less those that came out of one.
+  fn step<C: CopyIn<T>, T: Element + Send + Sync, S: InlineSize, A: Allocator>(
+    views: &mut Vec<View<T, S, A>>,
+    choice: usize,
+    fresh: impl FnOnce() -> A,
+    owned: &mut usize,
+  ) {
+    let (operation, index) = (choice % OPERATIONS, choice / OPERATIONS);
+    let room = views.len() < HANDLES;
+    let made = match operation {
+      0 if room => Some(adopt(elements(3), 0, fresh())),
+      1 if room => Some(adopt(elements(3), 40, fresh())),
+      2 if room => {
+        let model = elements(40);
+        let copy = C::copy(&model, fresh()).ok();
+        copy.map(|handle| View { handle, model })
+      }
+      0..=2 => None,
+      _ => {
+        let Some(View { handle, model }) = views.get_mut(index) else {
+          return;
+        };
+        match operation {
+          3 if room => {
+            let clone = View {
+              handle: handle.clone(),
+              model: model.clone(),
+            };
+            views.push(clone);
+          }
+          4 if room && !model.is_empty() => {
+            let slice = View {
+              handle: handle.slice(1..),
+              model: model[1..].to_vec(),
+            };
+            views.push(slice);
+          }
+          5 if room && !model.is_empty() => {
+            let rest = View {
+              handle: handle.split_off(1),
+              model: model.split_off(1),
+            };
+            views.push(rest);
+          }
+          6 if room && !model.is_empty() => {
+            let rest = model.split_off(1);
+            let front = View {
+              handle: handle.split_to(1),
+              model: std::mem::replace(model, rest),
+            };
+            views.push(front);
+          }
+          7 if !model.is_empty() => {
+            handle.advance(1);
+            model.remove(0);
+          }
+          8 => {
+            handle.truncate(1);
+            model.truncate(1);
+          }
+          9 => {
+            handle.clear();
+            model.clear();
+          }
+          10 | 11 => {
+            let View { handle, model } = views.remove(index);
+            // The block's own allocator comes out, and the one that is passed is dropped. A handle
+            // without a block gives the passed one back.
+            let had = handle.allocator().is_some();
+            let alone = handle.is_unique();
+            let taken = if operation == 10 {
+              handle.try_into_mut_in(fresh()).map(|buffer| {
+                assert_eq!(buffer.as_slice(), model);
+              })
+            } else {
+              handle.try_into_vec_in(fresh()).map(|values| {
+                assert_eq!(values.as_slice(), model);
+              })
+            };
+            match taken {
+              Ok(()) => {
+                assert!(alone);
+                if had {
+                  *owned = owned.checked_sub(1).expect("an allocator came out twice");
+                }
+              }
+              Err(error) => {
+                assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
+                assert!(!alone);
+                let handle = error.into_value();
+                views.insert(index, View { handle, model });
+              }
+            }
+          }
+          12 => drop(views.remove(index)),
+          _ => {}
+        }
+        None
+      }
+    };
+    if let Some(view) = made {
+      *owned += usize::from(view.handle.allocator().is_some());
+      views.push(view);
+    }
+  }
+
+  fn elements<T: Element>(len: u8) -> Vec<T> {
+    (0..len).map(T::make).collect()
+  }
+
+  fn drive<M: Maker, C: CopyIn<T>, T: Element + Send + Sync, S: InlineSize>(depth: usize) {
+    let mut path = Path::default();
+    loop {
+      let source = M::new();
+      {
+        let spare = [0, 40][path.choose(2)];
+        let first = adopt::<T, S, _>(elements(5), spare, source.alloc());
+        let mut owned = usize::from(first.handle.allocator().is_some());
+        let mut views = vec![first];
+        for _ in 0..depth {
+          let choice = path.choose(OPERATIONS * views.len().max(1));
+          step::<C, _, _, _>(&mut views, choice, || source.alloc(), &mut owned);
+          for View { handle, model } in &views {
+            assert_eq!(handle.as_slice(), model, "{:?}", path.steps);
+          }
+        }
+      }
+      source.check();
+      if !path.next() {
+        return;
+      }
+    }
+  }
+
+  fn drive_sources<T: Element + Copy + Send + Sync, S: InlineSize>(depth: usize) {
+    drive::<Arc<Book>, Copies, T, S>(depth);
+    let depth = if cfg!(miri) { depth.min(2) } else { depth };
+    drive::<Bump, Copies, T, S>(depth);
+    drive::<Tls, Copies, T, S>(depth);
+    drive::<Tokens, Copies, T, S>(depth);
+  }
+
+  fn drive_budgets<T: Element + Copy + Send + Sync>(depth: usize) {
+    drive_sources::<T, Words<{ 2 * WORD }>>(depth);
+    drive_sources::<T, Words<{ 3 * WORD }>>(depth);
+    drive_sources::<T, Words<{ 4 * WORD }>>(depth);
+    drive_sources::<T, U136>(depth);
+    drive_sources::<T, U0>(depth);
+  }
+
+  const OTHERS: usize = if cfg!(miri) { 1 } else { SHALLOW };
+
+  #[test]
+  fn every_sequence_of_handles_over_bytes() {
+    drive_sources::<u8, DefaultSize>(DEEP);
+    drive_budgets::<u8>(SHALLOW);
+  }
+
+  #[test]
+  fn every_sequence_of_handles_over_other_elements() {
+    drive_budgets::<usize>(OTHERS);
+    drive_budgets::<()>(OTHERS);
+    drive_budgets::<Wide>(OTHERS);
+  }
+
+  #[test]
+  fn every_sequence_of_handles_over_boxes() {
+    drive::<Arc<Book>, NoCopies, Box<u8>, U0>(SHALLOW);
+    drive::<Tokens, NoCopies, Box<u8>, U0>(SHALLOW);
+  }
+
+  #[test]
+  fn a_handle_is_its_budget_for_every_allocator() {
+    #[repr(align(64))]
+    #[derive(Clone)]
+    struct Unit;
+    struct Large([u64; 8]);
+    // SAFETY: Neither makes a block.
+    unsafe impl Allocator for Unit {
+      fn allocate(
+        &self,
+        _: std::alloc::Layout,
+      ) -> Result<std::ptr::NonNull<[u8]>, packvec::AllocError> {
+        Err(packvec::AllocError)
+      }
+      unsafe fn deallocate(&self, _: std::ptr::NonNull<u8>, _: std::alloc::Layout) {}
+    }
+    // SAFETY: As above.
+    unsafe impl Allocator for Large {
+      fn allocate(
+        &self,
+        _: std::alloc::Layout,
+      ) -> Result<std::ptr::NonNull<[u8]>, packvec::AllocError> {
+        assert_eq!(self.0, [0; 8]);
+        Err(packvec::AllocError)
+      }
+      unsafe fn deallocate(&self, _: std::ptr::NonNull<u8>, _: std::alloc::Layout) {}
+    }
+    fn check<S: InlineSize>() {
+      fn one<S: InlineSize, A: Allocator>() {
+        assert_eq!(size_of::<Handle<u8, S, A>>(), S::HANDLE_BYTES);
+        assert_eq!(size_of::<Option<Handle<u8, S, A>>>(), S::HANDLE_BYTES);
+        assert_eq!(align_of::<Handle<u8, S, A>>(), align_of::<usize>());
+      }
+      one::<S, &Ledger>();
+      one::<S, Large>();
+      one::<S, Unit>();
+    }
+    check::<Words<WORD>>();
+    check::<Words<{ 2 * WORD }>>();
+    check::<Words<{ 3 * WORD }>>();
+    check::<Words<{ 4 * WORD }>>();
+    check::<U136>();
+    assert!(Bytes::new_in(Large([0; 8])).allocator().is_none());
+    assert!(
+      Bytes::copy_from_slice_in(b"inline", Unit)
+        .allocator()
+        .is_none()
+    );
+  }
+
+  #[test]
+  fn a_two_word_vector_at_an_odd_address() {
+    let mut values = Vec::with_capacity_in(3, TlsBump::new());
+    values.extend([1u8, 2, 3]);
+    let base = values.as_ptr();
+    assert_eq!(base.addr() % 2, 1);
+    let mut handle = VecN::<u8, { 2 * WORD }, _>::try_from_vec(values).unwrap();
+    assert_eq!(TlsBump::live_blocks(), 1);
+    let clone = handle.clone();
+    let slice = handle.slice(1..);
+    handle.advance(1);
+    assert_eq!(
+      (clone.as_slice(), slice.as_slice()),
+      (&[1, 2, 3][..], &[2, 3][..])
+    );
+    assert_eq!(handle.as_slice(), [2, 3]);
+    drop((slice, handle));
+    let values = clone.try_into_vec_in(TlsBump::new()).unwrap();
+    assert_eq!((values.as_ptr(), values.as_slice()), (base, &[1, 2, 3][..]));
+    drop(values);
+    assert_eq!(TlsBump::live_blocks(), 0);
+  }
+
+  #[cfg(not(target_arch = "wasm32"))]
+  fn share_on_eight_threads<A: Allocator + Send + Sync>(handle: Bytes<A>) {
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+      for _ in 0..8 {
+        scope.spawn(|| {
+          start.wait();
+          let clone = handle.clone();
+          let slice = clone.slice(1..);
+          drop(clone);
+          assert_eq!(slice.as_slice(), &handle[1..]);
+          assert_eq!(slice.allocator().is_some(), handle.allocator().is_some());
+        });
+      }
+    });
+  }
+
+  #[cfg(not(target_arch = "wasm32"))]
+  #[test]
+  fn an_owned_token_is_dropped_once() {
+    for spare in [0, 100] {
+      let mut values = Vec::with_capacity_in(40 + spare, OwnedToken::new());
+      values.extend([7u8; 40]);
+      let handle = Bytes::try_from_vec(values).unwrap();
+      assert!(handle.allocator().is_some());
+      assert_eq!(OwnedToken::live(), 1);
+      share_on_eight_threads(handle);
+      assert_eq!(OwnedToken::live(), 0);
+    }
+    let empty = Bytes::try_from_vec(Vec::new_in(OwnedToken::new())).unwrap();
+    assert!(empty.allocator().is_none());
+    assert_eq!(OwnedToken::live(), 0);
+  }
+
+  #[cfg(not(target_arch = "wasm32"))]
+  #[test]
+  fn eight_threads_share_a_raw_vector_at_once() {
+    for _ in 0..if cfg!(miri) { 2 } else { 200 } {
+      let mut values = Vec::with_capacity_in(40, StaticBump);
+      values.extend([7u8; 40]);
+      share_on_eight_threads(Bytes::try_from_vec(values).unwrap());
+      assert_eq!(StaticBump::live_blocks(), 0);
+    }
+  }
+
+  #[test]
+  fn allocator_in_each_state() {
+    let book = Book::new();
+    let inline = Bytes::copy_from_slice_in(b"inline", book.ledger());
+    let fixed = Bytes::from_static_in(b"static", book.ledger());
+    let empty = Bytes::new_in(book.ledger());
+    for handle in [&inline, &fixed, &empty] {
+      assert!(handle.allocator().is_none());
+    }
+    book.check();
+
+    let raw = Bytes::from(vec![1u8; 100]);
+    assert!(raw.allocator().is_some());
+    let arc: Arc<[u8]> = Arc::from([1u8; 100]);
+    #[cfg(target_has_atomic = "ptr")]
+    assert!(Bytes::try_from_arc(arc).unwrap().allocator().is_none());
+    #[cfg(not(target_has_atomic = "ptr"))]
+    drop(arc);
+    let owned = Bytes::from_owner([1u8; 100]);
+    assert!(owned.allocator().is_some());
+    let frozen = BytesMut::zeroed(100).freeze();
+    assert!(frozen.allocator().is_some());
+
+    let ledger = book.ledger();
+    let id = ledger.id();
+    let copy = Bytes::copy_from_slice_in(&[1; 100], ledger);
+    let found = copy.allocator().unwrap();
+    assert_eq!(found.id(), id);
+    let block = copy.as_slice().as_ptr().addr();
+    let place = std::ptr::from_ref(found).addr();
+    assert!((block..block + 100 + 100).contains(&place));
+    drop(copy);
+    book.check();
+  }
+
+  #[test]
+  fn a_clear_leaves_the_peer_alone() {
+    let book = Book::new();
+    let mut a = Bytes::copy_from_slice_in(&[1; 100], book.ledger());
+    let b = a.clone();
+    a.clear();
+    assert!(b.is_unique());
+    assert!(a.allocator().is_none());
+    assert_eq!(b.as_slice(), [1; 100]);
+    drop((a, b));
+    book.check();
+  }
+
+  #[test]
+  fn refused_memory_gives_the_value_back() {
+    let book = Book::new();
+    let vector = |len: usize| {
+      let mut values = Vec::with_capacity_in(len, book.ledger());
+      values.extend(std::iter::repeat_n(7u8, len));
+      values
+    };
+    let refuse = |n| book.refuse(Some(n));
+
+    let values = vector(100);
+    let (base, id) = (values.as_ptr(), values.allocator().id());
+    refuse(0);
+    let error = Bytes::try_from_vec(values).unwrap_err();
+    assert_eq!(error.kind(), ConversionErrorKind::AllocError);
+    refuse(0);
+    let error = Bytes::try_from_shared_vec(error.into_value()).unwrap_err();
+    assert_eq!(error.kind(), ConversionErrorKind::AllocError);
+    refuse(0);
+    let error = Bytes::try_from_boxed_slice(error.into_value().into_boxed_slice()).unwrap_err();
+    assert_eq!(error.kind(), ConversionErrorKind::AllocError);
+    refuse(0);
+    let values = error.into_value().into_vec();
+    let error = VecN::<u8, { 2 * WORD }, _>::try_from_vec(values).unwrap_err();
+    assert_eq!(error.kind(), ConversionErrorKind::AllocError);
+    let values = error.into_value();
+    assert_eq!((values.as_ptr(), values.capacity()), (base, 100));
+    assert_eq!(
+      (values.as_slice(), values.allocator().id()),
+      (&[7; 100][..], id)
+    );
+    book.refuse(None);
+    drop(values);
+
+    fn thaws<S: InlineSize>(book: &Arc<Book>, handle: Handle<u8, S, Ledger>) {
+      let base = handle.as_slice().as_ptr();
+      let peer = handle.clone();
+      let error = handle.try_into_mut_in(book.ledger()).unwrap_err();
+      assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
+      let error = error
+        .into_value()
+        .try_into_vec_in(book.ledger())
+        .unwrap_err();
+      assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
+      drop(peer);
+      book.refuse(Some(0));
+      let error = error
+        .into_value()
+        .try_into_mut_in(book.ledger())
+        .unwrap_err();
+      assert_eq!(error.kind(), ConversionErrorKind::AllocError);
+      book.refuse(None);
+      let handle = error.into_value();
+      assert_eq!((handle.as_slice().as_ptr(), handle.len()), (base, 100));
+      let buffer = handle.try_into_mut_in(book.ledger()).unwrap();
+      assert_eq!((buffer.as_slice().as_ptr(), buffer.len()), (base, 100));
+    }
+    thaws(&book, Bytes::try_from_vec(vector(100)).unwrap());
+    thaws(
+      &book,
+      VecN::<u8, { 2 * WORD }, _>::try_from_vec(vector(100)).unwrap(),
+    );
+
+    let inline = Bytes::copy_from_slice_in(b"inline", book.ledger());
+    refuse(0);
+    let error = inline.try_into_vec_in(book.ledger()).unwrap_err();
+    assert_eq!(error.kind(), ConversionErrorKind::AllocError);
+    assert_eq!(error.into_value(), *b"inline");
+
+    refuse(0);
+    let refused = Bytes::try_copy_from_slice_in(&[7; 100], book.ledger());
+    assert_eq!(refused.unwrap_err(), packvec::TryReserveError::AllocError);
+    book.refuse(None);
+    book.check();
+  }
+
+  #[test]
+  fn a_copy_in_an_allocator_asks_once() {
+    fn use_it<T: Element + Send + Sync, A: Allocator>(mut handle: Handle<T, DefaultSize, A>) {
+      let clone = handle.clone();
+      let slice = handle.slice(1..);
+      handle.advance(1);
+      handle.truncate(20);
+      assert_eq!(clone.len() - 1, slice.len());
+    }
+    fn check<T: Element + Copy + Send + Sync>() {
+      let values = elements::<T>(100);
+      let book = Book::new();
+      use_it(Handle::copy_from_slice_in(&values, book.ledger()));
+      assert_eq!(book.requests(), 1);
+      book.check();
+      let arena = Bump::new();
+      let handle = Handle::<T, DefaultSize, _>::copy_from_slice_in(&values, &arena);
+      assert_eq!(arena.live_blocks(), 1);
+      let clone = handle.clone();
+      assert_eq!(arena.live_blocks(), 1);
+      drop(clone);
+      use_it(handle);
+      assert_eq!(arena.live_blocks(), 0);
+      let handle = Handle::<T, DefaultSize, _>::copy_from_slice_in(&values, TlsBump::new());
+      let clone = handle.clone();
+      assert_eq!(TlsBump::live_blocks(), 1);
+      drop(clone);
+      use_it(handle);
+      assert_eq!(TlsBump::live_blocks(), 0);
+    }
+    check::<u8>();
+    check::<u16>();
+    check::<()>();
+  }
+
+  #[test]
+  fn a_destructor_that_panics_in_a_hidden_end() {
+    type Bombs<'a> = Handle<Bomb<'a>, U0, Ledger>;
+    const TAKES: [fn(Bombs<'_>, Ledger); 2] = [
+      |handle, alloc| drop(handle.try_into_mut_in(alloc)),
+      |handle, alloc| drop(handle.try_into_vec_in(alloc)),
+    ];
+    for take in TAKES {
+      for spare in [0, 20] {
+        for k in 1..=6 {
+          let book = Book::new();
+          let fuse = Fuse::new(k);
+          let mut values = Vec::with_capacity_in(6 + spare, book.ledger());
+          values.extend((0..6).map(|_| Bomb(&fuse)));
+          let mut handle = Bombs::from(values);
+          handle.advance(2);
+          handle.truncate(2);
+          let alloc = book.ledger();
+          assert!(catch_unwind(AssertUnwindSafe(|| take(handle, alloc))).is_err());
+          assert_eq!(fuse.drops(), 6);
+          book.check();
+        }
+      }
+    }
+  }
+
+  #[test]
+  fn a_threads_own_arena_stays_there() {
+    let arena = Bump::new();
+    let mut values = Vec::with_capacity_in(40, &arena);
+    values.extend(0..40u8);
+    let handle = Bytes::from(values);
+    let clone = handle.clone();
+    assert_eq!(
+      clone.slice(10..20).as_slice(),
+      &(10..20).collect::<Vec<u8>>()
+    );
+    drop(clone);
+    let mut buffer = handle.into_mut_in(&arena);
+    buffer.extend(40..80u8);
+    let copy = Bytes::copy_from_slice_in(&buffer, &arena);
+    let peer = copy.clone();
+    let values = copy.into_vec_in(&arena);
+    assert_eq!(values, peer.as_slice());
+    let global = Handle::<u8, DefaultSize, _>::copy_from_slice_in(&values, Global);
+    assert_eq!(global, peer);
+    drop((buffer, peer, values));
+    assert_eq!(arena.live_blocks(), 0);
+  }
 }
