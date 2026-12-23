@@ -672,10 +672,11 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
         && layout.size() != 0
       {
         // This initial cursor covers the entire inline payload, whose size is a constant.
-        let Ok(memory) = Memory::allocate(&alloc, layout) else {
+        let memory = Memory::allocate(&alloc, layout).map(Memory::into_ptr);
+        let Ok(memory) = memory else {
           return Err((self, Refusal::Memory(layout), alloc));
         };
-        let data = memory.into_ptr().as_ptr().cast::<T>();
+        let data = memory.as_ptr().cast::<T>();
         // SAFETY: Copy exactly `capacity` elements, including padding, to fresh memory made for
         // them, which the vector takes with its allocator. An inline handle drops none.
         return Ok(unsafe {
@@ -1682,6 +1683,45 @@ impl<T, S: InlineSize, A: Allocator> Drop for Vec<T, S, A> {
     }
   }
 }
+
+/// A handle crosses threads only when its allocator is both `Send` and `Sync`: any clone can lend the
+/// allocator, and the last one drops it. Only the twin compiles.
+///
+/// ```
+/// fn is_send<T: Send>() {}
+/// is_send::<packvec::Bytes<&'static Arena>>();
+///
+/// struct Arena(core::marker::PhantomData<u8>);
+/// // SAFETY: It makes no block.
+/// unsafe impl core::alloc::Allocator for Arena {
+///   fn allocate(
+///     &self,
+///     _: core::alloc::Layout,
+///   ) -> Result<core::ptr::NonNull<[u8]>, core::alloc::AllocError> {
+///     Err(core::alloc::AllocError)
+///   }
+///   unsafe fn deallocate(&self, _: core::ptr::NonNull<u8>, _: core::alloc::Layout) {}
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// fn is_send<T: Send>() {}
+/// is_send::<packvec::Bytes<&'static Arena>>();
+///
+/// struct Arena(core::marker::PhantomData<core::cell::Cell<u8>>);
+/// // SAFETY: It makes no block.
+/// unsafe impl core::alloc::Allocator for Arena {
+///   fn allocate(
+///     &self,
+///     _: core::alloc::Layout,
+///   ) -> Result<core::ptr::NonNull<[u8]>, core::alloc::AllocError> {
+///     Err(core::alloc::AllocError)
+///   }
+///   unsafe fn deallocate(&self, _: core::ptr::NonNull<u8>, _: core::alloc::Layout) {}
+/// }
+/// ```
+#[cfg(doctest)]
+mod must_not_compile {}
 
 #[cfg(all(test, packvec_atomic))]
 mod tests;

@@ -629,6 +629,29 @@ mod tests {
     assert_eq!((recovered.as_ptr(), recovered.len()), (base, 5));
   }
 
+  // Word-aligned elements: an interpreter that hides addresses finds no aligned tail behind bytes.
+  #[test]
+  fn an_allocator_with_a_size_lies_in_the_header_in_the_spare_capacity() {
+    let global = std::alloc::Global;
+    let arena = &global;
+    let mut values = StdVec::with_capacity_in(2 + 5, arena);
+    values.extend([1usize, 2]);
+    let base = values.as_ptr();
+    let (data, owner) = place_header(values).ok().unwrap();
+    assert_eq!(owner.addr() - data.addr(), 2 * size_of::<usize>());
+    // SAFETY: The new header is live, and its only reference moves into the returned vector.
+    let recovered = unsafe {
+      assert!(ptr::eq(
+        *VecHeader::<usize, &std::alloc::Global>::allocator(owner),
+        arena
+      ));
+      VecHeader::<usize, &std::alloc::Global>::try_take(owner)
+    }
+    .unwrap();
+    assert_eq!((recovered.as_ptr(), recovered.capacity()), (base, 7));
+    assert_eq!(recovered, [1, 2]);
+  }
+
   #[test]
   fn raw_geometry_uses_both_fields_and_rejects_overflow() {
     let full = narrow(NO_HIDDEN_ELEMENTS, MASK, MASK).unwrap();
