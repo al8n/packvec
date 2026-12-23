@@ -130,3 +130,55 @@ fn bare_aliases_infer_with_an_allocator() {
   assert_eq!(values, b"ab");
   assert_eq!([1, 2].into_iter().collect::<LocalThinVec<u8>>(), [1, 2]);
 }
+
+// A trait with a function that takes no handle stays on the default allocator, so that these infer.
+
+#[cfg(feature = "schemars")]
+#[test]
+fn a_bare_schema_infers() {
+  use schemars::JsonSchema;
+  assert_eq!(Bytes::schema_name(), "Bytes");
+  assert_eq!(Utf8Bytes::schema_name(), "Utf8Bytes");
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn a_bare_deserialize_infers() {
+  use serde_core::Deserialize;
+  let mut input = serde_json::Deserializer::from_str("[97, 98]");
+  assert_eq!(Bytes::deserialize(&mut input).unwrap(), *b"ab");
+  let mut input = serde_json::Deserializer::from_str("\"ab\"");
+  assert_eq!(Utf8Bytes::deserialize(&mut input).unwrap(), *"ab");
+}
+
+#[cfg(feature = "borsh")]
+#[test]
+fn a_bare_deserialize_reader_infers() {
+  use borsh::BorshDeserialize;
+  let input = b"\x02\0\0\0ab";
+  assert_eq!(Bytes::deserialize_reader(&mut &input[..]).unwrap(), *b"ab");
+  assert_eq!(
+    BytesMut::deserialize_reader(&mut &input[..]).unwrap(),
+    *b"ab"
+  );
+}
+
+#[cfg(feature = "arbitrary")]
+#[test]
+fn a_bare_arbitrary_infers() {
+  use arbitrary::{Arbitrary, Unstructured};
+  let mut data = Unstructured::new(&[1; 64]);
+  assert!(Bytes::arbitrary(&mut data).is_ok());
+  assert!(Utf8Bytes::arbitrary(&mut data).is_ok());
+}
+
+// The constant names no allocator, so it needs the type written out, which applies the default.
+#[cfg(feature = "vitrina")]
+#[test]
+fn a_named_viewer_infers() {
+  use vitrina::ConstViewableMut;
+  let _ = black_box(<Bytes as ConstViewableMut>::VIEWER_MUT);
+  let _ = black_box(<Utf8Bytes as ConstViewableMut>::VIEWER_MUT);
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  let _ = black_box(<packvec::LocalVec<u8> as ConstViewableMut>::VIEWER_MUT);
+}
