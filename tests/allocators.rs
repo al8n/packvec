@@ -2273,3 +2273,353 @@ mod owners {
     }
   }
 }
+
+// ---- the handle of one thread ----
+
+mod locals {
+  use super::*;
+  use packvec::{LocalVec, LocalVecN};
+  use std::rc::Rc;
+
+  type TwoWords = Words<{ 2 * WORD }>;
+
+  /// An owner of a vector.
+  #[derive(Debug, PartialEq)]
+  struct Keeps<T>(Vec<T>);
+
+  impl<T> AsRef<[T]> for Keeps<T> {
+    fn as_ref(&self) -> &[T] {
+      &self.0
+    }
+  }
+
+  fn vector<T, A: Allocator>(
+    elements: impl IntoIterator<Item = T>,
+    capacity: usize,
+    alloc: A,
+  ) -> Vec<T, A> {
+    let mut values = Vec::with_capacity_in(capacity, alloc);
+    values.extend(elements);
+    values
+  }
+
+  // ---- every sequence of operations ----
+
+  struct View<T, S: InlineSize, A: Allocator> {
+    handle: LocalVec<T, S, A>,
+    model: Vec<T>,
+  }
+
+  const OPERATIONS: usize = 8;
+
+  fn step<T: Element + 'static, S: InlineSize, A: Allocator>(
+    views: &mut Vec<View<T, S, A>>,
+    choice: usize,
+    fresh: impl FnOnce() -> A,
+  ) {
+    let (operation, index) = (choice % OPERATIONS, choice / OPERATIONS);
+    let room = views.len() < HANDLES;
+    let elements = || (1..=3).map(T::make).collect::<Vec<T>>();
+    let made = match operation {
+      0 if room => {
+        let handle = LocalVec::try_from_owner_in(Keeps(elements()), fresh()).unwrap();
+        Some((handle, elements()))
+      }
+      1 | 2 if room => {
+        let values = vector(elements(), [3, 40][operation - 1], fresh());
+        Some((LocalVec::try_from_vec(values).unwrap(), elements()))
+      }
+      0..=2 => None,
+      _ => {
+        let Some(View { handle, model }) = views.get_mut(index) else {
+          return;
+        };
+        match operation {
+          3 if room => Some((handle.clone(), model.clone())),
+          4 if room && !model.is_empty() => Some((handle.slice(1..), model[1..].to_vec())),
+          5 if !model.is_empty() => {
+            handle.advance(1);
+            model.remove(0);
+            None
+          }
+          6 => {
+            handle.truncate(1);
+            model.truncate(1);
+            None
+          }
+          7 => {
+            views.remove(index);
+            None
+          }
+          _ => None,
+        }
+      }
+    };
+    if let Some((handle, model)) = made {
+      views.push(View { handle, model });
+    }
+  }
+
+  fn drive<E: Source, T: Element + 'static, S: InlineSize>(depth: usize) {
+    let mut path = Path::default();
+    loop {
+      let source = E::new();
+      {
+        let model: Vec<T> = (1..=4).map(T::make).collect();
+        let values = vector(
+          model.iter().cloned(),
+          [4, 40][path.choose(2)],
+          source.alloc(),
+        );
+        let handle = LocalVec::<T, S, _>::try_from_vec(values).unwrap();
+        let mut views = vec![View { handle, model }];
+        for _ in 0..depth {
+          let choice = path.choose(OPERATIONS * views.len().max(1));
+          step(&mut views, choice, || source.alloc());
+          for View { handle, model } in &views {
+            assert_eq!(handle.as_slice(), model, "{:?}", path.steps);
+            assert!(handle.allocator().is_some());
+          }
+        }
+      }
+      source.check();
+      if !path.next() {
+        return;
+      }
+    }
+  }
+
+  fn drive_sources<T: Element + 'static, S: InlineSize>(depth: usize) {
+    drive::<Arc<Book>, T, S>(depth);
+    let depth = if cfg!(miri) { depth.min(1) } else { depth };
+    drive::<Bump, T, S>(depth);
+    drive::<Tls, T, S>(depth);
+  }
+
+  fn drive_budgets<T: Element + 'static>(depth: usize) {
+    drive_sources::<T, Words<{ 3 * WORD }>>(depth);
+    drive_sources::<T, Words<{ 4 * WORD }>>(depth);
+    drive_sources::<T, U136>(depth);
+    drive_sources::<T, U0>(depth);
+  }
+
+  const OTHERS: usize = if cfg!(miri) { 1 } else { SHALLOW };
+
+  #[test]
+  fn every_sequence_of_local_handles() {
+    drive_sources::<u8, DefaultSize>(DEEP);
+    drive_budgets::<u8>(SHALLOW);
+    drive_budgets::<()>(OTHERS);
+    drive_budgets::<Wide>(OTHERS);
+    drive_budgets::<Box<u8>>(OTHERS);
+  }
+
+  // ---- what is kept, and how often it asks ----
+
+  #[test]
+  fn a_local_vector_keeps_a_borrowed_arenas_buffer() {
+    for capacity in [40, 100] {
+      let arena = Bump::new();
+      let values = vector(0..40u8, capacity, &arena);
+      let base = values.as_ptr();
+      assert_eq!(arena.live_blocks(), 1);
+      let mut handle = LocalVec::<u8, DefaultSize, _>::try_from_vec(values).unwrap();
+      assert_eq!(arena.live_blocks(), 2);
+      assert_eq!((handle.as_slice().as_ptr(), handle.len()), (base, 40));
+      let clone = handle.clone();
+      let slice = handle.slice(10..20);
+      handle.advance(30);
+      assert_eq!(arena.live_blocks(), 2);
+      assert_eq!(slice.as_slice().as_ptr(), base.wrapping_add(10));
+      drop((handle, clone));
+      assert_eq!(slice.as_slice(), &*(10..20).collect::<Vec<u8>>());
+      drop(slice);
+      assert_eq!(arena.live_blocks(), 0);
+    }
+  }
+
+  #[test]
+  fn a_buffer_becomes_a_local_vector() {
+    let arena = Bump::new();
+    let mut buffer = VecMut::<u8, DefaultSize, _>::new_in(&arena);
+    buffer.extend(0..100);
+    let base = buffer.as_slice().as_ptr();
+    let handle = LocalVec::<u8, DefaultSize, _>::try_from_vec(buffer.into_vec()).unwrap();
+    assert_eq!((handle.as_slice().as_ptr(), handle.len()), (base, 100));
+    drop(handle);
+    assert_eq!(arena.live_blocks(), 0);
+  }
+
+  #[test]
+  fn an_empty_vector_and_one_that_is_too_long() {
+    let book = Book::new();
+    let empty = Vec::<u8, _>::new_in(book.ledger());
+    let handle = LocalVec::<u8, DefaultSize, _>::try_from_vec(empty).unwrap();
+    assert!(handle.is_empty() && handle.allocator().is_some());
+    assert_eq!(book.live_blocks(), 1);
+    drop(handle);
+    book.check();
+
+    let mut units = Vec::<(), _>::new_in(book.ledger());
+    // SAFETY: A unit needs no memory, and has one value.
+    unsafe { units.set_len(isize::MAX as usize + 1) };
+    let error = LocalVec::<(), DefaultSize, _>::try_from_vec(units).unwrap_err();
+    assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
+    assert_eq!(error.into_value().len(), isize::MAX as usize + 1);
+    book.check();
+  }
+
+  // ---- refused memory ----
+
+  #[test]
+  fn refused_memory_gives_the_owner_or_the_vector_back() {
+    let book = Book::new();
+    let owner = Keeps(vec![1u8, 2]);
+
+    // Two words hold nothing, whether there is memory or not.
+    book.refuse(Some(0));
+    let error = LocalVec::<u8, TwoWords, _>::try_from_owner_in(owner, book.ledger()).unwrap_err();
+    assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
+    let owner = error.into_value();
+    assert_eq!(book.requests(), 0);
+
+    let error =
+      LocalVec::<u8, DefaultSize, _>::try_from_owner_in(owner, book.ledger()).unwrap_err();
+    assert_eq!(error.kind(), ConversionErrorKind::AllocError);
+    let owner = error.into_value();
+    assert_eq!(owner, Keeps(vec![1, 2]));
+
+    #[cfg(feature = "bytemuck")]
+    let owner = {
+      book.refuse(Some(0));
+      let error = LocalVec::<u8, DefaultSize, _>::try_from_bytemuck_owner_in(owner, book.ledger());
+      let error = error.unwrap_err();
+      assert_eq!(error.kind(), packvec::ByteOwnerErrorKind::AllocError);
+      error.into_owner()
+    };
+    #[cfg(feature = "zerocopy")]
+    let owner = {
+      book.refuse(Some(0));
+      let error = LocalVec::<u8, DefaultSize, _>::try_from_zerocopy_owner_in(owner, book.ledger());
+      let error = error.unwrap_err();
+      assert_eq!(error.kind(), packvec::ByteOwnerErrorKind::AllocError);
+      error.into_owner()
+    };
+    assert_eq!(owner, Keeps(vec![1, 2]));
+    book.check();
+
+    book.refuse(None);
+    let values = vector(0..40u8, 60, book.ledger());
+    let (base, id) = (values.as_ptr(), values.allocator().id());
+    let error = LocalVecN::<u8, { 2 * WORD }, _>::try_from_vec(values).unwrap_err();
+    assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
+    book.refuse(Some(0));
+    let error = LocalVec::<u8, DefaultSize, _>::try_from_vec(error.into_value()).unwrap_err();
+    assert_eq!(error.kind(), ConversionErrorKind::AllocError);
+    let values = error.into_value();
+    assert_eq!((values.as_ptr(), values.capacity()), (base, 60));
+    assert_eq!((values.len(), values.allocator().id()), (40, id));
+    book.no_faults();
+    let handle = LocalVec::<u8, DefaultSize, _>::try_from_vec(values).unwrap();
+    assert_eq!(handle.as_slice().as_ptr(), base);
+    drop(handle);
+    book.check();
+  }
+
+  // ---- panics ----
+
+  #[test]
+  fn a_local_owner_whose_as_ref_panics() {
+    struct Shy(Rc<Cell<usize>>);
+    impl AsRef<[u8]> for Shy {
+      fn as_ref(&self) -> &[u8] {
+        panic!("as_ref panic")
+      }
+    }
+    impl Drop for Shy {
+      fn drop(&mut self) {
+        self.0.set(self.0.get() + 1);
+      }
+    }
+    const MAKES: &[fn(Shy, Ledger)] = &[
+      |owner, alloc| drop(LocalVec::<u8, DefaultSize, _>::from_owner_in(owner, alloc)),
+      #[cfg(feature = "bytemuck")]
+      |owner, alloc| {
+        drop(LocalVec::<u8, DefaultSize, _>::try_from_bytemuck_owner_in(
+          owner, alloc,
+        ))
+      },
+      #[cfg(feature = "zerocopy")]
+      |owner, alloc| {
+        drop(LocalVec::<u8, DefaultSize, _>::try_from_zerocopy_owner_in(
+          owner, alloc,
+        ))
+      },
+    ];
+    for make in MAKES {
+      let book = Book::new();
+      let drops = Rc::new(Cell::new(0));
+      let (owner, alloc) = (Shy(drops.clone()), book.ledger());
+      assert!(catch_unwind(AssertUnwindSafe(|| make(owner, alloc))).is_err());
+      assert_eq!(drops.get(), 1);
+      book.check();
+    }
+  }
+
+  #[test]
+  fn a_destructor_that_panics_as_the_last_window_goes() {
+    for capacity in [6, 20] {
+      for k in 1..=6 {
+        let book = Book::new();
+        let fuse = Fuse::new(k);
+        let values = vector((0..6).map(|_| Bomb(&fuse)), capacity, book.ledger());
+        let handle = LocalVec::<Bomb<'_>, DefaultSize, _>::try_from_vec(values).unwrap();
+        let slice = handle.slice(2..3);
+        drop(handle);
+        assert_eq!(fuse.drops(), 0);
+        assert!(catch_unwind(AssertUnwindSafe(|| drop(slice))).is_err());
+        assert_eq!(fuse.drops(), 6);
+        book.check();
+      }
+    }
+  }
+
+  // ---- the allocator ----
+
+  #[test]
+  fn allocator_in_each_backing() {
+    // The hidden end is too long for the handle's own counts. Units take no memory.
+    let long = 1usize << (usize::BITS / 2);
+    let direct = LocalVec::from_rc(Rc::<[()]>::from(vec![(); long]));
+    assert!(direct.allocator().is_none());
+    let indirect = direct.slice(long - 1..);
+    assert_eq!(indirect.len(), 1);
+    assert!(indirect.allocator().is_none());
+    assert!(indirect.try_into_original_rc().is_ok());
+
+    let book = Book::new();
+    let (one, two) = (book.ledger(), book.ledger());
+    let ids = (one.id(), two.id());
+    let owner = LocalVec::<u8, DefaultSize, _>::from_owner_in(Keeps(vec![1u8, 2]), one);
+    let kept = LocalVec::<u8, DefaultSize, _>::try_from_vec(vector([3u8], 1, two)).unwrap();
+    assert_eq!(owner.slice(1..).allocator().map(Ledger::id), Some(ids.0));
+    assert_eq!(kept.clone().allocator().map(Ledger::id), Some(ids.1));
+    drop((owner, kept));
+    book.check();
+    assert!(LocalVec::<u8>::from_owner([1, 2]).allocator().is_some());
+  }
+
+  #[test]
+  fn a_local_handle_is_its_budget_for_every_allocator() {
+    fn check<S: InlineSize>() {
+      assert_eq!(size_of::<LocalVec<u8, S, Ledger>>(), S::HANDLE_BYTES);
+      assert_eq!(
+        size_of::<Option<LocalVec<u8, S, Ledger>>>(),
+        S::HANDLE_BYTES
+      );
+    }
+    check::<Words<{ 3 * WORD }>>();
+    check::<DefaultSize>();
+    check::<U136>();
+  }
+}
