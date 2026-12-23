@@ -33,6 +33,10 @@ unless it has a size; a `Vec` leaves it in its heap block. The default is four m
 of `bytes::Bytes` (16 bytes on 32-bit targets, 32 on 64-bit). `U0` keeps that
 size and disables inline elements. The inline operations need only `core`.
 
+Every handle takes a caller's allocator as its last parameter, `A`. With the default one, `Global`,
+nothing is different, and no code has to name it. [Allocators](#allocators) says what to know with
+any other.
+
 This is a good fit when most sequences are small and cloned or sliced often —
 tokens, keys, field names, protocol headers — and allocation pressure matters.
 
@@ -40,7 +44,7 @@ tokens, keys, field names, protocol headers — and allocation pressure matters.
 
 ```toml
 [dependencies]
-packvec = "0.1"
+packvec = "0.2"
 ```
 
 ## Quick start
@@ -93,12 +97,12 @@ assert_eq!(frame.remaining(), 4);
 
 | Type | Storage | Mutable | Purpose |
 | --- | --- | :---: | --- |
-| `Vec<T, S>` / `VecN<T, N>` | Inline, static, or shared heap | No | Immutable shared view |
-| `VecMut<T, S>` / `VecMutN<T, N>` | Inline, then a growable vector window | Yes | Mutable buffer |
-| `Bytes` / `BytesMut` (`BytesN`, `BytesMutN`) | The `u8` aliases at the default budget | No / Yes | `bytes` look-alikes |
-| `Utf8Vec<S>` / `Utf8VecMut<S>` | UTF-8 wrappers over the byte handles | No / Yes | `Utf8Bytes`, `Utf8BytesMut` (`Utf8BytesN`, `Utf8BytesMutN`) |
-| `LocalVec<T, S>` / `LocalVecN<T, N>` | `Rc`, vector or single-threaded owner | No | Thread-local shared view (`alloc`/`std`) |
-| `ThinVec<T>` / `LocalThinVec<T>` | One word, reference-counted | No | Thin shared slice |
+| `Vec<T, S, A>` / `VecN<T, N, A>` | Inline, static, or shared heap | No | Immutable shared view |
+| `VecMut<T, S, A>` / `VecMutN<T, N, A>` | Inline, then a growable vector window | Yes | Mutable buffer |
+| `Bytes<A>` / `BytesMut<A>` (`BytesN`, `BytesMutN`) | The `u8` aliases at the default budget | No / Yes | `bytes` look-alikes |
+| `Utf8Vec<S, A>` / `Utf8VecMut<S, A>` | UTF-8 wrappers over the byte handles | No / Yes | `Utf8Bytes`, `Utf8BytesMut` (`Utf8BytesN`, `Utf8BytesMutN`) |
+| `LocalVec<T, S, A>` / `LocalVecN<T, N, A>` | `Rc`, vector or single-threaded owner | No | Thread-local shared view (`alloc`/`std`) |
+| `ThinVec<T, A>` / `LocalThinVec<T, A>` | One word, reference-counted | No | Thin shared slice |
 
 `error` holds the errors of the `try_*` operations. Static constructors, `len`
 and `is_empty` are `const`.
@@ -279,6 +283,11 @@ non-empty handle keeps its count, length and elements in one allocation, for any
 element type. `ThinVec` needs shared ownership; `LocalThinVec` needs only `alloc`
 or `std` and uses a non-atomic count.
 
+Two methods lead back into a `std::vec::Vec`. `try_unwrap_into_vec` moves the elements of a handle that
+is the only one into a new buffer from its own allocator. `into_vec_in(alloc)` clones them into a
+buffer from `alloc`, an allocator of any type. Each is one allocation, since the elements share their
+block with the count.
+
 ```rust,ignore
 use packvec::ThinVec;
 
@@ -291,6 +300,72 @@ let peer = values.clone();
 assert_eq!(values.strong_count(), 2);
 assert_eq!(peer.as_slice(), ["one", "two"]);
 ```
+
+## Allocators
+
+An allocator is a `core::alloc::Allocator`, which the crate re-exports with `AllocError` and, with
+`alloc` or `std`, `Global`. Most often it is a reference to an arena.
+
+| Handle | Size, for any `A` | Where the allocator is |
+| --- | --- | --- |
+| `ThinVec`, `LocalThinVec` | one word | in the heap block |
+| `Vec`, `Utf8Vec`, `LocalVec` | `S` bytes | in the heap block |
+| `VecMut`, `Utf8VecMut` | `S` bytes and `A` | in the handle |
+
+```rust,ignore
+use packvec::{Buf, BufMut, Bytes, BytesMut};
+
+// `arena` is any allocator: `&arena` is one too.
+let mut buffer = BytesMut::new_in(&arena);
+buffer.put_slice(&message);
+
+// A frame in the arena, which `split_to` and `freeze` move and do not copy.
+let mut head = buffer.split_to(64).freeze();
+let name = head.slice(4..20);
+
+// A frame that outlives the arena: a copy, in a `Bytes` of the default allocator.
+let kept: Bytes = head.copy_to_bytes(40);
+```
+
+What to know with an allocator of your own:
+
+- An immutable handle that is inline, static or empty has no block, and so no allocator: `allocator()`
+  is an `Option`. A conversion of such a handle takes one, as `try_into_mut_in(alloc)` does.
+- A `try_*_in` that fails drops the allocator it was given. Pass `&arena` to keep the arena.
+- Freezing a short buffer, whose elements are inline, drops the arena that the buffer owns.
+- `Vec::try_from_vec` keeps an exact-capacity vector without a block if its allocator has no size and
+  no destructor. Its first clone, slice or split allocates one, and ends the process if that is
+  refused. A handle that `copy_from_slice_in` made has its block already.
+- Splitting a buffer clones its allocator. The memory that the halves share stays with the original.
+- A handle over an allocator that is not `Send` and `Sync` stays on its thread, and works there from
+  `new_in` to `freeze` and back.
+- `ThinVec::into_vec_in(alloc)` always clones into `alloc`. `Vec::into_vec_in(alloc)` takes the block
+  of a handle that is alone, with its own allocator, and drops `alloc`.
+
+`Buf` and `BufMut` hand frames over as handles of the default allocator, which may free only its own
+blocks. So the same call can be free with one allocator and a copy with another:
+
+| Call | Default allocator | Any other |
+| --- | --- | --- |
+| `copy_to_bytes`, from a `'static` slice | no copy | no copy |
+| `copy_to_bytes`, from a heap block | no copy, but for a short frame of a buffer and any of a two-word one | a copy |
+| `put` of a long frame into an empty buffer | no copy, where the source can give its storage up | a copy |
+| `bytes::Bytes::from(handle)`, from a heap block | no copy | no copy, for `A: Send + Sync + 'static` |
+
+`split_to(len)` of a `Vec` copies no block with any allocator, nor does `split_to(len).freeze()` of a
+buffer of three words or more with any that can be cloned. The docs of each method have the exact
+terms.
+
+When memory is refused:
+
+| Operation | What comes back |
+| --- | --- |
+| The `try_*_in` constructors that copy or make room, and `try_reserve` | `TryReserveError::AllocError` |
+| The conversions that work for every allocator, such as `try_from_vec`, `try_freeze` and `try_into_mut_in` | the value as it was, in a `ConversionError` of the kind `AllocError` |
+| Everything else, the plain conversions of the default allocator and every write through `BufMut` too | the process ends, as in `std` |
+
+To write without that risk, ask first with `try_reserve(n)`: no write of up to `n` elements after it
+asks for memory. `limit(n)` keeps code that is generic over `BufMut` within them.
 
 ## Features and MSRV
 
@@ -334,9 +409,14 @@ Rust 1.100 is the MSRV.
 ## Integrations
 
 Byte handles (`Vec<u8, S>`, `VecMut<u8, S>`, `LocalVec<u8, S>`) support every
-budget and follow smol-bytes. A `LocalVec` holds only an `Rc`, so one of one or
+budget and follow smol-bytes. A `LocalVec` holds nothing inline, so one of one or
 two words has no value to deserialize or generate, and no schema. A refused
-allocation aborts, as in `std`.
+allocation aborts, as in `std`, but in Python and JavaScript, where it is an error.
+
+What only reads a handle works over every allocator: `Serialize`, `BorshSerialize`, `vitrina`'s traits,
+`bytes::Buf` and `bytes::BufMut`, the conversions into `Uint8Array`, `JsString` and `JsValue`, and
+those into `bytes::Bytes`. What makes a handle is on the default allocator: deserializing, generators,
+schemas, `sqlx`, `async-graphql`, `cower` and the Python conversions.
 
 - **`serde`**: a byte handle serializes as bytes (a sequence of numbers in JSON)
   and deserializes from bytes, a string or a sequence, refusing input past its
@@ -355,8 +435,8 @@ allocation aborts, as in `std`.
   `packvec::Buf`/`BufMut`; `TryGetError` converts both ways. The traits are there
   for every allocator. `copy_to_bytes` splits static and shared storage without
   copying, over the default allocator. `bytes::Bytes::from` a handle copies no
-  heap storage over any allocator that is `Send`, `Sync` and `'static`. With shared ownership,
-  `From`/`TryFrom` move between `bytes::{Bytes, BytesMut}` and `Bytes`,
+  heap storage over any allocator that is `Send`, `Sync` and `'static`. With shared
+  ownership, `From`/`TryFrom` move between `bytes::{Bytes, BytesMut}` and `Bytes`,
   `BytesMut`, `Utf8Bytes` and `Utf8BytesMut`: heap storage moves without
   copying, a short value is copied. A round trip nests no owner. Without shared
   ownership use `Bytes::try_copy_from_slice`. `packvec::compat::{BytesBuf,
