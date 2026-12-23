@@ -1,15 +1,40 @@
+#[cfg(packvec_atomic)]
+use crate::error::ConversionErrorKind;
 use crate::{
   InlineSize, Layout, Vec,
-  error::{OutOfBounds, TryPutError},
+  error::{OutOfBounds, TryPutError, TryReserveError},
 };
-use core::{mem, ops::Range, ptr};
+use core::{alloc::Allocator, mem, ops::Range, ptr};
+#[cfg(packvec_atomic)]
+use std::vec::Vec as StdVec;
 
 impl<T, S: InlineSize> Vec<T, S> {
   /// Creates an empty vector without allocating, for any element type or size.
   pub const fn new() -> Self {
-    Self {
-      layout: Layout::empty_inline(),
-    }
+    Self::blank()
+  }
+}
+
+impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
+  /// Creates an empty vector over `A` without allocating. It has no heap block, so `alloc` is dropped:
+  /// an arena passed by value is gone.
+  ///
+  /// Explicit arguments apply the defaults, so `Vec::<u8>::new_in(&arena)` asks for the default
+  /// allocator and does not compile, as `std::vec::Vec::<u8>::new_in(&arena)` does not. Write
+  /// `Bytes::new_in(&arena)` or `Vec::<u8, DefaultSize, _>::new_in(&arena)`.
+  pub fn new_in(alloc: A) -> Self {
+    drop(alloc);
+    Self::blank()
+  }
+
+  /// Borrows a static slice, as [`Vec::try_from_static`] does, in a handle over `A`. It has no heap
+  /// block, so `alloc` is dropped.
+  pub fn try_from_static_in(values: &'static [T], alloc: A) -> Option<Self>
+  where
+    T: Sync,
+  {
+    drop(alloc);
+    Layout::try_static(values.as_ptr(), values.len()).map(Self::from_layout)
   }
 
   /// Returns the part of this vector corresponding to `subset`.
@@ -48,7 +73,7 @@ impl<T, S: InlineSize> Vec<T, S> {
     #[cfg(not(target_arch = "x86_64"))]
     {
       if subset.is_empty() {
-        return Self::new();
+        return Self::blank();
       }
       return match self.subset_range(subset) {
         Some(range) => self.slice(range),
@@ -63,7 +88,7 @@ impl<T, S: InlineSize> Vec<T, S> {
   #[inline(never)]
   fn slice_ref_other(&self, subset: &[T]) -> Self {
     if subset.is_empty() {
-      return Self::new();
+      return Self::blank();
     }
     match self.subset_range(subset) {
       Some(range) => self.slice(range),
@@ -93,7 +118,7 @@ impl<T, S: InlineSize> Vec<T, S> {
     #[cfg(not(target_arch = "x86_64"))]
     {
       if subset.is_empty() {
-        return Some(Self::new());
+        return Some(Self::blank());
       }
       let range = self.subset_range(subset)?;
       return Some(self.slice(range));
@@ -188,10 +213,10 @@ impl<T, S: InlineSize> Vec<T, S> {
   #[inline]
   fn split_off_within(&mut self, at: usize, len: usize) -> Self {
     if at == len {
-      return Self::new();
+      return Self::blank();
     }
     if at == 0 {
-      return mem::take(self);
+      return mem::replace(self, Self::blank());
     }
 
     let suffix = self.slice(at..);
@@ -237,10 +262,10 @@ impl<T, S: InlineSize> Vec<T, S> {
   #[inline]
   fn split_to_within(&mut self, at: usize, len: usize) -> Self {
     if at == len {
-      return mem::take(self);
+      return mem::replace(self, Self::blank());
     }
     if at == 0 {
-      return Self::new();
+      return Self::blank();
     }
 
     // On x86-64 `slice` splits its arms; this core keeps the other targets'
@@ -261,7 +286,7 @@ impl<T, S: InlineSize> Vec<T, S> {
     if self.layout.is_inline() {
       self.layout.truncate_inline(len);
     } else if len == 0 {
-      *self = Self::new();
+      *self = Self::blank();
     } else if len < self.len() {
       self.truncate_shared(len);
     }
@@ -271,7 +296,9 @@ impl<T, S: InlineSize> Vec<T, S> {
   pub fn clear(&mut self) {
     self.truncate(0);
   }
+}
 
+impl<T, S: InlineSize> Vec<T, S> {
   /// Copies elements into a new vector.
   ///
   /// Elements are stored inline if they fit. When shared ownership is
@@ -361,7 +388,13 @@ impl<T, S: InlineSize> Vec<T, S> {
     {
       return None;
     }
-    Self::try_from_vec(values.to_vec()).ok()
+    match Self::try_from_vec(values.to_vec()) {
+      Ok(copy) => Some(copy),
+      Err(error) => {
+        drop(error.unfit());
+        None
+      }
+    }
   }
 
   // The error for a copy of `requested` elements that does not fit.
@@ -422,9 +455,127 @@ impl<T, S: InlineSize> Vec<T, S> {
   }
 }
 
+impl<T, A: Allocator> Vec<T, crate::DefaultSize, A> {
+  /// Borrows a static slice, as [`Vec::from_static`] does, in a handle over `A`. It has no heap block,
+  /// so `alloc` is dropped.
+  ///
+  /// # Panics
+  ///
+  /// Panics where [`Vec::from_static`] does.
+  #[track_caller]
+  pub fn from_static_in(values: &'static [T], alloc: A) -> Self
+  where
+    T: Sync,
+  {
+    Self::try_from_static_in(values, alloc).expect("static slice length exceeds isize::MAX")
+  }
+}
+
+#[cfg(packvec_atomic)]
+impl<T: Copy + Send + Sync, S: InlineSize, A: Allocator> Vec<T, S, A> {
+  /// Copies `values` into a handle over `A`, inline where they fit, and `alloc` is then dropped.
+  ///
+  /// A longer slice is copied into memory from `alloc`, by one request that leaves room for the block
+  /// that clones share. So no clone, slice or trim of the handle asks for memory again.
+  ///
+  /// # Panics
+  ///
+  /// Panics if the handle cannot hold the slice, as [`Vec::copy_from_slice`] does. Refused memory
+  /// ends the process. [`Self::try_copy_from_slice_in`] returns an error in both cases.
+  #[track_caller]
+  pub fn copy_from_slice_in(values: &[T], alloc: A) -> Self {
+    match Self::copy_with_room(values, alloc) {
+      Ok(copy) => copy,
+      Err(TryReserveError::Bounded(_)) => slice_does_not_fit(),
+      Err(TryReserveError::CapacityOverflow) => panic!("capacity overflow"),
+      Err(TryReserveError::AllocError) => {
+        let layout = Self::copy_layout(values.len()).expect("the layout was asked for");
+        std::alloc::handle_alloc_error(layout)
+      }
+    }
+  }
+
+  /// Copies `values` into a handle over `A`, as [`Self::copy_from_slice_in`] does.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`TryReserveError::Bounded`] if the handle cannot hold the slice,
+  /// [`TryReserveError::CapacityOverflow`] if the copy and its block would exceed `isize::MAX` bytes,
+  /// and [`TryReserveError::AllocError`] if the allocator refuses the memory. The plain form's error
+  /// cannot say the last.
+  ///
+  /// The error drops `alloc`. To keep an arena, pass `&arena`.
+  pub fn try_copy_from_slice_in(values: &[T], alloc: A) -> Result<Self, TryReserveError> {
+    Self::copy_with_room(values, alloc)
+  }
+
+  // What a copy past the inline capacity asks for. A zero-sized element has no buffer to hold the
+  // block, which is then the one request.
+  fn copy_layout(len: usize) -> Option<core::alloc::Layout> {
+    if mem::size_of::<T>() == 0 {
+      return Some(crate::layout::header_layout::<T, A>());
+    }
+    let capacity = len.checked_add(crate::layout::header_room::<T, A>())?;
+    core::alloc::Layout::array::<T>(capacity).ok()
+  }
+
+  fn copy_with_room(values: &[T], alloc: A) -> Result<Self, TryReserveError> {
+    if let Some(layout) = Layout::try_inline(values) {
+      return Ok(Self::from_layout(layout));
+    }
+    let len = values.len();
+    if len > <Vec<T, S>>::copy_limit() {
+      return Err(<Vec<T, S>>::copy_error(len).into());
+    }
+    let mut copy = StdVec::new_in(alloc);
+    if mem::size_of::<T>() != 0 {
+      let layout = Self::copy_layout(len).ok_or(TryReserveError::CapacityOverflow)?;
+      copy
+        .try_reserve_exact(layout.size() / mem::size_of::<T>())
+        .map_err(|_| TryReserveError::AllocError)?;
+    }
+    copy.extend_from_slice(values);
+    // The block goes into the room that was left for it, so only a zero-sized element's is refused.
+    Self::try_from_shared_vec(copy).map_err(|error| match error.kind() {
+      ConversionErrorKind::AllocError => TryReserveError::AllocError,
+      _ => <Vec<T, S>>::copy_error(len).into(),
+    })
+  }
+}
+
+#[cfg(not(packvec_atomic))]
+impl<T: Copy, S: InlineSize, A: Allocator> Vec<T, S, A> {
+  /// Copies `values` inline, in a handle over `A`. It has no heap block, so `alloc` is dropped.
+  ///
+  /// # Panics
+  ///
+  /// Panics if the slice exceeds the inline capacity: a build without shared ownership has no other
+  /// storage for it. [`Self::try_copy_from_slice_in`] returns an error instead.
+  #[track_caller]
+  pub fn copy_from_slice_in(values: &[T], alloc: A) -> Self {
+    match Self::try_copy_from_slice_in(values, alloc) {
+      Ok(copy) => copy,
+      Err(_) => slice_does_not_fit(),
+    }
+  }
+
+  /// Copies `values` inline, as [`Self::copy_from_slice_in`] does.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`TryReserveError::Bounded`] if the slice exceeds the inline capacity.
+  pub fn try_copy_from_slice_in(values: &[T], alloc: A) -> Result<Self, TryReserveError> {
+    drop(alloc);
+    match Layout::try_inline(values) {
+      Some(layout) => Ok(Self::from_layout(layout)),
+      None => Err(<Vec<T, S>>::copy_error(values.len()).into()),
+    }
+  }
+}
+
 impl<T, S: InlineSize> Default for Vec<T, S> {
   fn default() -> Self {
-    Self::new()
+    Self::blank()
   }
 }
 

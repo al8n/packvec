@@ -21,7 +21,8 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   serialization, their `vitrina` traits and their `wasm` conversions.
 - `ThinVec::try_unwrap_into_vec` moves the elements of a handle that is the only one into a
   `std::vec::Vec<T, A>`, through one new buffer, and `ThinVec::into_vec_in(alloc)` clones them into a
-  vector in `alloc`, an allocator of any type. `LocalThinVec` has both.
+  vector in `alloc`, an allocator of any type. `LocalThinVec` has both. The first
+  returns a `ConversionError`.
 - The crate root re-exports `Allocator` and `AllocError` from `core::alloc`, and, with `alloc` or
   `std`, `Global` from `std::alloc`.
 - `VecMut<T, S, A>`, and with it `VecMutN`, `BytesMut` and `BytesMutN`, takes an allocator `A`,
@@ -30,9 +31,16 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   `try_copy_from_slice_in`, `zeroed_in` and `try_zeroed_in` take the allocator, and `allocator()`
   borrows it. Heap storage goes back to the allocator that made it, also after a split. `clone` and
   the splits ask for `A: Clone`, and nothing else does.
+- `Vec<T, S, A>`, and with it `VecN`, `Bytes` and `BytesN`, takes an allocator `A`. The handle keeps
+  its budget's size for every allocator, which lives in the heap block, and no method asks for
+  `A: Clone`. A handle that is inline, static or empty has no block and no allocator. New are
+  `new_in`, `from_static_in`, `try_from_static_in`, `copy_from_slice_in`, `try_copy_from_slice_in`,
+  `try_into_mut_in`, `into_mut_in`, `try_into_vec_in`, `into_vec_in`, and `allocator()`, an `Option`.
+  Owners, `Arc`s and frozen buffers stay with the default allocator.
 - `ConversionError<V>` and `ConversionErrorKind`: a conversion that was not made gives the value back
   and says why, `Unrepresentable` or `AllocError`. This breaks the error type of
-  `VecMut::try_from_vec`, and of `try_from_vec` and `try_from_boxed_slice` of the thin handles, which
+  `VecMut::try_from_vec`, of `try_from_vec` and `try_from_boxed_slice` of the thin handles, and of
+  `Vec`'s `try_from_vec`, `try_from_shared_vec`, `try_from_boxed_slice` and `TryFrom<Box<[T]>>`, which
   returned the bare value. `into_value()` gives what `Err` held before.
 - With the `vitrina` feature, `Vec<T, S>`, `VecMut<T, S>`, `ThinVec<T>` and (with `alloc` or `std`)
   `LocalVec<T, S>` and `LocalThinVec<T>` implement `vitrina::Layer`, of the list kind, and

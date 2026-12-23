@@ -50,6 +50,18 @@ unsafe impl Allocator for NoGlobal {
   }
 }
 
+/// The layout of a block that vector handles share, where it has memory of its own.
+#[cfg(packvec_atomic)]
+pub(crate) const fn header_layout<T, A: Allocator>() -> core::alloc::Layout {
+  shared::header_layout::<T, A>()
+}
+
+/// The spare elements in which a vector always holds that block. `T` has a size.
+#[cfg(packvec_atomic)]
+pub(crate) const fn header_room<T, A: Allocator>() -> usize {
+  shared::header_room::<T, A>()
+}
+
 /// The byte arrays used by the inline cursor and raw element storage.
 ///
 /// # Safety
