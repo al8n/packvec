@@ -44,7 +44,7 @@ OPS = [
     "consume", "into_vec", "warmed_clone", "clone", "clone_inline", "clone_rc", "clone_owner",
     "first_share", "range", "try_range", "first_split", "first_split_to", "next_split",
     "next_split_to", "unsplit", "grow_shared", "freeze", "freeze_half", "thaw", "thaw_frozen",
-    "into_mut_shared", "copy_to_bytes", "put", "drop",
+    "into_mut_shared", "copy_to_bytes", "put", "put_slice", "put_u8", "drop",
 ]
 CONTROL = "bytes"
 
