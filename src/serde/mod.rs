@@ -31,7 +31,7 @@ const PREALLOCATED: usize = 4096;
 const ALLOCATION_LIMIT: usize = isize::MAX as usize;
 
 /// Serializes the bytes with `serialize_bytes`, as smol-bytes does.
-impl<S: InlineSize> Serialize for Vec<u8, S> {
+impl<S: InlineSize, A: Allocator> Serialize for Vec<u8, S, A> {
   #[inline]
   fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
     serializer.serialize_bytes(self.as_slice())
@@ -39,7 +39,7 @@ impl<S: InlineSize> Serialize for Vec<u8, S> {
 }
 
 /// Serializes the bytes with `serialize_bytes`, as smol-bytes does.
-impl<S: InlineSize> Serialize for VecMut<u8, S> {
+impl<S: InlineSize, A: Allocator> Serialize for VecMut<u8, S, A> {
   #[inline]
   fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
     serializer.serialize_bytes(self.as_slice())
@@ -48,7 +48,7 @@ impl<S: InlineSize> Serialize for VecMut<u8, S> {
 
 /// Serializes the bytes with `serialize_bytes`, as smol-bytes does.
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<S: InlineSize> Serialize for LocalVec<u8, S> {
+impl<S: InlineSize, A: Allocator> Serialize for LocalVec<u8, S, A> {
   #[inline]
   fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
     serializer.serialize_bytes(self.as_slice())
@@ -427,7 +427,7 @@ where
 }
 
 /// Serializes the UTF-8 contents as a string with `serialize_str`.
-impl<S: InlineSize> Serialize for Utf8Vec<S> {
+impl<S: InlineSize, A: Allocator> Serialize for Utf8Vec<S, A> {
   #[inline]
   fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
     serializer.serialize_str(self.as_str())
@@ -435,7 +435,7 @@ impl<S: InlineSize> Serialize for Utf8Vec<S> {
 }
 
 /// Serializes the UTF-8 contents as a string with `serialize_str`.
-impl<S: InlineSize> Serialize for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> Serialize for Utf8VecMut<S, A> {
   #[inline]
   fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
     serializer.serialize_str(self.as_str())

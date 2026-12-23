@@ -16,20 +16,20 @@ use core::alloc::Allocator;
 use crate::{InlineSize, ThinVec, Utf8Vec, Utf8VecMut, Vec, VecMut};
 
 ::vitrina::viewable! {
-  const_mut impl [T, S: InlineSize] Vec<T, S> {
+  const_mut impl [T, S: InlineSize, A: Allocator] Vec<T, S, A> {
     view<'a>(vec) -> &'a [T] { vec.as_slice() }
-    view_ref<'a>(vec) -> &'a Vec<T, S> { vec }
-    view_mut<'a>(vec) -> &'a mut Vec<T, S> { vec }
-    view_ref_mut<'a>(vec) -> &'a mut Vec<T, S> { vec }
+    view_ref<'a>(vec) -> &'a Vec<T, S, A> { vec }
+    view_mut<'a>(vec) -> &'a mut Vec<T, S, A> { vec }
+    view_ref_mut<'a>(vec) -> &'a mut Vec<T, S, A> { vec }
   }
 }
 
 ::vitrina::viewable! {
-  runtime impl [T, S: InlineSize] VecMut<T, S> {
+  runtime impl [T, S: InlineSize, A: Allocator] VecMut<T, S, A> {
     view<'a>(vec) -> &'a [T] { vec.as_slice() }
-    view_ref<'a>(vec) -> &'a VecMut<T, S> { vec }
+    view_ref<'a>(vec) -> &'a VecMut<T, S, A> { vec }
     view_mut<'a>(vec) -> &'a mut [T] { vec.as_mut_slice() }
-    view_ref_mut<'a>(vec) -> &'a mut VecMut<T, S> { vec }
+    view_ref_mut<'a>(vec) -> &'a mut VecMut<T, S, A> { vec }
   }
 }
 
@@ -43,20 +43,20 @@ use crate::{InlineSize, ThinVec, Utf8Vec, Utf8VecMut, Vec, VecMut};
 }
 
 ::vitrina::viewable! {
-  const_mut impl [S: InlineSize] Utf8Vec<S> {
+  const_mut impl [S: InlineSize, A: Allocator] Utf8Vec<S, A> {
     view<'a>(string) -> &'a str { string.as_str() }
-    view_ref<'a>(string) -> &'a Utf8Vec<S> { string }
-    view_mut<'a>(string) -> &'a mut Utf8Vec<S> { string }
-    view_ref_mut<'a>(string) -> &'a mut Utf8Vec<S> { string }
+    view_ref<'a>(string) -> &'a Utf8Vec<S, A> { string }
+    view_mut<'a>(string) -> &'a mut Utf8Vec<S, A> { string }
+    view_ref_mut<'a>(string) -> &'a mut Utf8Vec<S, A> { string }
   }
 }
 
 ::vitrina::viewable! {
-  runtime impl [S: InlineSize] Utf8VecMut<S> {
+  runtime impl [S: InlineSize, A: Allocator] Utf8VecMut<S, A> {
     view<'a>(string) -> &'a str { string.as_str() }
-    view_ref<'a>(string) -> &'a Utf8VecMut<S> { string }
+    view_ref<'a>(string) -> &'a Utf8VecMut<S, A> { string }
     view_mut<'a>(string) -> &'a mut str { string.as_mut_str() }
-    view_ref_mut<'a>(string) -> &'a mut Utf8VecMut<S> { string }
+    view_ref_mut<'a>(string) -> &'a mut Utf8VecMut<S, A> { string }
   }
 }
 
@@ -81,8 +81,8 @@ macro_rules! lists {
 }
 
 lists! {
-  [T, S: InlineSize] Vec<T, S>;
-  [T, S: InlineSize] VecMut<T, S>;
+  [T, S: InlineSize, A: Allocator] Vec<T, S, A>;
+  [T, S: InlineSize, A: Allocator] VecMut<T, S, A>;
   [T, A: Allocator] ThinVec<T, A>;
 }
 
@@ -93,11 +93,11 @@ mod local {
   use crate::{InlineSize, LocalThinVec, LocalVec};
 
   ::vitrina::viewable! {
-    const_mut impl [T, S: InlineSize] LocalVec<T, S> {
+    const_mut impl [T, S: InlineSize, A: Allocator] LocalVec<T, S, A> {
       view<'a>(vec) -> &'a [T] { vec.as_slice() }
-      view_ref<'a>(vec) -> &'a LocalVec<T, S> { vec }
-      view_mut<'a>(vec) -> &'a mut LocalVec<T, S> { vec }
-      view_ref_mut<'a>(vec) -> &'a mut LocalVec<T, S> { vec }
+      view_ref<'a>(vec) -> &'a LocalVec<T, S, A> { vec }
+      view_mut<'a>(vec) -> &'a mut LocalVec<T, S, A> { vec }
+      view_ref_mut<'a>(vec) -> &'a mut LocalVec<T, S, A> { vec }
     }
   }
 
@@ -111,7 +111,7 @@ mod local {
   }
 
   lists! {
-    [T, S: InlineSize] LocalVec<T, S>;
+    [T, S: InlineSize, A: Allocator] LocalVec<T, S, A>;
     [T, A: Allocator] LocalThinVec<T, A>;
   }
 }

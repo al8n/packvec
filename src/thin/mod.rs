@@ -1897,9 +1897,9 @@ slice_traits!(
 );
 
 macro_rules! compare_thin {
-  ($(#[$attr:meta])* $handle:ident, $other:ty, |$value:ident| $view:expr $(, const $n:ident)? $(; $bound:ident: $trait:path)?) => {
+  ($(#[$attr:meta])* $handle:ident, $other:ty, |$value:ident| $view:expr $(, const $n:ident)? $(; $($bound:ident: $trait:path),+)?) => {
     $(#[$attr])*
-    impl<T: PartialEq, A: Allocator $(, const $n: usize)? $(, $bound: $trait)?> PartialEq<$other>
+    impl<T: PartialEq, A: Allocator $(, const $n: usize)? $($(, $bound: $trait)+)?> PartialEq<$other>
       for $handle<T, A>
     {
       #[inline]
@@ -1910,7 +1910,7 @@ macro_rules! compare_thin {
     }
 
     $(#[$attr])*
-    impl<T: PartialEq, A: Allocator $(, const $n: usize)? $(, $bound: $trait)?>
+    impl<T: PartialEq, A: Allocator $(, const $n: usize)? $($(, $bound: $trait)+)?>
       PartialEq<$handle<T, A>> for $other
     {
       #[inline]
@@ -1921,7 +1921,7 @@ macro_rules! compare_thin {
     }
 
     $(#[$attr])*
-    impl<T: PartialOrd, A: Allocator $(, const $n: usize)? $(, $bound: $trait)?>
+    impl<T: PartialOrd, A: Allocator $(, const $n: usize)? $($(, $bound: $trait)+)?>
       PartialOrd<$other> for $handle<T, A>
     {
       #[inline]
@@ -1932,7 +1932,7 @@ macro_rules! compare_thin {
     }
 
     $(#[$attr])*
-    impl<T: PartialOrd, A: Allocator $(, const $n: usize)? $(, $bound: $trait)?>
+    impl<T: PartialOrd, A: Allocator $(, const $n: usize)? $($(, $bound: $trait)+)?>
       PartialOrd<$handle<T, A>> for $other
     {
       #[inline]
@@ -1959,23 +1959,23 @@ macro_rules! compare_thin_set {
     compare_thin!(
       $(#[$attr])*
       $handle,
-      crate::Vec<T, S>,
+      crate::Vec<T, S, A2>,
       |value| value.as_slice();
-      S: crate::InlineSize
+      S: crate::InlineSize, A2: Allocator
     );
     compare_thin!(
       $(#[$attr])*
       $handle,
-      crate::VecMut<T, S>,
+      crate::VecMut<T, S, A2>,
       |value| value.as_slice();
-      S: crate::InlineSize
+      S: crate::InlineSize, A2: Allocator
     );
     compare_thin!(
       #[cfg(any(feature = "std", feature = "alloc"))]
       $handle,
-      crate::LocalVec<T, S>,
+      crate::LocalVec<T, S, A2>,
       |value| value.as_slice();
-      S: crate::InlineSize
+      S: crate::InlineSize, A2: Allocator
     );
   };
 }

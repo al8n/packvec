@@ -1374,14 +1374,16 @@ pub(super) fn append_uint8_array<S: WritableSize<u8>>(
   dst.try_extend_from_slice(&copy).map_err(JsError::from)
 }
 
-impl<S: InlineSize> Vec<u8, S> {
+impl<S: InlineSize, A: Allocator> Vec<u8, S, A> {
   /// Copies the visible bytes of this handle into a new JavaScript `Uint8Array`.
   #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
   #[inline]
   pub fn to_uint8_array(&self) -> Uint8Array {
     Uint8Array::from(self.as_slice())
   }
+}
 
+impl<S: InlineSize> Vec<u8, S> {
   /// Copies a JavaScript `Uint8Array` into a new byte handle, storing short
   /// inputs inline without allocating on the Rust heap.
   ///
@@ -1418,14 +1420,16 @@ impl<S: InlineSize> Vec<u8, S> {
   }
 }
 
-impl<S: InlineSize> VecMut<u8, S> {
+impl<S: InlineSize, A: Allocator> VecMut<u8, S, A> {
   /// Copies the visible bytes of this buffer into a new JavaScript `Uint8Array`.
   #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
   #[inline]
   pub fn to_uint8_array(&self) -> Uint8Array {
     Uint8Array::from(self.as_slice())
   }
+}
 
+impl<S: InlineSize> VecMut<u8, S> {
   /// Copies a JavaScript `Uint8Array` into a new mutable byte buffer, storing
   /// short inputs inline without allocating on the Rust heap.
   ///
@@ -1463,7 +1467,7 @@ impl<S: InlineSize> VecMut<u8, S> {
   }
 }
 
-impl<S: InlineSize> Utf8Vec<S> {
+impl<S: InlineSize, A: Allocator> Utf8Vec<S, A> {
   /// Copies the UTF-8 bytes of this string handle into a new JavaScript
   /// `Uint8Array`.
   #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
@@ -1478,7 +1482,9 @@ impl<S: InlineSize> Utf8Vec<S> {
   pub fn to_js_string(&self) -> JsString {
     JsString::from(self.as_str())
   }
+}
 
+impl<S: InlineSize> Utf8Vec<S> {
   /// Copies and validates a JavaScript `Uint8Array` as UTF-8 into a new string
   /// handle.
   ///
@@ -1522,7 +1528,7 @@ impl<S: InlineSize> Utf8Vec<S> {
   }
 }
 
-impl<S: InlineSize> Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> Utf8VecMut<S, A> {
   /// Copies the UTF-8 bytes of this mutable string buffer into a new JavaScript
   /// `Uint8Array`.
   #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
@@ -1537,7 +1543,9 @@ impl<S: InlineSize> Utf8VecMut<S> {
   pub fn to_js_string(&self) -> JsString {
     JsString::from(self.as_str())
   }
+}
 
+impl<S: InlineSize> Utf8VecMut<S> {
   /// Copies and validates a JavaScript `Uint8Array` as UTF-8 into a new mutable
   /// string buffer.
   ///
@@ -1587,144 +1595,144 @@ impl<S: InlineSize> Utf8VecMut<S> {
 
 /// Copies the visible bytes into a new `Uint8Array`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl<S: InlineSize> From<&Vec<u8, S>> for Uint8Array {
+impl<S: InlineSize, A: Allocator> From<&Vec<u8, S, A>> for Uint8Array {
   #[inline]
-  fn from(bytes: &Vec<u8, S>) -> Self {
+  fn from(bytes: &Vec<u8, S, A>) -> Self {
     Uint8Array::from(bytes.as_slice())
   }
 }
 
 /// Copies the visible bytes into a new `Uint8Array`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl<S: InlineSize> From<Vec<u8, S>> for Uint8Array {
+impl<S: InlineSize, A: Allocator> From<Vec<u8, S, A>> for Uint8Array {
   #[inline]
-  fn from(bytes: Vec<u8, S>) -> Self {
+  fn from(bytes: Vec<u8, S, A>) -> Self {
     Uint8Array::from(bytes.as_slice())
   }
 }
 
 /// Copies the visible bytes into a new `Uint8Array` as a `JsValue`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl<S: InlineSize> From<Vec<u8, S>> for JsValue {
+impl<S: InlineSize, A: Allocator> From<Vec<u8, S, A>> for JsValue {
   #[inline]
-  fn from(bytes: Vec<u8, S>) -> Self {
+  fn from(bytes: Vec<u8, S, A>) -> Self {
     Uint8Array::from(bytes.as_slice()).into()
   }
 }
 
 /// Copies the visible bytes into a new `Uint8Array`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl<S: InlineSize> From<&VecMut<u8, S>> for Uint8Array {
+impl<S: InlineSize, A: Allocator> From<&VecMut<u8, S, A>> for Uint8Array {
   #[inline]
-  fn from(bytes: &VecMut<u8, S>) -> Self {
+  fn from(bytes: &VecMut<u8, S, A>) -> Self {
     Uint8Array::from(bytes.as_slice())
   }
 }
 
 /// Copies the visible bytes into a new `Uint8Array`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl<S: InlineSize> From<VecMut<u8, S>> for Uint8Array {
+impl<S: InlineSize, A: Allocator> From<VecMut<u8, S, A>> for Uint8Array {
   #[inline]
-  fn from(bytes: VecMut<u8, S>) -> Self {
+  fn from(bytes: VecMut<u8, S, A>) -> Self {
     Uint8Array::from(bytes.as_slice())
   }
 }
 
 /// Copies the visible bytes into a new `Uint8Array` as a `JsValue`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl<S: InlineSize> From<VecMut<u8, S>> for JsValue {
+impl<S: InlineSize, A: Allocator> From<VecMut<u8, S, A>> for JsValue {
   #[inline]
-  fn from(bytes: VecMut<u8, S>) -> Self {
+  fn from(bytes: VecMut<u8, S, A>) -> Self {
     Uint8Array::from(bytes.as_slice()).into()
   }
 }
 
 /// Copies the UTF-8 bytes into a new `Uint8Array`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl<S: InlineSize> From<&Utf8Vec<S>> for Uint8Array {
+impl<S: InlineSize, A: Allocator> From<&Utf8Vec<S, A>> for Uint8Array {
   #[inline]
-  fn from(text: &Utf8Vec<S>) -> Self {
+  fn from(text: &Utf8Vec<S, A>) -> Self {
     Uint8Array::from(text.as_bytes())
   }
 }
 
 /// Copies the UTF-8 bytes into a new `Uint8Array`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl<S: InlineSize> From<Utf8Vec<S>> for Uint8Array {
+impl<S: InlineSize, A: Allocator> From<Utf8Vec<S, A>> for Uint8Array {
   #[inline]
-  fn from(text: Utf8Vec<S>) -> Self {
+  fn from(text: Utf8Vec<S, A>) -> Self {
     Uint8Array::from(text.as_bytes())
   }
 }
 
 /// Copies the string slice into a new `JsString`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl<S: InlineSize> From<&Utf8Vec<S>> for JsString {
+impl<S: InlineSize, A: Allocator> From<&Utf8Vec<S, A>> for JsString {
   #[inline]
-  fn from(text: &Utf8Vec<S>) -> Self {
+  fn from(text: &Utf8Vec<S, A>) -> Self {
     JsString::from(text.as_str())
   }
 }
 
 /// Copies the string slice into a new `JsString`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl<S: InlineSize> From<Utf8Vec<S>> for JsString {
+impl<S: InlineSize, A: Allocator> From<Utf8Vec<S, A>> for JsString {
   #[inline]
-  fn from(text: Utf8Vec<S>) -> Self {
+  fn from(text: Utf8Vec<S, A>) -> Self {
     JsString::from(text.as_str())
   }
 }
 
 /// Copies the string slice into a new JavaScript string `JsValue`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl<S: InlineSize> From<Utf8Vec<S>> for JsValue {
+impl<S: InlineSize, A: Allocator> From<Utf8Vec<S, A>> for JsValue {
   #[inline]
-  fn from(text: Utf8Vec<S>) -> Self {
+  fn from(text: Utf8Vec<S, A>) -> Self {
     JsValue::from_str(text.as_str())
   }
 }
 
 /// Copies the UTF-8 bytes into a new `Uint8Array`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl<S: InlineSize> From<&Utf8VecMut<S>> for Uint8Array {
+impl<S: InlineSize, A: Allocator> From<&Utf8VecMut<S, A>> for Uint8Array {
   #[inline]
-  fn from(text: &Utf8VecMut<S>) -> Self {
+  fn from(text: &Utf8VecMut<S, A>) -> Self {
     Uint8Array::from(text.as_bytes())
   }
 }
 
 /// Copies the UTF-8 bytes into a new `Uint8Array`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl<S: InlineSize> From<Utf8VecMut<S>> for Uint8Array {
+impl<S: InlineSize, A: Allocator> From<Utf8VecMut<S, A>> for Uint8Array {
   #[inline]
-  fn from(text: Utf8VecMut<S>) -> Self {
+  fn from(text: Utf8VecMut<S, A>) -> Self {
     Uint8Array::from(text.as_bytes())
   }
 }
 
 /// Copies the string slice into a new `JsString`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl<S: InlineSize> From<&Utf8VecMut<S>> for JsString {
+impl<S: InlineSize, A: Allocator> From<&Utf8VecMut<S, A>> for JsString {
   #[inline]
-  fn from(text: &Utf8VecMut<S>) -> Self {
+  fn from(text: &Utf8VecMut<S, A>) -> Self {
     JsString::from(text.as_str())
   }
 }
 
 /// Copies the string slice into a new `JsString`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl<S: InlineSize> From<Utf8VecMut<S>> for JsString {
+impl<S: InlineSize, A: Allocator> From<Utf8VecMut<S, A>> for JsString {
   #[inline]
-  fn from(text: Utf8VecMut<S>) -> Self {
+  fn from(text: Utf8VecMut<S, A>) -> Self {
     JsString::from(text.as_str())
   }
 }
 
 /// Copies the string slice into a new JavaScript string `JsValue`.
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
-impl<S: InlineSize> From<Utf8VecMut<S>> for JsValue {
+impl<S: InlineSize, A: Allocator> From<Utf8VecMut<S, A>> for JsValue {
   #[inline]
-  fn from(text: Utf8VecMut<S>) -> Self {
+  fn from(text: Utf8VecMut<S, A>) -> Self {
     JsValue::from_str(text.as_str())
   }
 }
@@ -1764,9 +1772,9 @@ impl<A: Allocator> From<ThinVec<u8, A>> for JsValue {
   docsrs,
   doc(cfg(all(feature = "wasm", any(feature = "std", feature = "alloc"))))
 )]
-impl<S: InlineSize> From<&LocalVec<u8, S>> for Uint8Array {
+impl<S: InlineSize, A: Allocator> From<&LocalVec<u8, S, A>> for Uint8Array {
   #[inline]
-  fn from(bytes: &LocalVec<u8, S>) -> Self {
+  fn from(bytes: &LocalVec<u8, S, A>) -> Self {
     Uint8Array::from(bytes.as_slice())
   }
 }
@@ -1778,9 +1786,9 @@ impl<S: InlineSize> From<&LocalVec<u8, S>> for Uint8Array {
   docsrs,
   doc(cfg(all(feature = "wasm", any(feature = "std", feature = "alloc"))))
 )]
-impl<S: InlineSize> From<LocalVec<u8, S>> for Uint8Array {
+impl<S: InlineSize, A: Allocator> From<LocalVec<u8, S, A>> for Uint8Array {
   #[inline]
-  fn from(bytes: LocalVec<u8, S>) -> Self {
+  fn from(bytes: LocalVec<u8, S, A>) -> Self {
     Uint8Array::from(bytes.as_slice())
   }
 }
@@ -1792,9 +1800,9 @@ impl<S: InlineSize> From<LocalVec<u8, S>> for Uint8Array {
   docsrs,
   doc(cfg(all(feature = "wasm", any(feature = "std", feature = "alloc"))))
 )]
-impl<S: InlineSize> From<LocalVec<u8, S>> for JsValue {
+impl<S: InlineSize, A: Allocator> From<LocalVec<u8, S, A>> for JsValue {
   #[inline]
-  fn from(bytes: LocalVec<u8, S>) -> Self {
+  fn from(bytes: LocalVec<u8, S, A>) -> Self {
     Uint8Array::from(bytes.as_slice()).into()
   }
 }
