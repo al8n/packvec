@@ -162,7 +162,8 @@ impl<'de, S: WritableSize<u8>> Visitor<'de> for BytesMutVisitor<S> {
       return Ok(inline);
     }
     let requested = bytes.len();
-    VecMut::<u8, S>::try_from_vec(bytes).map_err(|_| {
+    VecMut::<u8, S>::try_from_vec(bytes).map_err(|error| {
+      drop(error.unfit());
       E::custom(TryPutError {
         requested,
         available: VecMut::<u8, S>::INLINE_CAPACITY,
@@ -604,10 +605,13 @@ impl<S: WritableSize<u8>> Visitor<'_> for Utf8BytesMutVisitor<S> {
     match VecMut::<u8, S>::try_from_vec(bytes) {
       Ok(vec) => Utf8VecMut::<S>::from_utf8(vec)
         .map_err(|err| E::invalid_value(Unexpected::Bytes(err.as_bytes()), &self)),
-      Err(_) => Err(E::custom(TryPutError {
-        requested,
-        available: limit,
-      })),
+      Err(error) => {
+        drop(error.unfit());
+        Err(E::custom(TryPutError {
+          requested,
+          available: limit,
+        }))
+      }
     }
   }
 }

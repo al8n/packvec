@@ -241,8 +241,10 @@ impl<S: InlineSize> Utf8VecMut<S> {
       return Ok(inline);
     }
     if VecMut::<u8, S>::GROWS {
-      let inner = VecMut::try_from_vec(s.into_bytes())
-        .unwrap_or_else(|_| unreachable!("growable budget accepts heap Vec"));
+      let inner = VecMut::try_from_vec(s.into_bytes()).unwrap_or_else(|error| {
+        drop(error.unfit());
+        unreachable!("growable budget accepts heap Vec")
+      });
       return Ok(Self { inner });
     }
     Err(s)
@@ -993,20 +995,10 @@ impl<S: InlineSize> Utf8Buf for Utf8VecMut<S> {
   fn try_slice(&self, range: impl RangeBounds<usize>) -> Result<Self, Utf8IndexError> {
     let range = super::checked_char_range(self.as_str(), range)?;
     let sub = &self.as_bytes()[range];
-    if let Some(inner) = VecMut::try_from_slice(sub) {
-      return Ok(Self { inner });
-    }
-    #[cfg(any(feature = "std", feature = "alloc"))]
-    {
-      let inner = VecMut::try_from_vec(sub.to_vec()).unwrap_or_else(|_| {
-        unreachable!("subslice larger than INLINE_CAPACITY implies growable budget")
-      });
-      Ok(Self { inner })
-    }
-    #[cfg(not(any(feature = "std", feature = "alloc")))]
-    {
-      unreachable!("without an allocator, every valid range fits within INLINE_CAPACITY")
-    }
+    // A range past the inline capacity comes from a heap window, which this budget then holds.
+    Ok(Self {
+      inner: VecMut::copy_in(sub, crate::layout::DEFAULT_ALLOC),
+    })
   }
 }
 
@@ -1403,8 +1395,10 @@ impl<S: WritableSize<u8> + class::Growable> From<String> for Utf8VecMut<S> {
       return inline;
     }
     Self {
-      inner: VecMut::try_from_vec(s.into_bytes())
-        .unwrap_or_else(|_| unreachable!("growable budget accepts heap Vec")),
+      inner: VecMut::try_from_vec(s.into_bytes()).unwrap_or_else(|error| {
+        drop(error.unfit());
+        unreachable!("growable budget accepts heap Vec")
+      }),
     }
   }
 }

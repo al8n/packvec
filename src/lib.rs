@@ -64,11 +64,11 @@ pub use error::{
 #[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "bytemuck", feature = "zerocopy"))))]
 pub use error::{ByteOwnerError, ByteOwnerErrorKind};
-use layout::Layout;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use layout::local::{LocalVec, LocalVecN};
 pub use layout::mutable::WritableSize;
 pub use layout::{AssocInlineSize, InlineSize, MAX_HANDLE_BYTES, SharedSize};
+use layout::{DefaultAlloc, Layout};
 #[cfg(all(feature = "pyo3", feature = "std"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "pyo3", feature = "std"))))]
 pub use python::register_classes;
@@ -356,10 +356,16 @@ impl<T, S: InlineSize> Clone for Vec<T, S> {
 /// `std`. The default and zero budgets use four machine words, the size of
 /// `bytes::Bytes` (16 bytes on 32-bit targets and 32 bytes on 64-bit targets).
 /// Use [`VecMutN`] for a numeric byte budget.
-pub type VecMut<T, S = DefaultSize> = layout::mutable::Mutable<T, S, <S as InlineSize>::Mutable<T>>;
+///
+/// The buffer holds its allocator `A` beside those bytes, as `std::vec::Vec` does. The default
+/// allocator takes no room. One with a size makes the handle longer by it, rounded up to the
+/// alignment. Heap storage always goes back to the allocator that made it.
+pub type VecMut<T, S = DefaultSize, A = DefaultAlloc> =
+  layout::mutable::Mutable<T, S, A, <S as InlineSize>::Mutable<T, A>>;
 
 /// A [`VecMut`] with byte budget `N`. Zero disables inline elements.
-pub type VecMutN<T, const N: usize> = VecMut<T, <[u8; N] as AssocInlineSize>::Size>;
+pub type VecMutN<T, const N: usize, A = DefaultAlloc> =
+  VecMut<T, <[u8; N] as AssocInlineSize>::Size, A>;
 
 /// An immutable byte handle: a [`Vec`] of `u8` with the [`DefaultSize`] budget.
 ///
@@ -374,10 +380,10 @@ pub type BytesN<const N: usize> = VecN<u8, N>;
 ///
 /// The alias has no budget parameter, so `BytesMut::new()` and `BytesMut::with_capacity(n)` need
 /// no type annotation. [`BytesMutN`] names the other budgets.
-pub type BytesMut = VecMut<u8>;
+pub type BytesMut<A = DefaultAlloc> = VecMut<u8, DefaultSize, A>;
 
 /// A [`BytesMut`] with byte budget `N`. Zero disables inline elements.
-pub type BytesMutN<const N: usize> = VecMutN<u8, N>;
+pub type BytesMutN<const N: usize, A = DefaultAlloc> = VecMutN<u8, N, A>;
 
 const _: () = {
   assert!(size_of::<Vec<u32>>() == 4 * size_of::<usize>());

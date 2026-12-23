@@ -156,9 +156,9 @@ pub(crate) fn extract_vec_mut_u8<S: WritableSize<u8>>(
   }
   #[cfg(any(feature = "std", feature = "alloc"))]
   if VecMut::<u8, S>::GROWS && snapshot.len() > VecMut::<u8, S>::INLINE_CAPACITY {
-    return VecMut::<u8, S>::try_from_vec(snapshot).map_err(|left| {
+    return VecMut::<u8, S>::try_from_vec(snapshot).map_err(|error| {
       TryReserveError::Bounded(TryPutError {
-        requested: left.len(),
+        requested: error.unfit().len(),
         available: max_len,
       })
       .into()

@@ -100,7 +100,8 @@ where
         let requested = data.len();
         #[cfg(any(feature = "std", feature = "alloc"))]
         if Self::GROWS {
-          return Self::try_from_vec(StdVec::from(data)).map_err(|_| {
+          return Self::try_from_vec(StdVec::from(data)).map_err(|error| {
+            drop(error.unfit());
             InputValueError::custom(TryPutError {
               requested,
               available: Self::INLINE_CAPACITY,
