@@ -527,26 +527,30 @@ impl<T, A: Allocator> ThinRaw<T, A> {
       Ok(ptr) => ptr,
       Err(error) => return Err((values, error)),
     };
-    let (old_ptr, _old_len, old_cap, alloc) = values.into_raw_parts_with_allocator();
+    // The header and the elements come first, and the vector is taken apart after them. Taken apart
+    // before the copy, its capacity would have to be kept across it: two instructions more.
+    //
     // SAFETY: `ptr` is aligned for `Header<C, A>` at offset 0 and for `[T; len]` at
-    // `data_offset::<T, C, A>()`. `old_ptr` and `data` are disjoint and `old_ptr` holds `len`
-    // initialized elements, which are moved bitwise into `data`. Dropping the length-0 `StdVec`
-    // frees `old_ptr`'s buffer through `&alloc` (skipping deallocation for ZSTs and zero
-    // capacity) without dropping the moved elements. Moving `alloc` into `Header<C, A>` pairs the
-    // new block with the exact allocator instance that allocated it. `len` is the count the block
-    // was allocated for, from which the final drop recomputes the layout it frees the block with.
-    // Nothing here unwinds, so nothing has to free the block before its header is written.
+    // `data_offset::<T, C, A>()`. `len` is the count the block was allocated for, from which the final
+    // drop recomputes the layout it frees the block with. The vector's buffer and `data` are
+    // disjoint, and it holds `len` initialized elements, which are moved bitwise into `data`. From
+    // the copy on they are the block's: `into_raw_parts_with_allocator` gives the vector up without
+    // dropping them, and nothing in between unwinds. Dropping the length-0 `StdVec` frees the old
+    // buffer through `&alloc` (skipping deallocation for ZSTs and zero capacity). Moving `alloc` into
+    // `Header<C, A>`, as the last of its fields, pairs the new block with the exact
+    // allocator instance that allocated it. Nothing here unwinds, so nothing has to free the block
+    // before its header is whole.
     unsafe {
+      let hdr = ptr.as_ptr().cast::<Header<C, A>>();
+      (&raw mut (*hdr).count).write(C::new(1));
+      (&raw mut (*hdr).len).write(len);
       let data = ptr.as_ptr().byte_add(data_offset::<T, C, A>()).cast::<T>();
-      ptr::copy_nonoverlapping(old_ptr, data, len);
+      ptr::copy_nonoverlapping(values.as_ptr(), data, len);
+      let (old_ptr, _old_len, old_cap, alloc) = values.into_raw_parts_with_allocator();
       drop(StdVec::<T, &A>::from_raw_parts_in(
         old_ptr, 0, old_cap, &alloc,
       ));
-      ptr.as_ptr().cast::<Header<C, A>>().write(Header {
-        count: C::new(1),
-        len,
-        alloc,
-      });
+      (&raw mut (*hdr).alloc).write(alloc);
     }
     Ok(Self {
       ptr: ptr.cast(),
