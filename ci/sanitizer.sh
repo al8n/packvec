@@ -56,7 +56,7 @@ for san in $SANITIZERS; do
     memory)
       RUSTFLAGS="-Z sanitizer=memory" \
         cargo -Zbuild-std test --target "$TARGET" --no-default-features \
-        --features "$PURE_RUST_FEATURES" --test thin_allocator --test allocators
+        --features "$PURE_RUST_FEATURES" --test thin_allocator --test allocators --test utf8_allocators
       ;;
     thread)
       RUSTFLAGS="-Z sanitizer=thread" \
