@@ -60,6 +60,8 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   takes storage over only between two handles of the default allocator. The docs of each method name
   the way that copies nothing. A write that the allocator refuses ends the process, as `bytes` and
   std do; `try_reserve` first avoids it.
+- `TryCopyToBytesError` is `#[non_exhaustive]`. **This breaks a `match` that names its two variants and
+  has no `_` arm.**
 - The conversions of `Vec`, `BytesMut`, `Utf8Vec` and `Utf8BytesMut` into `bytes::Bytes` take any
   allocator that is `Send`, `Sync` and `'static`, and copy no heap storage.
 - `try_freeze` and `try_freeze_shared` of `VecMut` and `Utf8VecMut` return a `ConversionError`. **This
