@@ -34,8 +34,8 @@ set -eu
 TARGET="${1:-x86_64-unknown-linux-gnu}"
 SANITIZERS="${2:-address}"
 
-PYO3_FREE_ALL="std,serde,borsh,bytes,vitrina,schemars,arbitrary,proptest,quickcheck,bytemuck,zerocopy,simdutf8,sqlx,async-graphql"
-PURE_RUST_FEATURES="std,serde,borsh,bytes,vitrina,bytemuck,zerocopy,simdutf8"
+PYO3_FREE_ALL="std,serde,borsh,bytes,vitrina,schemars,arbitrary,proptest,quickcheck,bytemuck,zerocopy,simdutf8,sqlx,async-graphql,cower"
+PURE_RUST_FEATURES="std,serde,borsh,bytes,vitrina,bytemuck,zerocopy,simdutf8,cower"
 
 for san in $SANITIZERS; do
   echo "=== sanitizer: ${san} on ${TARGET} ==="
