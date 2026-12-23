@@ -285,9 +285,9 @@ impl<S: InlineSize, A: Allocator> Vec<u8, S, A> {
       }
       return this.split_to_default(len);
     }
-    let slice = self.as_static_slice()?;
+    let frame = Bytes::from_static(&self.as_static_slice()?[..len]);
     <Vec<u8, S, A>>::advance(self, len);
-    Some(Bytes::from_static(&slice[..len]))
+    Some(frame)
   }
 }
 
@@ -588,8 +588,8 @@ fn put_buf<S: InlineSize, A: Allocator, T: Buf>(
   // window keeps its storage, which it may share with the windows split from it. The frame comes
   // through `Buf::__move_into`, never through a `copy_to_bytes` of `src`, which may call `put`
   // again with an empty buffer. The frame is a block of the default allocator, so a buffer over any
-  // other asks no source. Neither side is compared with the other. Without shared ownership every frame is copied, whatever a hook
-  // would hand over.
+  // other asks no source. Neither side is compared with the other. Without shared ownership every
+  // frame is copied, whatever a hook would hand over.
   #[cfg(packvec_atomic)]
   if requested > VecMut::<u8, S>::INLINE_CAPACITY
     && buffer.is_empty()

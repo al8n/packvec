@@ -431,7 +431,7 @@ impl<S: InlineSize, A: Allocator> Utf8VecMut<S, A> {
   ///
   /// # Panics
   ///
-  /// Panics where [`Self::try_freeze`] returns `Err`.
+  /// Panics where [`Self::try_freeze`] cannot represent the buffer. Refused memory ends the process.
   #[track_caller]
   #[inline]
   pub fn freeze(self) -> Utf8Vec<S, A>
