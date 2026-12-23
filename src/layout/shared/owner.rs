@@ -1,6 +1,6 @@
 use super::vector::{self, VecHeader};
 use super::{Arc, STATIC_OWNER, arc};
-use crate::{InlineSize, Vec, layout::mutable::Window};
+use crate::{InlineSize, Vec, layout::mutable::OwnedWindow};
 use core::{mem::ManuallyDrop, ops::Range};
 use std::vec::Vec as StdVec;
 
@@ -15,7 +15,7 @@ pub(super) type ZstBase = unsafe fn(*const ()) -> *const ();
 pub(super) struct StorageVtable<T> {
   pub(super) clone: unsafe fn(*const ()),
   pub(super) into_vec: Take<StdVec<T>>,
-  pub(super) into_mut: Take<Window<T>>,
+  pub(super) into_mut: Take<OwnedWindow<T>>,
   pub(super) is_unique: unsafe fn(*const ()) -> bool,
   pub(super) drop: unsafe fn(*const ()),
   // A recoverable ZST window stores a logical slot offset in the data word.
@@ -99,18 +99,18 @@ impl<T, O> Managed<T, O> {
   }
 }
 
-impl<T> Managed<T, Window<T>> {
+impl<T> Managed<T, OwnedWindow<T>> {
   const WINDOW_OPS: *const StorageVtable<T> = &StorageVtable {
-    clone: retain_tagged::<T, Window<T>>,
+    clone: retain_tagged::<T, OwnedWindow<T>>,
     into_vec: window_into_vec,
     into_mut: take_window,
     is_unique: |owner| {
-      // SAFETY: This table belongs only to tagged Arc<Managed<T, Window<T>>>.
+      // SAFETY: This table belongs only to tagged Arc<Managed<T, OwnedWindow<T>>>.
       unsafe { unique::<Self>(untag(owner)) }
     },
-    drop: release_tagged::<T, Window<T>>,
+    drop: release_tagged::<T, OwnedWindow<T>>,
     zst_base: Some(|owner| {
-      // SAFETY: This table receives a live tagged Arc<Managed<T, Window<T>>>.
+      // SAFETY: This table receives a live tagged Arc<Managed<T, OwnedWindow<T>>>.
       unsafe {
         (&*untag(owner).cast::<Self>())
           .value
@@ -331,27 +331,31 @@ unsafe fn vector_into_window<T>(
   owner: *const (),
   data: *const (),
   len: usize,
-) -> Option<Window<T>> {
+) -> Option<OwnedWindow<T>> {
   // SAFETY: This callback consumes the source's raw vector or its strong reference.
   let original = unsafe { take_vector(owner, data, len) }?;
   let range = active_range(&original, data.cast::<T>(), len);
-  Some(Window::from_vec(original).keep_range(range))
+  // The window owns the vector before a hidden element is dropped.
+  let mut window = OwnedWindow::from_vec(original);
+  window.keep_range(range);
+  Some(window)
 }
 
-unsafe fn take_window<T>(owner: *const (), data: *const (), len: usize) -> Option<Window<T>> {
-  // SAFETY: The window table receives an Arc<Managed<T, Window<T>>> reference.
-  let window = unsafe { take_arc::<Managed<T, Window<T>>>(untag(owner)) }?.value;
+unsafe fn take_window<T>(owner: *const (), data: *const (), len: usize) -> Option<OwnedWindow<T>> {
+  // SAFETY: The window table receives an Arc<Managed<T, OwnedWindow<T>>> reference.
+  let mut window = unsafe { take_arc::<Managed<T, OwnedWindow<T>>>(untag(owner)) }?.value;
   let range = active_range(window.as_slice(), data.cast::<T>(), len);
-  Some(window.keep_range(range))
+  window.keep_range(range);
+  Some(window)
 }
 
 unsafe fn window_into_vec<T>(owner: *const (), data: *const (), len: usize) -> Option<StdVec<T>> {
   // SAFETY: The window table supplies the same owner and range as take_window.
-  unsafe { take_window(owner, data, len) }.map(Window::into_vec)
+  unsafe { take_window(owner, data, len) }.map(OwnedWindow::into_vec)
 }
 
 impl<T, S: InlineSize> Vec<T, S> {
-  pub(crate) fn try_from_window(window: Window<T>) -> Result<Self, Window<T>>
+  pub(crate) fn try_from_window(window: OwnedWindow<T>) -> Result<Self, OwnedWindow<T>>
   where
     T: Send + Sync,
   {
@@ -364,7 +368,7 @@ impl<T, S: InlineSize> Vec<T, S> {
       return Err(window);
     };
     let managed = Arc::new(Managed {
-      ops: Managed::<T, Window<T>>::WINDOW_OPS,
+      ops: Managed::<T, OwnedWindow<T>>::WINDOW_OPS,
       value: window,
     });
     layout.external_prefix_mut().owner = Managed::into_owner(managed);
@@ -587,7 +591,7 @@ mod covariance {
 
   type AnyArg = for<'a> fn(&'a str) -> &'a str;
   type StaticArg = fn(&'static str) -> &'static str;
-  type Frozen<T> = Managed<T, Window<T>>;
+  type Frozen<T> = Managed<T, OwnedWindow<T>>;
 
   // A handle can undergo this subtype coercion with its original table and
   // allocation still inside. Both stored types must admit the same coercion.

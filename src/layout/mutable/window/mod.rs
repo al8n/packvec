@@ -1,45 +1,109 @@
 use core::{
-  mem::{self, ManuallyDrop, MaybeUninit},
+  alloc::{AllocError, Allocator, Layout as AllocLayout},
+  marker::PhantomData,
+  mem::{self, ManuallyDrop},
   ops::Range,
   ptr::{self, NonNull},
   slice,
 };
-use std::vec::Vec as StdVec;
-
-use crate::error::TryReserveError;
+use std::{alloc::handle_alloc_error, vec::Vec as StdVec};
 
 #[cfg(packvec_atomic)]
-use super::super::shared::Arc;
+use crate::block::{AtomicUsize, Count};
+use crate::{
+  block::{self, Memory},
+  error::TryReserveError,
+  layout::DefaultAlloc,
+};
 
-// Only the allocation, never its elements, belongs to this object. In particular,
-// sibling windows may independently shorten lifetimes and write new T values.
-// Each window drops its own initialized elements using its *current* T.
+/// Why a request was not served: the length passes the limit of an allocation, or the allocator
+/// refused this layout.
+#[derive(Clone, Copy)]
+pub(super) enum Refused {
+  Overflow,
+  Memory(AllocLayout),
+}
+
+impl Refused {
+  /// Ends the operation as `std::vec::Vec` does.
+  #[cold]
+  #[inline(never)]
+  #[track_caller]
+  pub(super) fn end(self) -> ! {
+    match self {
+      Self::Overflow => panic!("capacity overflow"),
+      Self::Memory(layout) => handle_alloc_error(layout),
+    }
+  }
+}
+
+impl From<Refused> for TryReserveError {
+  fn from(refused: Refused) -> Self {
+    match refused {
+      Refused::Overflow => Self::CapacityOverflow,
+      Refused::Memory(_) => Self::AllocError,
+    }
+  }
+}
+
+/// A buffer's address and capacity. Whoever holds it holds the allocator that made it, and its
+/// elements belong to windows. It has no destructor.
+///
+/// Sibling windows may each shorten lifetimes and write new `T` values, so each window drops its
+/// own initialized elements, using its *current* `T`.
 struct Allocation<T> {
   base: NonNull<T>,
   capacity: usize,
 }
 
 impl<T> Allocation<T> {
-  fn empty() -> Self {
+  /// No memory: the buffer of a zero-sized `T`, or one without room.
+  const fn empty() -> Self {
     Self {
       base: NonNull::dangling(),
       capacity: if size_of::<T>() == 0 { usize::MAX } else { 0 },
     }
   }
 
-  fn take(values: StdVec<T>) -> Self {
-    let mut values = ManuallyDrop::new(values);
-    Self {
-      // SAFETY: std::vec::Vec always provides a non-null, aligned pointer.
-      base: unsafe { NonNull::new_unchecked(values.as_mut_ptr()) },
-      capacity: values.capacity(),
+  /// Room for exactly `capacity` elements from `alloc`.
+  ///
+  /// It asks for the exact layout, as `std::vec::Vec::with_capacity` does. `try_reserve_exact`
+  /// takes std's general growth path, which costs more.
+  #[inline(always)]
+  fn make<A: Allocator>(alloc: &A, capacity: usize) -> Result<Self, Refused> {
+    if size_of::<T>() == 0 || capacity == 0 {
+      return Ok(Self::empty());
+    }
+    let layout = AllocLayout::array::<T>(capacity).map_err(|_| Refused::Overflow)?;
+    let memory = Memory::allocate(alloc, layout).map_err(|_| Refused::Memory(layout))?;
+    Ok(Self {
+      base: memory.into_ptr().cast(),
+      capacity,
+    })
+  }
+
+  /// # Safety
+  ///
+  /// `alloc` made the buffer, or is that allocator moved or borrowed, and nothing uses it again.
+  #[inline]
+  unsafe fn free<A: Allocator>(self, alloc: &A) {
+    if size_of::<T>() != 0 && self.capacity != 0 {
+      // SAFETY: The buffer was made with this layout. The caller gives it up.
+      unsafe {
+        let layout =
+          AllocLayout::from_size_align_unchecked(self.capacity * size_of::<T>(), align_of::<T>());
+        drop(Memory::adopt(self.base.cast(), layout, alloc));
+      }
     }
   }
 
-  unsafe fn into_vec(self, len: usize) -> StdVec<T> {
-    let allocation = ManuallyDrop::new(self);
-    // SAFETY: The caller owns this entire allocation and the first len elements.
-    unsafe { StdVec::from_raw_parts(allocation.base.as_ptr(), len, allocation.capacity) }
+  /// # Safety
+  ///
+  /// `alloc` made the buffer, the caller owns it, and its first `len` elements are initialized and
+  /// the caller's.
+  unsafe fn into_vec<A: Allocator>(self, len: usize, alloc: A) -> StdVec<T, A> {
+    // SAFETY: The caller's.
+    unsafe { StdVec::from_raw_parts_in(self.base.as_ptr(), len, self.capacity, alloc) }
   }
 
   // The capacity grow asks for: std::vec::Vec's amortized growth, twice the capacity
@@ -51,61 +115,46 @@ impl<T> Allocation<T> {
       .max(min_non_zero_capacity::<T>().min(max_len::<T>()))
   }
 
-  // Makes room for `additional` slots after the first `len`, which it keeps.
-  // The caller keeps `len + additional` within the length limit.
-  fn grow(&mut self, len: usize, additional: usize) {
-    if additional <= self.capacity - len {
-      return;
-    }
-    let capacity = self.grown_capacity(len, additional);
-    self.grow_to(len, capacity);
-  }
-
-  // grow's twin: on failure the allocation and its contents are untouched.
-  fn try_grow(&mut self, len: usize, additional: usize) -> Result<(), TryReserveError> {
+  /// Makes room for `additional` slots after the first `len`, which it keeps. A refusal changes
+  /// nothing.
+  ///
+  /// # Safety
+  ///
+  /// `alloc` made the buffer, nothing else uses it, and `len + additional` is within the length
+  /// limit.
+  unsafe fn grow<A: Allocator>(
+    &mut self,
+    alloc: &A,
+    len: usize,
+    additional: usize,
+  ) -> Result<(), Refused> {
     if additional <= self.capacity - len {
       return Ok(());
     }
     let capacity = self.grown_capacity(len, additional);
-    self.try_grow_to(len, capacity)
+    // SAFETY: The caller's. The buffer is full, so `T` has a size, and the capacity rises.
+    unsafe { self.grow_to(alloc, capacity) }
   }
 
-  // Grows the allocation to exactly `capacity` slots, keeping the first `len`
-  // in place. The caller keeps `len <= capacity <= max_len`.
-  fn grow_to(&mut self, len: usize, capacity: usize) {
-    // SAFETY: The window has exclusive use of the whole allocation. MaybeUninit
-    // has T's layout and permits moving all the slots, including their padding.
-    // On capacity overflow reserve_exact panics with the original std::vec::Vec still
-    // intact; ManuallyDrop leaves ownership with self on that path too.
-    let mut buffer = ManuallyDrop::new(unsafe {
-      StdVec::from_raw_parts(
-        self.base.as_ptr().cast::<MaybeUninit<T>>(),
-        len,
-        self.capacity,
-      )
-    });
-    buffer.reserve_exact(capacity - len);
-    self.base = NonNull::new(buffer.as_mut_ptr().cast()).unwrap();
-    self.capacity = buffer.capacity();
-  }
-
-  // grow_to's twin: on failure the allocation and its contents are untouched.
-  fn try_grow_to(&mut self, len: usize, capacity: usize) -> Result<(), TryReserveError> {
-    // SAFETY: As in grow_to. On failure try_reserve_exact leaves the std::vec::Vec intact,
-    // and ManuallyDrop leaves ownership with self.
-    let mut buffer = ManuallyDrop::new(unsafe {
-      StdVec::from_raw_parts(
-        self.base.as_ptr().cast::<MaybeUninit<T>>(),
-        len,
-        self.capacity,
-      )
-    });
-    buffer
-      .try_reserve_exact(capacity - len)
-      .map_err(|_| exact_error::<T>(capacity))?;
-    self.base = NonNull::new(buffer.as_mut_ptr().cast()).unwrap();
-    self.capacity = buffer.capacity();
-    Ok(())
+  /// Grows the buffer to exactly `capacity` slots, and keeps those it has. A refusal changes
+  /// nothing.
+  ///
+  /// # Safety
+  ///
+  /// `alloc` made the buffer, nothing else uses it, `T` has a size, and `capacity` is above the
+  /// present one.
+  unsafe fn grow_to<A: Allocator>(&mut self, alloc: &A, capacity: usize) -> Result<(), Refused> {
+    // SAFETY: The caller's.
+    match unsafe { block::grow(alloc, self.base, self.capacity, capacity) } {
+      Ok(base) => {
+        *self = Self { base, capacity };
+        Ok(())
+      }
+      Err(AllocError) => Err(match AllocLayout::array::<T>(capacity) {
+        Ok(layout) => Refused::Memory(layout),
+        Err(_) => Refused::Overflow,
+      }),
+    }
   }
 }
 
@@ -120,8 +169,7 @@ pub(super) const fn max_len<T>() -> usize {
 }
 
 // What an exact request's refusal stands for. Past isize::MAX bytes it is an
-// overflow; otherwise the allocator failed. alloc's TryReserveError::kind is
-// unstable, so the request is classified the way RawVec classifies it.
+// overflow; otherwise the allocator failed.
 pub(super) fn exact_error<T>(required: usize) -> TryReserveError {
   if required > max_len::<T>() {
     TryReserveError::CapacityOverflow
@@ -149,57 +197,79 @@ const fn min_non_zero_capacity<T>() -> usize {
   }
 }
 
-impl<T> Drop for Allocation<T> {
-  fn drop(&mut self) {
-    // SAFETY: Allocation owns the original std::vec::Vec allocation. Element destruction
-    // belongs to its windows; releasing a zero-length std::vec::Vec only frees memory.
-    unsafe { drop(StdVec::from_raw_parts(self.base.as_ptr(), 0, self.capacity)) };
-  }
-}
-
-// SAFETY: These fields describe an allocation and its destruction only frees
-// memory. Sharing this metadata never grants access to any element. Window's
-// disjoint ranges and its separate Send/Sync bounds govern all element access.
-unsafe impl<T> Send for Allocation<T> {}
-// SAFETY: See the Send implementation above.
-unsafe impl<T> Sync for Allocation<T> {}
-
-enum Buffer<T> {
+/// Where a window's elements lie.
+enum Buffer<T, A: Allocator> {
+  /// A buffer of this window alone. The allocator beside the window made it.
   Exclusive(Allocation<T>),
+  /// A buffer that windows share, in a block that holds a [`Shared`]. This window has one
+  /// reference to it.
   #[cfg(packvec_atomic)]
-  Shared(Arc<Allocation<T>>),
+  Shared(NonNull<WindowBlock<T, A>>),
+  /// Uses `A` where no buffer is shared. It has no value.
+  #[cfg(not(packvec_atomic))]
+  #[allow(dead_code, reason = "it has no value")]
+  Never(core::convert::Infallible, PhantomData<A>),
 }
 
-impl<T> Buffer<T> {
-  fn allocation(&self) -> &Allocation<T> {
-    match self {
-      Self::Exclusive(allocation) => allocation,
-      #[cfg(packvec_atomic)]
-      Self::Shared(allocation) => allocation,
+/// The buffer that windows share, in the block that held the first of them. Its allocator made the
+/// buffer and this block.
+///
+/// `allocation` changes only while one reference is left. A reference may cover `strong` alone, or
+/// be short: another holder may free the block while a `&self` to the count is live, which
+/// [`Count`] allows for the count field alone.
+#[cfg(packvec_atomic)]
+struct Shared<T, A: Allocator> {
+  strong: AtomicUsize,
+  allocation: Allocation<T>,
+  alloc: A,
+}
+
+#[cfg(packvec_atomic)]
+impl<T, A: Allocator> Shared<T, A> {
+  /// Gives one reference up. The last one frees the buffer and the block, through the allocator
+  /// inside, and drops that.
+  ///
+  /// # Safety
+  ///
+  /// `block` holds a `Shared`, and the caller owns one reference to it, which it does not use again.
+  #[inline]
+  unsafe fn release(block: NonNull<WindowBlock<T, A>>) {
+    let shared = block.as_ptr().cast::<Self>();
+    // SAFETY: The caller's reference keeps the block alive until `decrement` releases it. The borrow
+    // covers the count alone, as `Count` requires.
+    let last = unsafe {
+      let strong = &raw const (*shared).strong;
+      (*strong).decrement()
+    };
+    if last {
+      // SAFETY: That was the last reference, so nothing else uses the block or the buffer, and the
+      // allocator inside made both.
+      unsafe {
+        let (allocation, alloc) = Self::take(block);
+        allocation.free(&alloc);
+      }
     }
   }
 
-  fn exclusive(&mut self) -> Option<&mut Allocation<T>> {
-    match self {
-      Self::Exclusive(allocation) => Some(allocation),
-      #[cfg(packvec_atomic)]
-      Self::Shared(allocation) => Arc::get_mut(allocation),
-    }
-  }
-
-  #[cfg(packvec_atomic)]
-  fn share(&mut self) -> Self {
-    if let Self::Exclusive(allocation) = self {
-      // Allocation and the uniqueness check must finish while the original
-      // window still owns its live buffer. The swap and install cannot unwind.
-      let mut shared = Arc::new(Allocation::empty());
-      let slot = Arc::get_mut(&mut shared).expect("fresh shared allocation is unique");
-      mem::swap(allocation, slot);
-      *self = Self::Shared(shared);
-    }
-    match self {
-      Self::Shared(allocation) => Self::Shared(Arc::clone(allocation)),
-      Self::Exclusive(_) => unreachable!(),
+  /// Moves the buffer and the allocator that made it out of the block, and frees the block alone,
+  /// through that allocator.
+  ///
+  /// # Safety
+  ///
+  /// `block` holds a `Shared` that nothing else uses, and the caller does not use it again.
+  unsafe fn take(block: NonNull<WindowBlock<T, A>>) -> (Allocation<T>, A) {
+    let shared = block.as_ptr().cast::<Self>();
+    // SAFETY: The caller owns the block. Each field moves out once. The allocator, which made the
+    // block, is out of it before the block is freed.
+    unsafe {
+      let allocation = (&raw const (*shared).allocation).read();
+      let alloc = (&raw const (*shared).alloc).read();
+      drop(Memory::adopt(
+        block.cast(),
+        WindowBlock::<T, A>::LAYOUT,
+        &alloc,
+      ));
+      (allocation, alloc)
     }
   }
 }
@@ -207,32 +277,114 @@ impl<T> Buffer<T> {
 /// Owns initialized elements in `owned_start..end` and exclusive access to
 /// `owned_start..limit`. Advancing only changes `start`. Every live window of
 /// the same allocation has a disjoint range, including its writable spare space.
-pub(crate) struct Window<T> {
-  buffer: Buffer<T>,
+///
+/// It has no destructor. Whoever holds it holds its allocator beside it, and calls `release`: a
+/// mutable handle, or an [`OwnedWindow`]. That allocator is the `alloc` of each method here. It made
+/// an exclusive buffer, and makes the next one. A shared buffer has its own maker beside it.
+pub(crate) struct Window<T, A: Allocator> {
+  buffer: Buffer<T, A>,
   owned_start: usize,
   start: usize,
   end: usize,
   limit: usize,
   // Allocation's thread-safety is independent of T. This window owns actual T.
-  element: core::marker::PhantomData<T>,
+  element: PhantomData<T>,
 }
 
-impl<T> Window<T> {
-  pub(crate) fn from_vec(values: StdVec<T>) -> Self {
-    let end = values.len();
-    let limit = values.capacity();
+impl<T, A: Allocator> Window<T, A> {
+  // The window over a whole exclusive buffer whose first `end` elements are initialized.
+  fn over(allocation: Allocation<T>, end: usize) -> Self {
+    let limit = allocation.capacity;
     Self {
-      buffer: Buffer::Exclusive(Allocation::take(values)),
+      buffer: Buffer::Exclusive(allocation),
       owned_start: 0,
       start: 0,
       end,
       limit,
-      element: core::marker::PhantomData,
+      element: PhantomData,
+    }
+  }
+
+  /// The window of a vector, and the vector's allocator.
+  pub(super) fn from_vec(values: StdVec<T, A>) -> (Self, A) {
+    let (base, len, capacity, alloc) = values.into_raw_parts_with_allocator();
+    let allocation = Allocation {
+      // SAFETY: std::vec::Vec always provides a non-null, aligned pointer.
+      base: unsafe { NonNull::new_unchecked(base) },
+      capacity,
+    };
+    (Self::over(allocation, len), alloc)
+  }
+
+  fn allocation(&self) -> &Allocation<T> {
+    match &self.buffer {
+      Buffer::Exclusive(allocation) => allocation,
+      #[cfg(packvec_atomic)]
+      // SAFETY: This window's reference keeps the block alive for the borrow. The field changes only
+      // through `sole`, which borrows the last window mutably.
+      Buffer::Shared(block) => unsafe {
+        let allocation = &raw const (*block.as_ptr().cast::<Shared<T, A>>()).allocation;
+        &*allocation
+      },
+      #[cfg(not(packvec_atomic))]
+      Buffer::Never(never, _) => match *never {},
+    }
+  }
+
+  /// The buffer together with the allocator that made it, or `None` while a sibling lives. `alloc`
+  /// is the allocator beside this window.
+  ///
+  /// Everything that grows a buffer, or hands it over, asks this.
+  fn sole<'a>(&'a mut self, alloc: &'a A) -> Option<(&'a mut Allocation<T>, &'a A)> {
+    match &mut self.buffer {
+      Buffer::Exclusive(allocation) => Some((allocation, alloc)),
+      #[cfg(packvec_atomic)]
+      Buffer::Shared(block) => {
+        let shared = block.as_ptr().cast::<Shared<T, A>>();
+        // SAFETY: This window's reference keeps the block alive. The borrow covers the count alone.
+        let strong = unsafe {
+          let strong = &raw const (*shared).strong;
+          (*strong).get()
+        };
+        if strong != 1 {
+          return None;
+        }
+        // SAFETY: The one reference is this window's, which is borrowed mutably, and a new one comes
+        // only from the split of a window. The `Acquire` load came after the `Release` of each
+        // sibling that is gone, so what they did with the buffer happened before.
+        unsafe {
+          let allocation = &raw mut (*shared).allocation;
+          let alloc = &raw const (*shared).alloc;
+          Some((&mut *allocation, &*alloc))
+        }
+      }
+      #[cfg(not(packvec_atomic))]
+      Buffer::Never(never, _) => match *never {},
+    }
+  }
+
+  /// Drops the elements and gives the buffer up: an exclusive one is freed through `alloc`, and of
+  /// a shared one a reference is released. The buffer is given up also when a destructor unwinds.
+  ///
+  /// # Safety
+  ///
+  /// `alloc` is the allocator beside this window.
+  pub(super) unsafe fn release(self, alloc: &A) {
+    let elements =
+      ptr::slice_from_raw_parts_mut(self.ptr(self.owned_start), self.end - self.owned_start);
+    let _buffer = GiveUp {
+      buffer: ManuallyDrop::new(self.buffer),
+      alloc,
+    };
+    if mem::needs_drop::<T>() {
+      // SAFETY: This window owns exactly this initialized range, including consumed elements, and
+      // is gone. `_buffer` keeps the buffer until they are dropped.
+      unsafe { ptr::drop_in_place(elements) };
     }
   }
 
   fn ptr(&self, index: usize) -> *mut T {
-    self.buffer.allocation().base.as_ptr().wrapping_add(index)
+    self.allocation().base.as_ptr().wrapping_add(index)
   }
 
   pub(super) fn data_ptr(&self) -> *mut T {
@@ -247,7 +399,7 @@ impl<T> Window<T> {
     self.limit - self.start
   }
 
-  pub(crate) fn as_slice(&self) -> &[T] {
+  pub(super) fn as_slice(&self) -> &[T] {
     // SAFETY: The active range is initialized, and its owner is borrowed.
     unsafe { slice::from_raw_parts(self.ptr(self.start), self.len()) }
   }
@@ -285,14 +437,6 @@ impl<T> Window<T> {
     }
   }
 
-  #[cfg(packvec_atomic)]
-  pub(crate) fn keep_range(mut self, range: Range<usize>) -> Self {
-    assert!(range.start <= range.end && range.end <= self.len());
-    self.truncate(range.end);
-    self.advance(range.start);
-    self
-  }
-
   fn compact(&mut self, floor: usize, limit: usize) {
     let old = mem::replace(&mut self.owned_start, self.start);
     // SAFETY: The consumed prefix belongs only to us; marking it released
@@ -310,8 +454,8 @@ impl<T> Window<T> {
     self.limit = limit;
   }
 
-  pub(super) fn try_reclaim(&mut self, additional: usize) -> bool {
-    self.reclaim(additional, false)
+  pub(super) fn try_reclaim(&mut self, additional: usize, alloc: &A) -> bool {
+    self.reclaim(additional, false, alloc)
   }
 
   // Makes room in place where it can. An amortized reserve compacts only once
@@ -319,12 +463,12 @@ impl<T> Window<T> {
   // the move: sliding a full buffer forward one element at a time must not
   // move the whole active range at each append. An explicit try_reclaim can
   // always take that tradeoff.
-  fn reclaim(&mut self, additional: usize, amortized: bool) -> bool {
+  fn reclaim(&mut self, additional: usize, amortized: bool, alloc: &A) -> bool {
     if additional <= self.limit - self.end {
       return true;
     }
-    let (floor, limit) = match self.buffer.exclusive() {
-      Some(allocation) => (0, allocation.capacity),
+    let (floor, limit) = match self.sole(alloc) {
+      Some((allocation, _)) => (0, allocation.capacity),
       None => (self.owned_start, self.limit),
     };
     // A former sibling may have released the suffix. Reopen it in place.
@@ -340,169 +484,93 @@ impl<T> Window<T> {
     true
   }
 
+  /// Makes room for `additional` elements after the end.
+  ///
+  /// # Safety
+  ///
+  /// `alloc` is the allocator beside this window.
   #[track_caller]
-  pub(super) fn reserve(&mut self, additional: usize) {
-    if self.reclaim(additional, true) {
-      return;
-    }
-    let required = self
-      .len()
-      .checked_add(additional)
-      .expect("capacity overflow");
-    let max = if size_of::<T>() == 0 {
-      usize::MAX
-    } else {
-      isize::MAX as usize / size_of::<T>()
-    };
-    assert!(required <= max, "capacity overflow");
-    let (len, end) = (self.len(), self.end);
-    if let Some(allocation) = self.buffer.exclusive() {
-      if additional <= max - end {
-        // Preserve the cursor so the geometric growth leaves room after it.
-        allocation.grow(end, additional);
-        self.limit = allocation.capacity;
-        return;
-      }
-      // The offset would put a growth in place past the length limit
-      // (notably for a near-maximum ZST length). Grow, where the allocation
-      // cannot already hold the request, with the slots kept in place, and
-      // then compact. try_reserve takes the same steps, so that its refused
-      // growth leaves the window as it was.
-      if additional > allocation.capacity - len {
-        let capacity = allocation.grown_capacity(len, additional);
-        allocation.grow_to(end, capacity);
-      }
-      let capacity = allocation.capacity;
-      self.compact(0, capacity);
-    } else {
-      let capacity = grown_capacity::<T>(self.capacity(), required);
-      let mut values = StdVec::with_capacity(capacity);
-      self.move_visible(&mut values);
-      *self = Self::from_vec(values);
+  pub(super) unsafe fn reserve(&mut self, additional: usize, alloc: &A) {
+    // SAFETY: The caller's.
+    if let Err(refused) = unsafe { self.make_room(additional, alloc) } {
+      refused.end();
     }
   }
 
-  // reserve's twin: an error where reserve panics or the allocation fails, and
-  // on an error the window is as it was.
-  pub(super) fn try_reserve(&mut self, additional: usize) -> Result<(), TryReserveError> {
-    if self.reclaim(additional, true) {
+  /// `reserve`'s twin: an error where it panics or the memory is refused, and on an error the
+  /// window is as it was.
+  ///
+  /// # Safety
+  ///
+  /// As for `reserve`.
+  pub(super) unsafe fn try_reserve(
+    &mut self,
+    additional: usize,
+    alloc: &A,
+  ) -> Result<(), TryReserveError> {
+    // SAFETY: The caller's.
+    unsafe { self.make_room(additional, alloc) }.map_err(TryReserveError::from)
+  }
+
+  // Inlined into both forms, so that each has its own way out of a refusal and no value between.
+  //
+  // SAFETY: As for reserve.
+  #[inline(always)]
+  unsafe fn make_room(&mut self, additional: usize, alloc: &A) -> Result<(), Refused> {
+    if self.reclaim(additional, true, alloc) {
       return Ok(());
     }
     let max = max_len::<T>();
     let (len, end, visible) = (self.len(), self.end, self.capacity());
     let required = match len.checked_add(additional) {
       Some(required) if required <= max => required,
-      _ => return Err(TryReserveError::CapacityOverflow),
+      _ => return Err(Refused::Overflow),
     };
-    if let Some(allocation) = self.buffer.exclusive() {
+    if let Some((allocation, maker)) = self.sole(alloc) {
       if additional <= max - end {
-        allocation.try_grow(end, additional)?;
+        // Preserve the cursor so the geometric growth leaves room after it.
+        //
+        // SAFETY: `sole` lends the buffer with its maker, and `end + additional <= max`.
+        unsafe { allocation.grow(maker, end, additional) }?;
         self.limit = allocation.capacity;
         return Ok(());
       }
-      // As reserve: grow where the allocation cannot already hold the
-      // request, then compact. A refused growth leaves the window as it was.
+      // The offset would put a growth in place past the length limit
+      // (notably for a near-maximum ZST length). Grow, where the allocation
+      // cannot already hold the request, with the slots kept in place, and
+      // then compact. A refused growth leaves the window as it was.
       if additional > allocation.capacity - len {
         let capacity = allocation.grown_capacity(len, additional);
-        allocation.try_grow_to(end, capacity)?;
+        // SAFETY: As above. The buffer is too short for a length within the limit, so `T` has a
+        // size, and the capacity rises.
+        unsafe { allocation.grow_to(maker, capacity) }?;
       }
       let capacity = allocation.capacity;
       self.compact(0, capacity);
       return Ok(());
     }
-    // A shared allocation: the elements move to a new allocation of the
-    // capacity reserve makes. It is made first, so a refusal leaves this
-    // window as it was.
-    let capacity = grown_capacity::<T>(visible, required);
-    let mut values = StdVec::new();
-    values
-      .try_reserve_exact(capacity)
-      .map_err(|_| exact_error::<T>(capacity))?;
-    self.move_visible(&mut values);
-    *self = Self::from_vec(values);
+    // Past a live sibling: a new buffer. It is made first, so a refusal leaves this window as it
+    // was. Then the elements move and the new window is in place, so an unwind out of a skipped
+    // element's destructor, in `release`, meets a whole window.
+    let buffer = Allocation::make(alloc, grown_capacity::<T>(visible, required))?;
+    // SAFETY: The new buffer has room for `len` elements, and is `alloc`'s, as the old window's
+    // allocator is.
+    unsafe {
+      let mut old = ptr::read(self);
+      old.move_visible(&buffer);
+      ptr::write(self, Self::over(buffer, len));
+      old.release(alloc);
+    }
     Ok(())
   }
 
-  fn move_visible(&mut self, dst: &mut StdVec<T>) {
-    let len = self.len();
-    assert!(dst.is_empty() && dst.capacity() >= len);
-    // SAFETY: The fresh allocation cannot overlap our data. Transfer the
-    // active elements and remove them from our drop range before returning.
-    unsafe {
-      ptr::copy_nonoverlapping(self.ptr(self.start), dst.as_mut_ptr(), len);
-      dst.set_len(len);
-    }
-    self.end = self.start;
-  }
-
-  pub(crate) fn into_vec(mut self) -> StdVec<T> {
-    if self.buffer.exclusive().is_some() {
-      let capacity = self.buffer.allocation().capacity;
-      self.compact(0, capacity);
-      let len = mem::replace(&mut self.end, 0);
-      let allocation = mem::replace(self.buffer.exclusive().unwrap(), Allocation::empty());
-      // SAFETY: compact put the visible elements at the start of this exclusive
-      // allocation. Removing them from our drop range transfers them to std::vec::Vec.
-      unsafe { allocation.into_vec(len) }
-    } else {
-      let mut values = StdVec::with_capacity(self.len());
-      self.move_visible(&mut values);
-      values
-    }
-  }
-
-  // A complete initialized prefix can become a std::vec::Vec without moving anything.
-  // A former sibling may leave uninitialized slots before owned_start.
-  #[cfg(packvec_atomic)]
-  pub(super) fn take_vec_prefix(
-    &mut self,
-    fits: impl FnOnce(usize) -> bool,
-  ) -> Option<(StdVec<T>, usize)> {
-    if self.owned_start != 0 || !fits(self.end) {
-      return None;
-    }
-    let allocation = mem::replace(self.buffer.exclusive()?, Allocation::empty());
-    let start = mem::take(&mut self.start);
-    let end = mem::take(&mut self.end);
-    self.limit = 0;
-    // SAFETY: No other window can access the allocation. This window owned
-    // every initialized element in 0..end and now has an empty drop range.
-    Some((unsafe { allocation.into_vec(end) }, start))
-  }
-
-  #[track_caller]
-  pub(super) fn split_off(&mut self, at: usize) -> Self {
-    assert!(at <= self.capacity(), "split_off past capacity");
-    let boundary = self.start + at;
-
-    #[cfg(packvec_atomic)]
-    let right = Self {
-      buffer: self.buffer.share(),
-      owned_start: boundary,
-      start: boundary,
-      end: self.end.max(boundary),
-      limit: self.limit,
-      element: core::marker::PhantomData,
-    };
-    #[cfg(not(packvec_atomic))]
-    let right = {
-      // Without a thread-safe shared allocation owner, move just the suffix.
-      let len = self.end.saturating_sub(boundary);
-      let capacity = self.limit - boundary;
-      let mut values = StdVec::with_capacity(capacity);
-      // SAFETY: The fresh buffer cannot overlap. The two assignments below
-      // remove ownership of these same elements from the old window.
-      unsafe {
-        ptr::copy_nonoverlapping(self.ptr(boundary), values.as_mut_ptr(), len);
-        values.set_len(len);
-      }
-      let mut window = Self::from_vec(values);
-      window.limit = capacity;
-      window
-    };
-    self.end = self.end.min(boundary);
-    self.limit = boundary;
-    right
+  // Moves the visible elements to the start of `buffer`, and out of this window.
+  //
+  // SAFETY: `buffer` is another one, with room for them. The caller owns them there.
+  unsafe fn move_visible(&mut self, buffer: &Allocation<T>) {
+    let len = mem::replace(&mut self.end, self.start) - self.start;
+    // SAFETY: The caller's. The elements are out of this window's range from here on.
+    unsafe { ptr::copy_nonoverlapping(self.ptr(self.start), buffer.base.as_ptr(), len) };
   }
 
   #[cfg(packvec_atomic)]
@@ -511,7 +579,7 @@ impl<T> Window<T> {
       return false;
     };
     // Compare slot indices even for ZSTs, whose pointers are all equal.
-    if !Arc::ptr_eq(left, right)
+    if left != right
       || self.end != other.start
       || self.limit != other.owned_start
       || other.start != other.owned_start
@@ -527,11 +595,224 @@ impl<T> Window<T> {
   }
 }
 
-impl<T> Drop for Window<T> {
+#[cfg(packvec_atomic)]
+impl<T> Window<T, DefaultAlloc> {
+  // A complete initialized prefix can become a std::vec::Vec without moving anything.
+  // A former sibling may leave uninitialized slots before owned_start.
+  //
+  // The buffer that stays behind is empty, so the window is whole and frees nothing more than its
+  // blocks. The vector's allocator is the default one, of which every value is the same.
+  pub(super) fn take_vec_prefix(
+    &mut self,
+    fits: impl FnOnce(usize) -> bool,
+  ) -> Option<(StdVec<T>, usize)> {
+    if self.owned_start != 0 || !fits(self.end) {
+      return None;
+    }
+    let (allocation, _) = self.sole(&crate::layout::DEFAULT_ALLOC)?;
+    let allocation = mem::replace(allocation, Allocation::empty());
+    let start = mem::take(&mut self.start);
+    let end = mem::take(&mut self.end);
+    self.limit = 0;
+    // SAFETY: No other window can access the allocation. This window owned
+    // every initialized element in 0..end and now has an empty drop range.
+    let values = unsafe { allocation.into_vec(end, crate::layout::DEFAULT_ALLOC) };
+    Some((values, start))
+  }
+}
+
+// Gives a window's buffer up when it is dropped, also while an element's destructor unwinds.
+struct GiveUp<'a, T, A: Allocator> {
+  buffer: ManuallyDrop<Buffer<T, A>>,
+  alloc: &'a A,
+}
+
+impl<T, A: Allocator> Drop for GiveUp<'_, T, A> {
+  #[inline]
   fn drop(&mut self) {
-    // SAFETY: This window owns exactly this initialized range, including
-    // consumed elements. Its buffer field stays alive through element drops.
-    unsafe { self.drop_elements(self.owned_start..self.end) };
+    // SAFETY: The buffer moves out once, here.
+    match unsafe { ManuallyDrop::take(&mut self.buffer) } {
+      // SAFETY: `alloc`, which was beside the window, made an exclusive buffer.
+      Buffer::Exclusive(allocation) => unsafe { allocation.free(self.alloc) },
+      #[cfg(packvec_atomic)]
+      // SAFETY: The window had one reference, and is gone.
+      Buffer::Shared(block) => unsafe { Shared::release(block) },
+    }
+  }
+}
+
+/// What a mutable handle points to: a window, or, once that window has been split, the buffer it
+/// shares.
+///
+/// Both lie at the start of the block, and are reached by a cast of its pointer. A window block and
+/// the allocator that made it never part: the handle that points to the one holds the other.
+#[repr(C)]
+pub(crate) union WindowBlock<T, A: Allocator> {
+  window: ManuallyDrop<Window<T, A>>,
+  #[cfg(packvec_atomic)]
+  shared: ManuallyDrop<Shared<T, A>>,
+}
+
+const _: () = {
+  assert!(size_of::<WindowBlock<u8, DefaultAlloc>>() == 6 * size_of::<usize>());
+  assert!(align_of::<WindowBlock<u8, DefaultAlloc>>() == align_of::<usize>());
+};
+
+impl<T, A: Allocator> WindowBlock<T, A> {
+  pub(super) const LAYOUT: AllocLayout = AllocLayout::new::<Self>();
+
+  /// Memory for a block from `alloc`.
+  #[inline]
+  pub(super) fn reserve(alloc: &A) -> Result<Memory<'_, A>, Refused> {
+    Memory::allocate(alloc, Self::LAYOUT).map_err(|_| Refused::Memory(Self::LAYOUT))
+  }
+
+  /// Writes a window into a new block.
+  ///
+  /// # Safety
+  ///
+  /// `memory` was made with `LAYOUT`, and the caller owns it.
+  #[inline]
+  pub(super) unsafe fn fill(memory: NonNull<u8>, window: Window<T, A>) -> NonNull<Self> {
+    let block = memory.cast::<Self>();
+    // SAFETY: The caller's: fresh memory for a block, whose start is a window's place.
+    unsafe { block.as_ptr().cast::<Window<T, A>>().write(window) };
+    block
+  }
+
+  /// A new window over a new buffer with room for exactly `capacity` elements, of which the first
+  /// `len` are initialized by `fill`. Both blocks come from `alloc`.
+  ///
+  /// # Safety
+  ///
+  /// `fill` gets the start of the buffer. It initializes the first `len <= capacity` elements, which
+  /// then belong to the window, and does not unwind.
+  #[inline(always)]
+  pub(super) unsafe fn make(
+    alloc: &A,
+    capacity: usize,
+    len: usize,
+    fill: impl FnOnce(*mut T),
+  ) -> Result<NonNull<Self>, Refused> {
+    // `memory` frees the block if the buffer is refused. Nothing after the buffer can fail.
+    let memory = Self::reserve(alloc)?;
+    let buffer = Allocation::<T>::make(alloc, capacity)?;
+    fill(buffer.base.as_ptr());
+    // SAFETY: Fresh memory for a block.
+    Ok(unsafe { Self::fill(memory.into_ptr(), Window::over(buffer, len)) })
+  }
+
+  /// Releases the window and frees the block.
+  ///
+  /// # Safety
+  ///
+  /// `block` holds a window, `alloc` is the allocator beside it, and nothing uses the block again.
+  pub(super) unsafe fn free(block: NonNull<Self>, alloc: &A) {
+    // SAFETY: The caller's. The window moves out once. `_block` frees the block after the window is
+    // released, also when that unwinds.
+    unsafe {
+      let window = block.as_ptr().cast::<Window<T, A>>().read();
+      let _block = Memory::adopt(block.cast(), Self::LAYOUT, alloc);
+      window.release(alloc);
+    }
+  }
+
+  /// Moves the window out of its block, which is freed.
+  ///
+  /// # Safety
+  ///
+  /// `block` holds a window, `alloc` is the allocator beside it, and nothing uses the block again.
+  pub(super) unsafe fn take(block: NonNull<Self>, alloc: A) -> OwnedWindow<T, A> {
+    // SAFETY: The caller's. The window moves out once, before the block is freed by its maker.
+    let window = unsafe {
+      let window = block.as_ptr().cast::<Window<T, A>>().read();
+      drop(Memory::adopt(block.cast(), Self::LAYOUT, &alloc));
+      window
+    };
+    OwnedWindow { window, alloc }
+  }
+}
+
+/// A window outside any block, with its allocator. Dropping it releases the window.
+pub(crate) struct OwnedWindow<T, A: Allocator = DefaultAlloc> {
+  window: Window<T, A>,
+  alloc: A,
+}
+
+impl<T, A: Allocator> OwnedWindow<T, A> {
+  pub(crate) fn from_vec(values: StdVec<T, A>) -> Self {
+    let (window, alloc) = Window::from_vec(values);
+    Self { window, alloc }
+  }
+
+  pub(super) fn allocator(&self) -> &A {
+    &self.alloc
+  }
+
+  pub(super) fn into_parts(self) -> (Window<T, A>, A) {
+    let this = ManuallyDrop::new(self);
+    // SAFETY: Both fields move out once, and the destructor does not run.
+    unsafe { (ptr::read(&this.window), ptr::read(&this.alloc)) }
+  }
+
+  #[cfg(packvec_atomic)]
+  pub(crate) fn as_slice(&self) -> &[T] {
+    self.window.as_slice()
+  }
+
+  #[cfg(packvec_atomic)]
+  pub(crate) fn keep_range(&mut self, range: Range<usize>) {
+    assert!(range.start <= range.end && range.end <= self.window.len());
+    self.window.truncate(range.end);
+    self.window.advance(range.start);
+  }
+
+  /// The visible elements as a vector. A window that owns its buffer alone hands it over, with the
+  /// allocator that made it. While a sibling lives, the elements move into a new buffer from this
+  /// window's allocator.
+  pub(crate) fn into_vec(mut self) -> StdVec<T, A> {
+    if let Some((allocation, _)) = self.window.sole(&self.alloc) {
+      let capacity = allocation.capacity;
+      // This may unwind out of a skipped element, while `self` still owns the rest.
+      self.window.compact(0, capacity);
+      let (window, alloc) = self.into_parts();
+      // SAFETY: The window owns the whole buffer, and its elements lie at the start of it. An
+      // exclusive buffer was made by `alloc`. A shared one, whose last reference this is, was made by
+      // the allocator beside it. Then `alloc`, which is another one, is dropped.
+      return unsafe {
+        match window.buffer {
+          Buffer::Exclusive(allocation) => allocation.into_vec(window.end, alloc),
+          #[cfg(packvec_atomic)]
+          Buffer::Shared(block) => {
+            let (allocation, maker) = Shared::take(block);
+            allocation.into_vec(window.end, maker)
+          }
+        }
+      };
+    }
+    let len = self.window.len();
+    let buffer = match Allocation::make(&self.alloc, len) {
+      Ok(buffer) => buffer,
+      Err(refused) => refused.end(),
+    };
+    let (mut window, alloc) = self.into_parts();
+    // SAFETY: `alloc` made the new buffer, which has room for the elements. The vector owns them
+    // before the old window is released, where a skipped element's destructor may unwind. The
+    // vector's allocator is the one that was beside the window.
+    unsafe {
+      window.move_visible(&buffer);
+      let values = buffer.into_vec(len, alloc);
+      window.release(values.allocator());
+      values
+    }
+  }
+}
+
+impl<T, A: Allocator> Drop for OwnedWindow<T, A> {
+  fn drop(&mut self) {
+    // SAFETY: The window moves out once: it has no destructor of its own, and this one runs once.
+    // `alloc` is the allocator beside it, and is dropped after this returns or unwinds.
+    unsafe { ptr::read(&self.window).release(&self.alloc) };
   }
 }
 

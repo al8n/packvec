@@ -1,5 +1,5 @@
 #[cfg(any(feature = "std", feature = "alloc"))]
-use super::mutable::Window;
+use super::mutable::OwnedWindow;
 use super::{COMPACT_STATIC, EXTERNAL, ExternalPrefix, InlineSize, Layout};
 use crate::{Vec, VecMut};
 use core::{mem::ManuallyDrop, num::NonZeroU8, ops::Range, ptr, slice};
@@ -493,7 +493,7 @@ impl<T, S: InlineSize> Vec<T, S> {
       let (owner, data, len) = (prefix.owner, prefix.data, this.layout.external_len());
       // SAFETY: The reference is restored only if the take callback returns None.
       match unsafe { Self::take_external(owner, data, len, |ops| ops.into_mut) } {
-        Some(window) => Ok(VecMut::from_window(window)),
+        Some(window) => Ok(VecMut::from_owned(window)),
         None => Err(ManuallyDrop::into_inner(this)),
       }
     }
@@ -508,9 +508,9 @@ impl<T, S: InlineSize> Vec<T, S> {
   where
     T: Clone,
   {
-    self
-      .try_into_mut()
-      .unwrap_or_else(|shared| VecMut::from_window(Window::from_vec(shared.as_slice().to_vec())))
+    self.try_into_mut().unwrap_or_else(|shared| {
+      VecMut::from_owned(OwnedWindow::from_vec(shared.as_slice().to_vec()))
+    })
   }
 
   /// Moves the current window into a vector without cloning elements. An
@@ -1398,7 +1398,7 @@ impl<S: InlineSize> Vec<u8, S> {
     }
     match core::mem::take(self).try_into_mut() {
       // An external window thaws into a heap window: the takes of `take_external` and
-      // `take_two_word_mut` end in `VecMut::from_window`. The default budget holds every heap
+      // `take_two_word_mut` end in `VecMut::from_owned`. The default budget holds every heap
       // window.
       Ok(frame) => Some(match frame.try_into_budget::<crate::DefaultSize>() {
         Ok(frame) => frame,

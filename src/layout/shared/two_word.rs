@@ -1,5 +1,5 @@
 use super::vector::{self, AtomicPtr, VecHeader};
-use super::{HandleWord, InlineSize, Layout, Vec, VecMut, Window};
+use super::{HandleWord, InlineSize, Layout, OwnedWindow, Vec, VecMut};
 use core::{
   mem::{ManuallyDrop, MaybeUninit},
   num::NonZeroU8,
@@ -347,9 +347,9 @@ impl<T, S: InlineSize> Vec<T, S> {
     };
     let start = start(meta);
     let range = start..start + (meta & MAX_LEN);
-    Ok(VecMut::from_window(
-      Window::from_vec(original).keep_range(range),
-    ))
+    let mut window = OwnedWindow::from_vec(original);
+    window.keep_range(range);
+    Ok(VecMut::from_owned(window))
   }
 }
 

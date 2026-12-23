@@ -161,3 +161,28 @@ impl<A: Allocator> Drop for Memory<'_, A> {
     unsafe { self.alloc.deallocate(self.ptr, self.layout) };
   }
 }
+
+/// Grows the buffer at `base` from `old` to `new` elements, or makes it when `old` is zero. The
+/// first `old` elements are in the new buffer, which may be the old one, longer. A refusal, which a
+/// length past the limit of a layout is too, leaves the old buffer as it was.
+///
+/// # Safety
+///
+/// `T` has a size, and `new` is not zero and not below `old`. Where `old` is not zero, `alloc` made
+/// the buffer at `base`, or is that allocator moved or borrowed, for exactly `old` elements, and the
+/// caller owns it. After `Ok` the old buffer is gone.
+pub(crate) unsafe fn grow<T, A: Allocator>(
+  alloc: &A,
+  base: NonNull<T>,
+  old: usize,
+  new: usize,
+) -> Result<NonNull<T>, AllocError> {
+  let layout = AllocLayout::array::<T>(new).map_err(|_| AllocError)?;
+  if old == 0 {
+    return Memory::allocate(alloc, layout).map(|memory| memory.into_ptr().cast());
+  }
+  let old = AllocLayout::array::<T>(old).map_err(|_| AllocError)?;
+  // SAFETY: The caller's: `alloc` made the block at `base` with the layout `old`, and `layout`, of
+  // the same alignment, is not smaller.
+  unsafe { alloc.grow(base.cast(), old, layout) }.map(NonNull::cast)
+}
