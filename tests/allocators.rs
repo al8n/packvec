@@ -707,6 +707,56 @@ fn the_halves_of_a_split_on_two_threads() {
   }
 }
 
+/// Forwards to `System`, and counts its calls without a lock: a second thread that reached the same
+/// allocator would be a data race. A clone counts on its own.
+#[cfg(all(packvec_atomic, not(target_arch = "wasm32")))]
+#[derive(Default)]
+struct SendOnlyCounter(Cell<usize>);
+
+#[cfg(all(packvec_atomic, not(target_arch = "wasm32")))]
+impl Clone for SendOnlyCounter {
+  fn clone(&self) -> Self {
+    self.0.set(self.0.get() + 1);
+    Self::default()
+  }
+}
+
+#[cfg(all(packvec_atomic, not(target_arch = "wasm32")))]
+// SAFETY: `System` serves every call, for this allocator and its clones alike.
+unsafe impl Allocator for SendOnlyCounter {
+  fn allocate(
+    &self,
+    layout: std::alloc::Layout,
+  ) -> Result<std::ptr::NonNull<[u8]>, packvec::AllocError> {
+    self.0.set(self.0.get() + 1);
+    std::alloc::System.allocate(layout)
+  }
+  unsafe fn deallocate(&self, ptr: std::ptr::NonNull<u8>, layout: std::alloc::Layout) {
+    self.0.set(self.0.get() + 1);
+    // SAFETY: The caller's: `System` made the block.
+    unsafe { std::alloc::System.deallocate(ptr, layout) }
+  }
+}
+
+#[cfg(all(packvec_atomic, not(target_arch = "wasm32")))]
+#[test]
+fn the_halves_of_a_split_on_two_threads_over_an_allocator_that_is_not_sync() {
+  for _ in 0..if cfg!(miri) { 2 } else { 200 } {
+    let mut left = Boxes::with_capacity_in(8, SendOnlyCounter::default());
+    left.extend(boxes(0..4));
+    let right = left.split_off(2);
+    std::thread::scope(|scope| {
+      for mut half in [left, right] {
+        scope.spawn(move || {
+          half.extend(boxes(4..5));
+          half.reserve(20);
+          drop(half.split_to(1));
+        });
+      }
+    });
+  }
+}
+
 // ---- sizes and requests ----
 
 #[cfg(all(feature = "std", packvec_atomic, not(miri)))]
