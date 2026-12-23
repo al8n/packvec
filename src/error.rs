@@ -500,6 +500,8 @@ pub enum ByteOwnerErrorKind {
   LengthNotMultiple,
   /// The target handle budget is smaller than three machine words and cannot hold an owner.
   HandleTooSmall,
+  /// The allocator could not provide the memory for the owner.
+  AllocError,
 }
 
 #[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
@@ -516,6 +518,7 @@ impl fmt::Display for ByteOwnerErrorKind {
       Self::HandleTooSmall => {
         f.write_str("handle budget is smaller than three words and cannot hold an owner")
       }
+      Self::AllocError => fmt::Display::fmt(&TryReserveError::AllocError, f),
     }
   }
 }
@@ -723,7 +726,9 @@ impl<V> ConversionError<V> {
       refusal: Refusal::Memory(layout),
     }
   }
+}
 
+impl<V> ConversionError<V> {
   #[inline]
   pub(crate) fn map<W>(self, f: impl FnOnce(V) -> W) -> ConversionError<W> {
     ConversionError {
@@ -736,6 +741,7 @@ impl<V> ConversionError<V> {
   /// memory ends the process here, by `handle_alloc_error`, as in std.
   #[inline]
   pub(crate) fn unfit(self) -> V {
+    #[cfg(any(feature = "std", feature = "alloc"))]
     if let Refusal::Memory(layout) = self.refusal {
       std::alloc::handle_alloc_error(layout);
     }

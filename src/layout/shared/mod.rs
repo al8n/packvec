@@ -8,12 +8,8 @@ use crate::{
   error::{ConversionError, Refusal},
 };
 use core::{alloc::Allocator, mem::ManuallyDrop, num::NonZeroU8, ops::Range, ptr, slice};
-#[cfg(all(packvec_atomic, feature = "extra-platforms"))]
-pub(super) use portable_atomic_util::Arc;
 #[cfg(packvec_atomic)]
 use std::boxed::Box;
-#[cfg(all(packvec_atomic, not(feature = "extra-platforms")))]
-pub(super) use std::sync::Arc;
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::vec::Vec as StdVec;
 
@@ -40,6 +36,15 @@ type HandleWord = core::mem::MaybeUninit<[u8; size_of::<usize>()]>;
 // A handle that did not become a vector: the handle, why, and the allocator that was passed for it.
 #[cfg(any(feature = "std", feature = "alloc"))]
 type Untaken<T, S, A> = (Vec<T, S, A>, Refusal, A);
+
+/// Memory for elements that are about to be shared, and the place of their header where the elements
+/// have no bytes that could hold it. It owns nothing.
+#[cfg(packvec_atomic)]
+pub(crate) struct Room<T, A: Allocator> {
+  base: *mut T,
+  capacity: usize,
+  place: Option<vector::HeaderPlace<T, A>>,
+}
 
 // std::vec::Vec's accessors supply the raw parts independently of its private field
 // order. This record describes the initialized words of the resulting handle.
@@ -225,9 +230,9 @@ impl<T, S: InlineSize> Layout<T, S> {
           arc::retain::<T>(owner, data, len);
           return narrowed;
         }
-        return arc::managed_copy::<T>(owner, data, len);
+        return arc::managed_copy::<T, A>(owner, data, len);
       }
-      (owner::managed_operations::<T, A>(owner).clone)(owner);
+      owner::retain_managed(owner);
       owner
     }
   }
@@ -249,7 +254,7 @@ impl<T, S: InlineSize> Layout<T, S> {
         // SAFETY: The new managed owner retains the original Arc before this
         // handle relinquishes its reference. Its elements stay live throughout.
         unsafe {
-          let managed = arc::managed_copy::<T>(owner, data, len);
+          let managed = arc::managed_copy::<T, A>(owner, data, len);
           arc::release::<T>(owner, data, len);
           managed
         }
@@ -469,6 +474,31 @@ impl<T> Vec<T> {
   }
 }
 
+#[cfg(packvec_atomic)]
+impl<T, A: Allocator> Vec<T, crate::DefaultSize, A> {
+  /// Borrows an owner's slice without copying, as [`Vec::from_owner`] does, in a block from `alloc`.
+  /// The allocator lives in that block, and is dropped after the owner.
+  ///
+  /// # Panics
+  ///
+  /// Panics if the owner exposes more than `isize::MAX` elements. Refused memory ends the process.
+  /// [`Self::try_from_owner_in`] returns the owner in both cases.
+  #[track_caller]
+  pub fn from_owner_in<O>(owner: O, alloc: A) -> Self
+  where
+    T: Sync,
+    O: AsRef<[T]> + Send + 'static,
+  {
+    match Self::try_from_owner_in(owner, alloc) {
+      Ok(vector) => vector,
+      Err(error) => {
+        drop(error.unfit());
+        panic!("owner slice length exceeds isize::MAX")
+      }
+    }
+  }
+}
+
 impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
   /// Borrows the allocator in this handle's heap block.
   ///
@@ -500,8 +530,8 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
         // SAFETY: The acquired owner is a header, and this handle has a reference to it.
         return Some(unsafe { vector::VecHeader::<T, A>::allocator(owner) });
       }
-      // Any other owner is made under the default allocator alone.
-      Some(vector::unit_ref())
+      // SAFETY: Any other owner is a managed one, and this handle has a reference to it.
+      Some(unsafe { owner::managed_allocator::<T, A>(owner) })
     }
     #[cfg(not(packvec_atomic))]
     None
@@ -543,7 +573,7 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
     data: *const (),
     len: usize,
     select: impl FnOnce(&owner::StorageVtable<T, A>) -> owner::Take<R>,
-  ) -> Option<R> {
+  ) -> Result<R, Refusal> {
     // SAFETY: The caller transfers the reference corresponding to this table.
     let operation = select(unsafe { owner::operations::<T, A>(owner) });
     // SAFETY: The source's destructor is suppressed. Only a failing callback
@@ -630,7 +660,9 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
   ///
   /// Returns this handle as it was in a [`ConversionError`]:
   /// [`Unrepresentable`](crate::ConversionErrorKind::Unrepresentable) if its elements cannot be moved,
-  /// and [`AllocError`](crate::ConversionErrorKind::AllocError) if `alloc` refuses the buffer.
+  /// and [`AllocError`](crate::ConversionErrorKind::AllocError) if the memory for a new buffer is
+  /// refused. A frozen buffer asks its own allocator for one while a mutable sibling still shares the
+  /// memory.
   ///
   /// The error drops `alloc`. To keep an arena, pass `&arena`.
   #[cfg(any(feature = "std", feature = "alloc"))]
@@ -707,10 +739,10 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
       } else {
         // SAFETY: The descriptor is external, and only failure below reads the handle again.
         let values = unsafe { Self::take_backing_vec(&mut this) };
-        let Some(values) = values else {
-          return Err((ManuallyDrop::into_inner(this), Refusal::Shape, alloc));
-        };
-        values.into_raw_parts_with_allocator()
+        match values {
+          Ok(values) => values.into_raw_parts_with_allocator(),
+          Err(refusal) => return Err((ManuallyDrop::into_inner(this), refusal, alloc)),
+        }
       };
       // SAFETY: A full raw marker carries the original length and has matching
       // capacity. For other backings the recovered vector supplies all four parts.
@@ -778,11 +810,11 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
 
   /// # Safety
   ///
-  /// The caller must own a live external descriptor and may use it again only after `None`.
+  /// The caller must own a live external descriptor and may use it again only after an error.
   /// Success transfers ownership and unwinding may already have dropped elements.
   #[cfg(packvec_atomic)]
   #[inline(never)]
-  unsafe fn take_backing_vec(this: &mut ManuallyDrop<Self>) -> Option<StdVec<T, A>> {
+  unsafe fn take_backing_vec(this: &mut ManuallyDrop<Self>) -> Result<StdVec<T, A>, Refusal> {
     let owner = this.layout.external_prefix_mut().owner;
     let (data, len) = (this.layout.data(), this.layout.external_len());
     if owner.addr() & 1 == 0 && !vector::raw(owner) {
@@ -975,6 +1007,75 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
       len,
       NonZeroU8::new(EXTERNAL).unwrap(),
     ))
+  }
+
+  /// Memory from `alloc` for `len` elements and the header of a vector over them, by one request, or
+  /// why there is none. A handle of at least three words takes it, by `fill_room`.
+  #[cfg(packvec_atomic)]
+  pub(crate) fn reserve_room(len: usize, alloc: &A) -> Result<Room<T, A>, Refusal> {
+    let base = ptr::NonNull::dangling().as_ptr();
+    if size_of::<T>() == 0 {
+      // There is no buffer whose spare capacity could hold the header.
+      return match vector::reserve_header(base, len, usize::MAX, alloc) {
+        Ok(place) => Ok(Room {
+          base,
+          capacity: usize::MAX,
+          place: Some(place),
+        }),
+        Err(layout) => Err(Refusal::Memory(layout)),
+      };
+    }
+    let capacity = if len == 0 || vector::keeps_raw::<A>() {
+      len
+    } else {
+      len + header_room::<T, A>()
+    };
+    let mut room = Room {
+      base,
+      capacity,
+      place: None,
+    };
+    if capacity != 0 {
+      let layout = core::alloc::Layout::array::<T>(capacity).map_err(|_| Refusal::Shape)?;
+      match Memory::allocate(alloc, layout) {
+        Ok(memory) => room.base = memory.into_ptr().as_ptr().cast(),
+        Err(_) => return Err(Refusal::Memory(layout)),
+      }
+    }
+    Ok(room)
+  }
+
+  /// Moves `len` elements into a room that was reserved for them, and shares it. Nothing is refused
+  /// here.
+  ///
+  /// # Safety
+  ///
+  /// `reserve_room` made `room` for `len` elements with this `alloc`. The elements at `elements` are
+  /// initialized, and the caller gives them up. The budget holds an external descriptor, and `len` is
+  /// at most `isize::MAX`.
+  #[cfg(packvec_atomic)]
+  pub(crate) unsafe fn fill_room(room: Room<T, A>, elements: *const T, len: usize, alloc: A) -> Self
+  where
+    T: Send + Sync,
+  {
+    // SAFETY: The caller's. The room is new memory with `capacity` slots from `alloc`, or has none
+    // where it has no bytes.
+    let values = unsafe {
+      ptr::copy_nonoverlapping(elements, room.base, len);
+      StdVec::from_raw_parts_in(room.base, len, room.capacity, alloc)
+    };
+    if let Some(place) = room.place {
+      // SAFETY: The block was made for the header of this vector.
+      let (base, owner) = unsafe { vector::fill_header(values, place) };
+      return owner::external(owner::initial_data(base), owner, len);
+    }
+    match Self::try_from_shared_vec(values) {
+      Ok(vector) => vector,
+      Err(error) => {
+        drop(error.unfit());
+        unreachable!("the room holds the vector and its header")
+      }
+    }
   }
 
   #[cfg(packvec_atomic)]
@@ -1306,7 +1407,7 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
       unsafe { arc::retain::<T>(owner, self.layout.data(), self.layout.external_len()) };
     } else if owner != STATIC_OWNER {
       // SAFETY: The caller supplied a tagged pointer and excluded raw geometry.
-      unsafe { (owner::managed_operations::<T, A>(owner).clone)(owner) };
+      unsafe { owner::retain_managed(owner) };
     }
     // SAFETY: These owner slots are immutable. Compact descriptors fit in a
     // few words; wide descriptors only need the prefix, length and final word.
