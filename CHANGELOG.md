@@ -6,6 +6,8 @@ before 1.0, a minor bump (0.x to 0.y) signals a breaking change.
 New entries go under `## Unreleased`. A release renames that section to `## X.Y.Z (YYYY-MM-DD)` and
 opens a new, empty `## Unreleased` above it. `ci/changelog.sh` checks this structure on every pull
 request, and `release.yml` publishes the released section as the GitHub Release notes.
+- New feature `cower`: `Packed<S>`, a policy of `cower::Cow` whose owned half is the immutable
+  handle, `Utf8Vec<S>` for `str` and `Vec<T, S>` for `[T]`, and its storage `PackedRepr`.
 
 ## Unreleased
 

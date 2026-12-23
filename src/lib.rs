@@ -26,6 +26,8 @@ mod bytes_interop;
 #[cfg(feature = "bytes")]
 #[cfg_attr(docsrs, doc(cfg(feature = "bytes")))]
 pub mod compat;
+#[cfg(feature = "cower")]
+mod cower_interop;
 pub mod error;
 #[cfg(feature = "async-graphql")]
 mod graphql;
@@ -58,6 +60,9 @@ use core::{
   marker::PhantomData,
   ops::{Bound, Range, RangeBounds},
 };
+#[cfg(feature = "cower")]
+#[cfg_attr(docsrs, doc(cfg(feature = "cower")))]
+pub use cower_interop::{Packed, PackedRepr};
 pub use error::{
   ByteEditError, ConversionError, ConversionErrorKind, FromBytesError, FromUtf8Error,
   InvalidCharBoundary, InvalidIntegerLength, LengthMismatch, OutOfBounds, RangeOutOfBounds,
