@@ -24,10 +24,16 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   vector in `alloc`. `LocalThinVec` has both.
 - The crate root re-exports `Allocator` and `AllocError` from `core::alloc`, and, with `alloc` or
   `std`, `Global` from `std::alloc`.
+- `VecMut<T, S, A>`, and with it `VecMutN`, `BytesMut` and `BytesMutN`, takes an allocator `A`,
+  `std::alloc::Global` by default. The buffer holds it beside its `S` bytes, as `std::vec::Vec` does,
+  so one with a size makes the handle longer. `new_in`, `with_capacity_in`, `try_with_capacity_in`,
+  `try_copy_from_slice_in`, `zeroed_in` and `try_zeroed_in` take the allocator, and `allocator()`
+  borrows it. Heap storage goes back to the allocator that made it, also after a split. `clone` and
+  the splits ask for `A: Clone`, and nothing else does.
 - `ConversionError<V>` and `ConversionErrorKind`: a conversion that was not made gives the value back
-  and says why, `Unrepresentable` or `AllocError`. `try_from_vec` and `try_from_boxed_slice` of the
-  thin handles return it where they returned the bare value. `into_value()` gives what `Err` held
-  before.
+  and says why, `Unrepresentable` or `AllocError`. This breaks the error type of
+  `VecMut::try_from_vec`, and of `try_from_vec` and `try_from_boxed_slice` of the thin handles, which
+  returned the bare value. `into_value()` gives what `Err` held before.
 - With the `vitrina` feature, `Vec<T, S>`, `VecMut<T, S>`, `ThinVec<T>` and (with `alloc` or `std`)
   `LocalVec<T, S>` and `LocalThinVec<T>` implement `vitrina::Layer`, of the list kind, and
   `vitrina::Nested` over their elements, at every budget. The UTF-8 handles state no layer. The

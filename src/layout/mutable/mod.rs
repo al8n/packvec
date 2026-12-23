@@ -1893,5 +1893,71 @@ fn try_zeroed_window<A: Allocator>(alloc: &A, len: usize) -> Option<NonNull<Wind
   unsafe { WindowBlock::make(alloc, len, len, |data| ptr::write_bytes(data, 0, len)) }.ok()
 }
 
+/// A buffer crosses threads as its allocator does. Only the twin compiles.
+///
+/// ```
+/// fn is_send<T: Send>() {}
+/// is_send::<packvec::BytesMut<Allocator>>();
+///
+/// struct Allocator(core::marker::PhantomData<core::cell::Cell<u8>>);
+/// // SAFETY: It makes no block.
+/// unsafe impl core::alloc::Allocator for Allocator {
+///   fn allocate(
+///     &self,
+///     _: core::alloc::Layout,
+///   ) -> Result<core::ptr::NonNull<[u8]>, core::alloc::AllocError> {
+///     Err(core::alloc::AllocError)
+///   }
+///   unsafe fn deallocate(&self, _: core::ptr::NonNull<u8>, _: core::alloc::Layout) {}
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// fn is_sync<T: Sync>() {}
+/// is_sync::<packvec::BytesMut<Allocator>>();
+///
+/// struct Allocator(core::marker::PhantomData<core::cell::Cell<u8>>);
+/// // SAFETY: It makes no block.
+/// unsafe impl core::alloc::Allocator for Allocator {
+///   fn allocate(
+///     &self,
+///     _: core::alloc::Layout,
+///   ) -> Result<core::ptr::NonNull<[u8]>, core::alloc::AllocError> {
+///     Err(core::alloc::AllocError)
+///   }
+///   unsafe fn deallocate(&self, _: core::ptr::NonNull<u8>, _: core::alloc::Layout) {}
+/// }
+/// ```
+///
+/// A handle is covariant in its allocator, so a buffer whose allocator was coerced to a shorter
+/// lifetime must not give the longer one back through a clone. No block stores a function typed by
+/// an allocator that would. Only the twin compiles.
+///
+/// ```
+/// use packvec::{Allocator, BytesMut};
+///
+/// fn shorter<'l: 's, 's, A>(buffer: BytesMut<&'l A>) -> &'s A
+/// where
+///   A: Allocator,
+/// {
+///   let mut buffer: BytesMut<&'s A> = buffer;
+///   *buffer.split_off(0).allocator()
+/// }
+/// ```
+///
+/// ```compile_fail
+/// use packvec::{Allocator, BytesMut};
+///
+/// fn longer<'l: 's, 's, A>(buffer: BytesMut<&'l A>) -> &'l A
+/// where
+///   A: Allocator,
+/// {
+///   let mut buffer: BytesMut<&'s A> = buffer;
+///   *buffer.split_off(0).allocator()
+/// }
+/// ```
+#[cfg(doctest)]
+mod must_not_compile {}
+
 #[cfg(all(test, packvec_atomic))]
 mod tests;

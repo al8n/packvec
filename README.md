@@ -28,7 +28,8 @@ can also borrow static data or share owned data (a `std::vec::Vec`, `Box<[T]>`,
 `alloc` a `VecMut` can hold a growable vector-backed window.
 
 For a positive [`typenum`](https://docs.rs/typenum) size `S`, the handle is exactly `S` bytes, cursor
-included, and so is its `Option`. The default is four machine words, the size
+included, and so is its `Option`. A `VecMut` holds its allocator beside them, which takes no room
+unless it has a size. The default is four machine words, the size
 of `bytes::Bytes` (16 bytes on 32-bit targets, 32 on 64-bit). `U0` keeps that
 size and disables inline elements. The inline operations need only `core`.
 
