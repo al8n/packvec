@@ -97,6 +97,8 @@ use crate::{
   Bytes, BytesMut,
   error::{TryCopyToBytesError, TryGetError, TryPutError},
 };
+#[cfg(any(feature = "std", feature = "alloc"))]
+use core::alloc::Allocator;
 #[cfg(feature = "std")]
 use std::io::IoSlice;
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -305,7 +307,7 @@ pub(crate) fn stalled_copy(requested: usize, available: usize) -> TryCopyToBytes
 // that bound.
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[inline]
-fn reserve_std_vec(vec: &mut StdVec<u8>, additional: usize) {
+fn reserve_std_vec<A: Allocator>(vec: &mut StdVec<u8, A>, additional: usize) {
   if additional > vec.capacity() - vec.len() {
     grow_std_vec(vec, additional);
   }
@@ -314,7 +316,7 @@ fn reserve_std_vec(vec: &mut StdVec<u8>, additional: usize) {
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cold]
 #[inline(never)]
-fn grow_std_vec(vec: &mut StdVec<u8>, additional: usize) {
+fn grow_std_vec<A: Allocator>(vec: &mut StdVec<u8, A>, additional: usize) {
   if doubling_passes(vec.capacity(), isize::MAX as usize) {
     vec.reserve_exact(additional);
   } else {
