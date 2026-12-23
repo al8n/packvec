@@ -908,7 +908,8 @@ impl WasmUtf8BytesMut {
     let current = core::mem::take(&mut self.inner);
     match current.try_freeze() {
       Ok(frozen) => Ok(WasmUtf8Bytes::from_inner(frozen)),
-      Err(restored) => {
+      Err(error) => {
+        let restored = error.unfit();
         let requested = restored.len();
         self.inner = restored;
         Err(JsError::from(TryPutError {

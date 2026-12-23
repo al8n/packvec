@@ -615,13 +615,16 @@ impl PyUtf8BytesMut {
       let taken = core::mem::take(&mut self.inner);
       match taken.try_freeze() {
         Ok(frozen) => Ok(PySharedUtf8Bytes::new(frozen)),
-        Err(unfrozen) => match Utf8Bytes::try_copy_from_str(unfrozen.as_str()) {
-          Ok(copied) => Ok(PySharedUtf8Bytes::new(copied)),
-          Err(err) => {
-            self.inner = unfrozen;
-            Err(err.into())
+        Err(error) => {
+          let unfrozen = error.unfit();
+          match Utf8Bytes::try_copy_from_str(unfrozen.as_str()) {
+            Ok(copied) => Ok(PySharedUtf8Bytes::new(copied)),
+            Err(err) => {
+              self.inner = unfrozen;
+              Err(err.into())
+            }
           }
-        },
+        }
       }
     })
   }

@@ -58,9 +58,10 @@ impl<S: WritableSize<u8>> BorshDeserialize for Vec<u8, S> {
     let len = length(reader, Self::copy_limit())?;
     // A buffer within the limit freezes: from inline storage where it fits there, and otherwise,
     // where shared ownership makes the limit longer, from a heap window that it owns alone.
-    read::<R, S>(reader, len)?
-      .try_freeze()
-      .map_err(|_| too_long())
+    read::<R, S>(reader, len)?.try_freeze().map_err(|error| {
+      error.unfit();
+      too_long()
+    })
   }
 }
 
@@ -162,7 +163,10 @@ impl<S: WritableSize<u8>> BorshDeserialize for Utf8Vec<S> {
     let len = length(reader, Self::copy_limit())?;
     let bytes = read::<R, S>(reader, len)?;
     let utf8 = Utf8VecMut::from_utf8(bytes).map_err(|_| too_long())?;
-    utf8.try_freeze().map_err(|_| too_long())
+    utf8.try_freeze().map_err(|error| {
+      error.unfit();
+      too_long()
+    })
   }
 }
 

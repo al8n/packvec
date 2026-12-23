@@ -255,7 +255,7 @@ bounded by its inline capacity, and `try_from_slice` never spills.
 - `try_unsplit` rejoins adjacent shared windows without moving elements and
   returns the other window on failure; `unsplit` may move elements and grow.
 - `try_freeze` turns a window into a `Vec` without copying and returns the
-  original on failure; `freeze` panics instead. `try_freeze_shared` accepts any
+  original in a `ConversionError`; `freeze` panics instead. `try_freeze_shared` accepts any
   `Send + Sync` element at any budget. `into_vec` reuses a unique allocation.
 
 ```rust,ignore

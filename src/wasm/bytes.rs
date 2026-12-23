@@ -1060,7 +1060,8 @@ impl WasmBytesMut {
     let current = core::mem::take(&mut self.inner);
     match current.try_freeze() {
       Ok(frozen) => Ok(WasmBytes::from_inner(frozen)),
-      Err(restored) => {
+      Err(error) => {
+        let restored = error.unfit();
         let requested = restored.len();
         self.inner = restored;
         Err(JsError::from(TryPutError {

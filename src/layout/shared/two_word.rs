@@ -1,11 +1,11 @@
-use super::vector::{self, AtomicPtr, Parts, VecHeader};
+use super::vector::{self, AtomicPtr, HeaderPlace, Parts, VecHeader};
 use super::{HandleWord, InlineSize, Layout, OwnedWindow, Untaken, Vec, VecMut};
 use crate::{
   error::{ConversionError, Refusal},
-  layout::mutable::Thaw,
+  layout::mutable::{Prefix, Thaw},
 };
 use core::{
-  alloc::Allocator,
+  alloc::{Allocator, Layout as AllocLayout},
   mem::{ManuallyDrop, MaybeUninit},
   num::NonZeroU8,
   ops::Range,
@@ -298,6 +298,49 @@ impl<T, S: InlineSize> Layout<T, S> {
     // A window starts `start(meta)` elements into the vector, and a full tag over a header, left
     // by a share that has since been dropped, starts at zero.
     (base.wrapping_add(start(meta)), state.cast_const(), len)
+  }
+}
+
+// Freezing a buffer that a two-word handle takes over. The header comes first, while the buffer is
+// whole, and after it nothing fails.
+impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
+  /// The place for the header that a handle over `prefix` needs, or `None` where its two words hold
+  /// all of it. A block for the header comes from the buffer's own maker, and is the caller's.
+  pub(crate) fn reserve_prefix(
+    prefix: &Prefix<'_, T, A>,
+  ) -> Result<Option<HeaderPlace<T, A>>, AllocLayout> {
+    let exact = prefix.capacity == prefix.len && prefix.start == 0;
+    // Without memory there is nothing to keep, and so nothing for a header to own.
+    if prefix.capacity == 0 || (exact && vector::keeps_raw::<A>()) {
+      return Ok(None);
+    }
+    vector::reserve_header(prefix.base, prefix.len, prefix.capacity, prefix.maker).map(Some)
+  }
+
+  /// A handle over `values` from `start` on.
+  ///
+  /// # Safety
+  ///
+  /// `values` is the vector of the [`Prefix`] for which `reserve_prefix` answered `place`, with that
+  /// prefix's `start`, and `Layout::fits_two_word_vec` holds for its length.
+  pub(crate) unsafe fn from_prefix(
+    values: StdVec<T, A>,
+    start: usize,
+    place: Option<HeaderPlace<T, A>>,
+  ) -> Self {
+    let Some(place) = place else {
+      return match Layout::two_word_vec::<false, A>(values) {
+        Ok(layout) => Self::from_layout(layout),
+        Err(_) => unreachable!("this vector needs no header"),
+      };
+    };
+    let len = values.len();
+    // SAFETY: The caller's.
+    let (_, header) = unsafe { vector::fill_header(values, place) };
+    Self::from_layout(Layout::two_words(
+      header.cast_mut(),
+      window(start, len - start),
+    ))
   }
 }
 
@@ -863,10 +906,10 @@ mod tests {
       assert_eq!(frozen.as_slice()[0], b'*');
       let mut mutable = frozen.try_into_mut().ok().unwrap();
       let suffix = mutable.split_off(2);
-      let mut mutable = mutable.try_freeze().err().unwrap();
+      let mut mutable = mutable.try_freeze().err().unwrap().into_value();
       assert_eq!(mutable.as_slice().as_ptr(), base.wrapping_add(offset));
       mutable.as_mut_slice()[1] = b'!';
-      let suffix = suffix.try_freeze().err().unwrap();
+      let suffix = suffix.try_freeze().err().unwrap().into_value();
       assert_eq!(suffix.as_slice().as_ptr(), base.wrapping_add(offset + 2));
       drop(suffix);
       let frozen = mutable.try_freeze().ok().unwrap();
@@ -879,7 +922,7 @@ mod tests {
     let tail = head.split_off(2);
     let tail_base = tail.as_slice().as_ptr();
     drop(head);
-    let tail = tail.try_freeze().err().unwrap();
+    let tail = tail.try_freeze().err().unwrap().into_value();
     assert_eq!(tail.as_slice().as_ptr(), tail_base);
   }
 

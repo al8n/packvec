@@ -128,9 +128,9 @@ impl<'de, S: WritableSize<u8>> Visitor<'de> for BytesVisitor<S> {
     let limit = Vec::<u8, S>::copy_limit();
     // A buffer within the limit freezes: from inline storage where it fits there, and otherwise,
     // where shared ownership makes the limit longer, from a heap window that it owns alone.
-    collect::<A, S>(seq, limit)?.try_freeze().map_err(|buffer| {
+    collect::<A, S>(seq, limit)?.try_freeze().map_err(|error| {
       A::Error::custom(TryPutError {
-        requested: buffer.len(),
+        requested: error.unfit().len(),
         available: limit,
       })
     })

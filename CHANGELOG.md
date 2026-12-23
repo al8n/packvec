@@ -36,7 +36,14 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   `A: Clone`. A handle that is inline, static or empty has no block and no allocator. New are
   `new_in`, `from_static_in`, `try_from_static_in`, `copy_from_slice_in`, `try_copy_from_slice_in`,
   `try_into_mut_in`, `into_mut_in`, `try_into_vec_in`, `into_vec_in`, and `allocator()`, an `Option`.
-  Owners, `Arc`s and frozen buffers stay with the default allocator.
+- `freeze`, `try_freeze`, `try_freeze_shared` and `From<VecMut<u8, S, A>>` for `Vec<u8, S, A>` work
+  over every allocator. A frozen heap buffer keeps its allocator, and thaws with it. Freezing an
+  inline buffer drops the allocator, since the handle has no block to keep it in.
+- `from_owner_in`, `try_from_owner_in`, `try_from_bytemuck_owner_in` and `try_from_zerocopy_owner_in`
+  keep an owner in a block from the allocator that is passed. `ByteOwnerErrorKind` gains
+  `AllocError`, which the forms without an allocator return as well.
+- `try_freeze` and `try_freeze_shared` of `VecMut` and `Utf8VecMut` return a `ConversionError`. **This
+  breaks code that used the buffer in `Err`:** `into_value()` gives it.
 - `ConversionError<V>` and `ConversionErrorKind`: a conversion that was not made gives the value back
   and says why, `Unrepresentable` or `AllocError`. This breaks the error type of
   `VecMut::try_from_vec`, of `try_from_vec` and `try_from_boxed_slice` of the thin handles, and of

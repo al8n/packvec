@@ -768,13 +768,16 @@ impl PyBytesMut {
       let taken = core::mem::take(&mut self.inner);
       match taken.try_freeze() {
         Ok(frozen) => Ok(PySharedBytes::new(frozen)),
-        Err(unfrozen) => match Bytes::try_copy_from_slice(unfrozen.as_slice()) {
-          Ok(copied) => Ok(PySharedBytes::new(copied)),
-          Err(err) => {
-            self.inner = unfrozen;
-            Err(err.into())
+        Err(error) => {
+          let unfrozen = error.unfit();
+          match Bytes::try_copy_from_slice(unfrozen.as_slice()) {
+            Ok(copied) => Ok(PySharedBytes::new(copied)),
+            Err(err) => {
+              self.inner = unfrozen;
+              Err(err.into())
+            }
           }
-        },
+        }
       }
     })
   }

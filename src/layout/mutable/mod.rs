@@ -1,11 +1,13 @@
 use super::{DEFAULT_ALLOC, DefaultAlloc, InlineSize, Layout};
+#[cfg(any(feature = "std", feature = "alloc"))]
+use crate::block::Memory;
 use crate::{
   Vec, VecMut,
-  error::{ByteEditError, OutOfBounds, TryPutError, TryReserveError, Utf8FormatError},
+  error::{
+    ByteEditError, ConversionError, OutOfBounds, TryPutError, TryReserveError, Utf8FormatError,
+  },
   try_checked_range,
 };
-#[cfg(any(feature = "std", feature = "alloc"))]
-use crate::{block::Memory, error::ConversionError};
 #[cfg(any(feature = "std", feature = "alloc"))]
 use core::mem::ManuallyDrop;
 use core::{
@@ -24,8 +26,12 @@ use std::vec::Vec as StdVec;
 mod window;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub(crate) use window::OwnedWindow;
+#[cfg(packvec_atomic)]
+pub(crate) use window::Prefix;
 #[cfg(any(feature = "std", feature = "alloc"))]
-use window::{Refused, Window, WindowBlock};
+pub(crate) use window::Window;
+#[cfg(any(feature = "std", feature = "alloc"))]
+use window::{Refused, WindowBlock};
 
 // The pointer occupies a whole, aligned word in the payload. Its provenance
 // never overlaps the tag. The one-word handle therefore stays inline-only.
@@ -1441,9 +1447,12 @@ impl<T, S: InlineSize, A: Allocator + Clone> VecMut<T, S, A> {
   }
 }
 
-// Freezing, on the default allocator.
-impl<T, S: InlineSize> VecMut<T, S> {
-  fn freeze_inline(mut self) -> Vec<T, S>
+// Freezing.
+//
+// An immutable handle holds no allocator: it lies in the handle's heap block. So an inline buffer drops
+// its allocator here, and a heap window takes it along.
+impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
+  fn freeze_inline(mut self) -> Vec<T, S, A>
   where
     S: WritableSize<T>,
   {
@@ -1463,8 +1472,21 @@ impl<T, S: InlineSize> VecMut<T, S> {
   /// that already relinquished its prefix is returned intact, as is any
   /// window outside the immutable descriptor's limits. Positive budgets
   /// require the current element type to be `Copy`.
+  ///
+  /// A heap window keeps its allocator, which moves into the handle's heap block. That block is one
+  /// request to it, and the window's own block is given back. A two-word handle asks for a block only
+  /// if the buffer's spare capacity cannot hold it, and it asks the allocator that made the buffer.
+  /// **An inline buffer has no block, so freezing it drops its allocator: an arena that the buffer owns
+  /// is gone if the elements were few.** A buffer in a thread's own arena freezes on that thread, and
+  /// the handle stays there.
+  ///
+  /// # Errors
+  ///
+  /// Returns this buffer as it was in a [`ConversionError`]:
+  /// [`Unrepresentable`](crate::ConversionErrorKind::Unrepresentable) if the handle cannot hold the
+  /// window, and [`AllocError`](crate::ConversionErrorKind::AllocError) if the block is refused.
   #[cfg(packvec_atomic)]
-  pub fn try_freeze(self) -> Result<Vec<T, S>, Self>
+  pub fn try_freeze(self) -> Result<Vec<T, S, A>, ConversionError<Self>>
   where
     S: WritableSize<T>,
     T: Send + Sync,
@@ -1482,83 +1504,142 @@ impl<T, S: InlineSize> VecMut<T, S> {
   /// A two-word handle can freeze a unique heap allocation when its initialized
   /// elements begin at the allocation base and their count fits the two-word
   /// vector descriptor. The visible window can start within that prefix.
+  ///
+  /// A heap window keeps its allocator, as in [`Self::try_freeze`]. Inline elements move into memory
+  /// from this buffer's allocator, by one request, and the allocator goes with them. An empty inline
+  /// buffer has none to move, and drops its allocator.
+  ///
+  /// # Errors
+  ///
+  /// Returns this buffer as it was in a [`ConversionError`], as [`Self::try_freeze`] does.
   #[cfg(packvec_atomic)]
-  pub fn try_freeze_shared(mut self) -> Result<Vec<T, S>, Self>
+  pub fn try_freeze_shared(self) -> Result<Vec<T, S, A>, ConversionError<Self>>
   where
     T: Send + Sync,
   {
     if Layout::<T, S>::TWO_WORD_VEC {
-      let Some((values, start)) = self
-        .window_mut()
-        .and_then(|window| window.take_vec_prefix(Layout::<T, S>::fits_two_word_vec))
-      else {
-        return Err(self);
-      };
-      let mut frozen = Vec::try_from_shared_vec(values).unwrap_or_else(|error| {
-        drop(error.unfit());
-        unreachable!("the original vector fits in the two-word handle")
-      });
-      frozen.advance(start);
-      return Ok(frozen);
+      return self.freeze_prefix();
     }
     if !Layout::<T, S>::FITS_EXTERNAL || self.len() > isize::MAX as usize {
-      return Err(self);
+      return Err(ConversionError::unrepresentable(self));
     }
-    let window = match self.into_window() {
-      Ok(window) => window,
-      Err(this) => OwnedWindow::from_vec(this.into_vec()),
+    let Some(block) = self.storage.layout().block_ptr::<A>() else {
+      return self.share_inline();
     };
-    Vec::try_from_window(window).map_err(Self::from_owned)
+    let memory = match Vec::<T, S, A>::reserve_frozen(self.allocator()) {
+      Ok(memory) => memory,
+      Err(layout) => return Err(ConversionError::refused(self, layout)),
+    };
+    let (_, alloc) = self.storage.into_parts();
+    // SAFETY: The handle, which owned the window's block alone, is gone, and `alloc` was beside the
+    // window. The same allocator made `memory`. The budget and the length are checked above.
+    Ok(unsafe {
+      let (window, alloc) = WindowBlock::take(block, alloc).into_parts();
+      Vec::from_frozen(memory, window, alloc)
+    })
   }
 
-  /// Freezes an inline view. Without a shared allocation owner, heap windows
-  /// are returned intact.
+  // A two-word handle takes the whole buffer over, as a vector, so it needs one that no sibling shares
+  // and that is initialized from its start. The header comes from the allocator that made the buffer,
+  // which after a split is not the one beside the window.
+  #[cfg(packvec_atomic)]
+  fn freeze_prefix(mut self) -> Result<Vec<T, S, A>, ConversionError<Self>> {
+    let prefix = self
+      .heap_mut()
+      .and_then(|(window, alloc)| window.prefix(alloc));
+    let (start, place) = match prefix {
+      Some(prefix) if Layout::<T, S>::fits_two_word_vec(prefix.len) => {
+        (prefix.start, Vec::<T, S, A>::reserve_prefix(&prefix))
+      }
+      _ => return Err(ConversionError::unrepresentable(self)),
+    };
+    let place = match place {
+      Ok(place) => place,
+      Err(layout) => return Err(ConversionError::refused(self, layout)),
+    };
+    let Ok(window) = self.into_window() else {
+      unreachable!("the buffer has a heap window")
+    };
+    // SAFETY: `prefix` answered for this window, `place` was reserved for it, and its length fits.
+    // Nothing has come between.
+    Ok(unsafe { Vec::from_prefix(window.hand_over(), start, place) })
+  }
+
+  // The elements of an inline buffer move into shared memory, which is reserved first, by one request.
+  #[cfg(packvec_atomic)]
+  fn share_inline(self) -> Result<Vec<T, S, A>, ConversionError<Self>>
+  where
+    T: Send + Sync,
+  {
+    let len = self.len();
+    let room = match Vec::<T, S, A>::reserve_room(len, self.allocator()) {
+      Ok(room) => room,
+      Err(refusal) => return Err(ConversionError::new(self, refusal)),
+    };
+    let (mut layout, alloc) = self.storage.into_parts();
+    let start = layout.writable_range().start;
+    // SAFETY: The room was made for these elements by this allocator. They are initialized, and the
+    // handle that held them is gone: an inline layout drops no elements. The caller has checked the
+    // budget and the length.
+    Ok(unsafe { Vec::fill_room(room, layout.inline_ptr(start), len, alloc) })
+  }
+
+  /// Freezes an inline view, whose allocator is dropped. Without a shared allocation owner, heap
+  /// windows are returned intact in a [`ConversionError`].
   #[cfg(not(packvec_atomic))]
-  pub fn try_freeze(self) -> Result<Vec<T, S>, Self>
+  pub fn try_freeze(self) -> Result<Vec<T, S, A>, ConversionError<Self>>
   where
     S: WritableSize<T>,
   {
     #[cfg(any(feature = "std", feature = "alloc"))]
     if self.window().is_some() {
-      return Err(self);
+      return Err(ConversionError::unrepresentable(self));
     }
     Ok(self.freeze_inline())
   }
 
   /// Freezes this view, preserving the allocation for heap elements.
   ///
+  /// A heap window keeps its allocator, in the handle's heap block. **An inline buffer has no block, so
+  /// freezing it drops its allocator: an arena that the buffer owns is gone if the elements were few.**
+  /// A buffer in a thread's own arena freezes on that thread, and the handle stays there.
+  ///
   /// # Panics
   ///
   /// Panics when [`Self::try_freeze`] cannot represent the view. This includes
   /// a two-word heap window with live mutable siblings or a relinquished prefix.
+  /// Refused memory ends the process.
   #[cfg(packvec_atomic)]
   #[track_caller]
-  pub fn freeze(self) -> Vec<T, S>
+  pub fn freeze(self) -> Vec<T, S, A>
   where
     S: WritableSize<T>,
     T: Send + Sync,
   {
-    self
-      .try_freeze()
-      .ok()
-      .expect("heap window cannot fit immutable handle")
+    match self.try_freeze() {
+      Ok(frozen) => frozen,
+      Err(error) => {
+        drop(error.unfit());
+        panic!("heap window cannot fit immutable handle")
+      }
+    }
   }
 
-  /// Freezes an inline view.
+  /// Freezes an inline view, whose allocator is dropped.
   ///
   /// # Panics
   ///
   /// Panics if the view uses a heap allocation on a target without shared ownership.
   #[cfg(not(packvec_atomic))]
   #[track_caller]
-  pub fn freeze(self) -> Vec<T, S>
+  pub fn freeze(self) -> Vec<T, S, A>
   where
     S: WritableSize<T>,
   {
-    self
-      .try_freeze()
-      .ok()
-      .expect("heap freezing requires shared allocation support")
+    match self.try_freeze() {
+      Ok(frozen) => frozen,
+      Err(_) => panic!("heap freezing requires shared allocation support"),
+    }
   }
 }
 

@@ -400,10 +400,14 @@ impl From<String> for Vec<u8> {
 /// const TWO_WORDS: usize = 2 * size_of::<usize>();
 /// let frozen = BytesN::<TWO_WORDS>::from(BytesMutN::<TWO_WORDS>::new());
 /// ```
-impl<S: WritableSize<u8> + class::InfallibleFreeze> From<VecMut<u8, S>> for Vec<u8, S> {
+///
+/// A heap window keeps its allocator, and an inline buffer drops it, as in [`VecMut::freeze`].
+impl<S: WritableSize<u8> + class::InfallibleFreeze, A: Allocator> From<VecMut<u8, S, A>>
+  for Vec<u8, S, A>
+{
   #[inline]
   #[track_caller]
-  fn from(buffer: VecMut<u8, S>) -> Self {
+  fn from(buffer: VecMut<u8, S, A>) -> Self {
     buffer.freeze()
   }
 }

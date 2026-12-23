@@ -22,8 +22,8 @@ use crate::{
   AssocInlineSize, ByteEditError, DefaultSize, InlineSize, OutOfBounds, TryPutError,
   TryReserveError, VecMut, WritableSize,
   error::{
-    FromBytesError, FromUtf8Error, InvalidCharBoundary, Utf8EditError, Utf8FormatError,
-    Utf8IndexError,
+    ConversionError, FromBytesError, FromUtf8Error, InvalidCharBoundary, Utf8EditError,
+    Utf8FormatError, Utf8IndexError,
   },
 };
 
@@ -321,11 +321,16 @@ impl<S: InlineSize> Utf8VecMut<S> {
   /// Attempts to freeze this mutable buffer into an immutable [`Utf8Vec`]
   /// without copying heap bytes.
   ///
-  /// Returns `Err(self)` on budgets or targets that cannot freeze this heap
-  /// window (such as two-word handles with non-zero consumed prefixes or targets
-  /// without shared ownership).
+  /// # Errors
+  ///
+  /// Returns this buffer as it was in a [`ConversionError`]:
+  /// [`Unrepresentable`](crate::ConversionErrorKind::Unrepresentable) on
+  /// budgets or targets that cannot freeze this heap window (such as two-word
+  /// handles that relinquished their prefix, or targets without shared
+  /// ownership), and [`AllocError`](crate::ConversionErrorKind::AllocError)
+  /// where the handle's heap block is refused.
   #[inline]
-  pub fn try_freeze(self) -> Result<Utf8Vec<S>, Self>
+  pub fn try_freeze(self) -> Result<Utf8Vec<S>, ConversionError<Self>>
   where
     S: WritableSize<u8>,
   {
@@ -334,7 +339,7 @@ impl<S: InlineSize> Utf8VecMut<S> {
         // SAFETY: `self` held valid UTF-8 bytes and freezing preserves them.
         Ok(unsafe { Utf8Vec::from_utf8_unchecked(inner) })
       }
-      Err(inner) => Err(Self { inner }),
+      Err(error) => Err(error.map(|inner| Self { inner })),
     }
   }
 
@@ -355,16 +360,20 @@ impl<S: InlineSize> Utf8VecMut<S> {
 
   /// Freezes this mutable buffer into shared storage without requiring a
   /// [`WritableSize`] bound.
+  ///
+  /// # Errors
+  ///
+  /// Returns this buffer as it was in a [`ConversionError`], as [`Self::try_freeze`] does.
   #[cfg(packvec_atomic)]
   #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
   #[inline]
-  pub fn try_freeze_shared(self) -> Result<Utf8Vec<S>, Self> {
+  pub fn try_freeze_shared(self) -> Result<Utf8Vec<S>, ConversionError<Self>> {
     match self.inner.try_freeze_shared() {
       Ok(inner) => {
         // SAFETY: `self` held valid UTF-8 bytes and freezing preserves them.
         Ok(unsafe { Utf8Vec::from_utf8_unchecked(inner) })
       }
-      Err(inner) => Err(Self { inner }),
+      Err(error) => Err(error.map(|inner| Self { inner })),
     }
   }
 

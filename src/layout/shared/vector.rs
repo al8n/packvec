@@ -123,12 +123,7 @@ pub(super) fn place_header<T, A: Allocator>(
   let base = values.as_mut_ptr();
   let len = values.len();
   let capacity = values.capacity();
-  let tail = if single_spare_needs_box(&values) {
-    None
-  } else {
-    tail_header::<T, A>(base, len, capacity)
-  };
-  let (header, len) = match tail {
+  let (header, len) = match spare_header::<T, A>(base, len, capacity) {
     Some(header) => (header, len | IN_TAIL),
     None => {
       let header = own_header(&values);
@@ -138,27 +133,81 @@ pub(super) fn place_header<T, A: Allocator>(
       (header, len)
     }
   };
-  let (base, .., alloc) = values.into_raw_parts_with_allocator();
+  // SAFETY: The header lies in memory of its own, made with its layout, or in the spare capacity.
+  Ok(unsafe { fill_header(values, HeaderPlace { header, len }) })
+}
+
+/// Where the header of a vector goes, with its length word, which says whether that is in the
+/// vector's spare capacity. It owns nothing.
+pub(crate) struct HeaderPlace<T, A: Allocator> {
+  header: *mut VecHeader<T, A>,
+  len: usize,
+}
+
+/// Finds or makes the place for the header of a vector with these parts, before the vector itself is
+/// taken: in its spare capacity where that holds it, and otherwise in a block from `maker`, which the
+/// caller then owns, or the layout that was refused.
+pub(super) fn reserve_header<T, A: Allocator>(
+  base: *mut T,
+  len: usize,
+  capacity: usize,
+  maker: &A,
+) -> Result<HeaderPlace<T, A>, AllocLayout> {
+  if let Some(header) = spare_header::<T, A>(base, len, capacity) {
+    let len = len | IN_TAIL;
+    return Ok(HeaderPlace { header, len });
+  }
+  let layout = VecHeader::<T, A>::LAYOUT;
+  match Memory::allocate(maker, layout) {
+    Ok(memory) => Ok(HeaderPlace {
+      header: memory.into_ptr().as_ptr().cast(),
+      len,
+    }),
+    Err(_) => Err(layout),
+  }
+}
+
+/// Moves a vector into a header with one reference. It answers the vector's start and the header.
+///
+/// # Safety
+///
+/// `place` is in memory made for a header by the vector's allocator, or in the vector's own spare
+/// capacity, for a vector of this length.
+#[inline(always)]
+pub(super) unsafe fn fill_header<T, A: Allocator>(
+  values: StdVec<T, A>,
+  place: HeaderPlace<T, A>,
+) -> (*mut T, *const ()) {
+  let HeaderPlace { header, len } = place;
+  let (base, _, capacity, alloc) = values.into_raw_parts_with_allocator();
   let parts = Parts {
     base: base.cast_const(),
     len,
     capacity,
   };
-  // SAFETY: The header lies in memory of its own, made with its layout, or in aligned bytes that the
-  // exclusive std::vec::Vec owns beyond all of its initialized elements. The raw base retains the
-  // original provenance. The allocator that made the vector, and a header of its own, moves into
-  // it, and nothing unwinds.
+  // SAFETY: The caller's: memory of the header's own, or aligned bytes that the exclusive
+  // std::vec::Vec owns beyond all of its initialized elements. The raw base retains the original
+  // provenance. The allocator that made the vector, and a header of its own, moves into it, and
+  // nothing unwinds.
   unsafe {
     parts.write::<A>(header, 1);
     (&raw mut (*header).alloc).write(alloc);
   }
-  Ok((base, header.cast_const().cast()))
+  (base, header.cast_const().cast())
 }
 
-// One spare element cannot hold a header when the element itself is smaller.
-#[inline]
-fn single_spare_needs_box<T, A: Allocator>(values: &StdVec<T, A>) -> bool {
-  size_of::<T>() < size_of::<VecHeader<T, A>>() && values.capacity() - values.len() == 1
+// The header's place in the spare capacity of a vector with these parts. One spare element cannot
+// hold a header when the element itself is smaller.
+#[inline(always)]
+fn spare_header<T, A: Allocator>(
+  base: *mut T,
+  len: usize,
+  capacity: usize,
+) -> Option<*mut VecHeader<T, A>> {
+  if size_of::<T>() < size_of::<VecHeader<T, A>>() && capacity - len == 1 {
+    return None;
+  }
+  tail_header::<T, A>(base, len, capacity)
 }
 
 // Memory for a header of its own, from the vector's allocator, or null for a refusal. The
