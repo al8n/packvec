@@ -6,8 +6,10 @@ use core::{fmt, marker::PhantomData, ops::Deref};
 use ::cower::{CowRepr, CowStorage, OwnedStorage, ToOwned};
 
 use crate::{
-  DefaultSize, InlineSize, Utf8Vec, Utf8VecMut, Vec, VecMut, WritableSize, layout::DEFAULT_ALLOC,
+  DefaultSize, InlineSize, SharedSize, Utf8Vec, Utf8VecMut, Vec, VecMut, layout::DEFAULT_ALLOC,
 };
+#[cfg(any(feature = "std", feature = "alloc"))]
+use crate::{WritableSize, layout::class};
 
 /// The [`cower`] policy that owns a `str` as a [`Utf8Vec<S>`](Utf8Vec) and a `[T]` as a
 /// [`Vec<T, S>`](Vec), over the default allocator. This is the policy to start with.
@@ -19,6 +21,8 @@ use crate::{
 /// whose value a policy cannot carry, and none for `LocalVec`.
 ///
 /// ```
+/// # #[cfg(all(any(feature = "std", feature = "alloc"), any(target_has_atomic = "ptr", feature = "extra-platforms")))]
+/// # {
 /// use cower::Cow;
 /// use packvec::Packed;
 ///
@@ -29,6 +33,7 @@ use crate::{
 ///
 /// let owned: packvec::Utf8Bytes = text.into_owned();
 /// assert_eq!(owned, "tea");
+/// # }
 /// ```
 ///
 /// # Which policy
@@ -39,19 +44,46 @@ use crate::{
 /// | A clone of an inline value | Copies it | Copies it |
 /// | A clone of a longer value | Adds to a count | Copies it into new memory |
 /// | An edit | Takes the handle out, copying if shared | In place, through `to_mut` |
+/// | `into_owned`, `to_mut` | At a [`SharedSize`] budget | At a budget that grows: two words or more, with `alloc` or `std` |
 /// | Take it when | The cow is read and cloned | The owned value is edited |
 ///
 /// # Promotion
 ///
 /// `into_owned` and `to_mut` copy a borrow into the handle, inline where it fits and into one
-/// shared buffer otherwise, so that no later clone asks for memory. A `'static` borrow is copied
-/// too. The elements of a slice must be `Copy`, and with shared ownership `Send + Sync`.
+/// shared buffer otherwise, so that no later clone asks for memory. The elements of a slice must be
+/// `Copy + Send + Sync`. Refused memory ends the process.
 ///
-/// Both panic where the handle cannot hold the copy, as [`Utf8Vec::copy_from_str`] does: past the
-/// inline capacity in a build without shared ownership, and past a limit at a budget under three
-/// words. Every budget that is a [`SharedSize`](crate::SharedSize) holds any length. Refused
-/// memory ends the process. To get an error instead, pass the result of
-/// [`Utf8Vec::try_copy_from_str`] or [`Vec::try_copy_from_slice`] to `Cow::owned`.
+/// Both exist only where a handle holds any length: at a budget that is a [`SharedSize`], which is
+/// `U0` or three words or more, in a build with shared ownership. Elsewhere a call does not
+/// compile:
+///
+/// ```compile_fail
+/// use cower::Cow;
+/// use packvec::{Packed, typenum::U8};
+///
+/// let text: Cow<'_, str, Packed<U8>> = Cow::borrowed("a text longer than eight bytes");
+/// let _ = text.into_owned();
+/// ```
+///
+/// There the cow still borrows, clones, compares and takes an owned handle. `try_into_owned` and
+/// `try_to_mut` do not serve, since the handles have no `TryFrom` for a borrow of any lifetime.
+/// Copy the borrow yourself, by [`Utf8Vec::try_copy_from_str`] or [`Vec::try_copy_from_slice`],
+/// which return an error where the handle cannot hold it:
+///
+/// ```
+/// use cower::Cow;
+/// use packvec::{AssocInlineSize, Packed, TryPutError, Utf8Vec};
+///
+/// type OneWord = <[u8; size_of::<usize>()] as AssocInlineSize>::Size;
+/// fn own(text: &str) -> Result<Cow<'_, str, Packed<OneWord>>, TryPutError> {
+///   Utf8Vec::try_copy_from_str(text).map(Cow::owned)
+/// }
+/// assert!(own("tea").unwrap().is_owned());
+/// assert!(own("a text longer than one word").is_err());
+/// ```
+///
+/// **`into_owned` copies a `'static` text too.** `cower::ToOwned::to_owned` of one goes through
+/// `From<&'static str>` at the default budget, and borrows it instead.
 ///
 /// # Editing
 ///
@@ -62,6 +94,8 @@ use crate::{
 /// shared one.
 ///
 /// ```
+/// # #[cfg(all(any(feature = "std", feature = "alloc"), any(target_has_atomic = "ptr", feature = "extra-platforms")))]
+/// # {
 /// use cower::Cow;
 /// use packvec::Packed;
 ///
@@ -70,6 +104,7 @@ use crate::{
 /// edited.push_str("pot");
 /// let text: Cow<'_, str, Packed> = Cow::owned(edited.freeze());
 /// assert_eq!(text, "teapot");
+/// # }
 /// ```
 #[cfg_attr(docsrs, doc(cfg(feature = "cower")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -87,6 +122,8 @@ pub struct Packed<S: InlineSize = DefaultSize>(PhantomData<S>);
 /// whose value a policy cannot carry.
 ///
 /// ```
+/// # #[cfg(any(feature = "std", feature = "alloc"))]
+/// # {
 /// use cower::Cow;
 /// use packvec::PackedMut;
 ///
@@ -97,6 +134,7 @@ pub struct Packed<S: InlineSize = DefaultSize>(PhantomData<S>);
 /// let mut bytes: Cow<'_, [u8], PackedMut> = Cow::borrowed(b"tea");
 /// bytes.to_mut().as_mut_slice()[0] = b'p';
 /// assert_eq!(bytes.as_ref(), b"pea");
+/// # }
 /// ```
 ///
 /// # Promotion
@@ -106,22 +144,43 @@ pub struct Packed<S: InlineSize = DefaultSize>(PhantomData<S>);
 /// it. A clone of a value on the heap copies it into new memory. The elements of a slice must be
 /// `Copy`.
 ///
-/// Promotion panics where the handle cannot hold the copy: past the inline capacity without
-/// `alloc` and `std`, and at a one-word budget, which holds no heap buffer. An edit that outgrows
-/// such a handle panics too. Refused memory ends the process. To get an error instead, pass the
-/// result of [`Utf8VecMut::try_copy_from_str`] or [`VecMut::try_copy_from_slice`] to
-/// `Cow::owned`.
+/// `into_owned` and `to_mut` exist only at a budget whose buffer can grow, as `From<&str>` for
+/// [`Utf8VecMut`] does: two words or more, with `alloc` or `std`. Refused memory ends the process.
+/// Elsewhere a call does not compile:
+///
+/// ```compile_fail
+/// use cower::Cow;
+/// use packvec::{AssocInlineSize, PackedMut};
+///
+/// type OneWord = <[u8; size_of::<usize>()] as AssocInlineSize>::Size;
+/// let text: Cow<'_, str, PackedMut<OneWord>> = Cow::borrowed("a text longer than one word");
+/// let _ = text.into_owned();
+/// ```
+///
+/// Without `alloc` and `std`, `try_into_owned` and `try_to_mut` copy a `str` or a `[u8]` that fits
+/// inline, and return an error for a longer one. For other elements, and at a one-word budget with
+/// `alloc` or `std`, copy the borrow by [`Utf8VecMut::try_copy_from_str`] or
+/// [`VecMut::try_copy_from_slice`] and pass the result to `Cow::owned`.
 #[cfg_attr(docsrs, doc(cfg(feature = "cower")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PackedMut<S: InlineSize = DefaultSize>(PhantomData<S>);
+
+mod sealed {
+  /// The policies of this crate, which alone may name `PackedRepr` as their storage.
+  pub trait Policy {}
+}
+
+impl<S: InlineSize> sealed::Policy for Packed<S> {}
+impl<S: InlineSize> sealed::Policy for PackedMut<S> {}
 
 /// The storage of a [`cower::Cow`] under the [`Packed`] and [`PackedMut`] policies `P`: a
 /// [`CowRepr`] whose promotion copies the borrow into the policy's handle.
 ///
 /// [`CowRepr`] promotes only through `From<&'a T>`, which the handles do not have for every
-/// borrowed type and build. Use `into_repr` to match the two variants.
+/// borrowed type and build. Use `into_repr` to match the two variants. No other policy can use this
+/// storage: the bound on `P` is sealed.
 #[cfg_attr(docsrs, doc(cfg(feature = "cower")))]
-pub struct PackedRepr<'a, T: ?Sized + ToOwned<P>, P: ?Sized>(CowRepr<'a, T, P>);
+pub struct PackedRepr<'a, T: ?Sized + ToOwned<P>, P: sealed::Policy>(CowRepr<'a, T, P>);
 
 impl<S: InlineSize> ToOwned<Packed<S>> for str {
   type Owned = Utf8Vec<S>;
@@ -152,7 +211,7 @@ impl<T, S: InlineSize> ToOwned<PackedMut<S>> for [T] {
 impl<'a, T, P> CowStorage<'a, T, P> for PackedRepr<'a, T, P>
 where
   T: ?Sized + ToOwned<P>,
-  P: ?Sized,
+  P: sealed::Policy,
 {
   #[inline]
   fn borrowed(value: &'a T) -> Self {
@@ -185,7 +244,9 @@ where
   }
 }
 
-// `OwnedStorage` for one policy and borrowed type, whose copy into its handle is `$copy`.
+// `OwnedStorage` for one policy and borrowed type, whose copy into its handle is `$copy`. The trait
+// promises a conversion that cannot fail, so each row asks for the budgets at which the copy holds
+// any length. To widen a bound later breaks nobody, and to narrow it does.
 macro_rules! owned_storage {
   (
     $(#[$cfg:meta])*
@@ -219,23 +280,25 @@ macro_rules! owned_storage {
   };
 }
 
-owned_storage!(Packed, [] str, [], Utf8Vec::copy_from_str_in);
+owned_storage!(Packed, [] str, [S: SharedSize,], Utf8Vec::copy_from_str_in);
+// Without shared ownership no budget is a `SharedSize`, and the constructor has other bounds.
 owned_storage!(
   #[cfg(packvec_atomic)]
-  Packed, [T,] [T], [T: Copy + Send + Sync,], Vec::copy_from_slice_in
+  Packed, [T,] [T], [T: Copy + Send + Sync, S: SharedSize,], Vec::copy_from_slice_in
 );
 owned_storage!(
-  #[cfg(not(packvec_atomic))]
-  Packed, [T,] [T], [T: Copy,], Vec::copy_from_slice_in
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  PackedMut, [] str, [S: WritableSize<u8> + class::Growable,], Utf8VecMut::copy_from_str_in
 );
-// Every budget is writable for `u8`, which code generic over the budget has to say.
-owned_storage!(PackedMut, [] str, [S: WritableSize<u8>,], Utf8VecMut::copy_from_str_in);
-owned_storage!(PackedMut, [T,] [T], [T: Copy,], VecMut::copy_in);
+owned_storage!(
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  PackedMut, [T,] [T], [T: Copy, S: class::Growable,], VecMut::copy_in
+);
 
 impl<T, P> Deref for PackedRepr<'_, T, P>
 where
   T: ?Sized + ToOwned<P>,
-  P: ?Sized,
+  P: sealed::Policy,
 {
   type Target = T;
 
@@ -249,7 +312,7 @@ impl<T, P> Clone for PackedRepr<'_, T, P>
 where
   T: ?Sized + ToOwned<P>,
   T::Owned: Clone,
-  P: ?Sized,
+  P: sealed::Policy,
 {
   #[inline]
   fn clone(&self) -> Self {
@@ -265,7 +328,7 @@ where
 impl<T, P> fmt::Debug for PackedRepr<'_, T, P>
 where
   T: ?Sized + ToOwned<P> + fmt::Debug,
-  P: ?Sized,
+  P: sealed::Policy,
 {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     fmt::Debug::fmt(&self.0, f)
@@ -275,7 +338,7 @@ where
 impl<T, P> fmt::Display for PackedRepr<'_, T, P>
 where
   T: ?Sized + ToOwned<P> + fmt::Display,
-  P: ?Sized,
+  P: sealed::Policy,
 {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     fmt::Display::fmt(&self.0, f)

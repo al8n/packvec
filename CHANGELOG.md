@@ -25,6 +25,7 @@ what is listed first.
   `try_freeze_shared` of `VecMut` and `Utf8VecMut`.
 - `try_from_bytemuck_owner` and `try_from_zerocopy_owner` return the new `ByteOwnerErrorKind::AllocError`
   where refused memory ended the process.
+- `TryCopyToBytesError` is `#[non_exhaustive]`. A `match` that names its two variants needs a `_` arm.
 - With `vitrina`, the constants `VIEWER_MUT` need the type written out:
   `<Bytes as ConstViewableMut>::VIEWER_MUT`. A bare `Bytes::VIEWER_MUT` no longer infers.
 
@@ -66,7 +67,7 @@ what is listed first.
 - New feature `cower`: two policies of `cower::Cow`. `Packed<S>` owns the immutable handle,
   `Utf8Vec<S>` for `str` and `Vec<T, S>` for `[T]`, whose clones share. `PackedMut<S>` owns the
   mutable one, `Utf8VecMut<S>` and `VecMut<T, S>`, which `to_mut` edits in place. Their storage is
-  `PackedRepr`.
+  `PackedRepr`. `into_owned` and `to_mut` exist only at the budgets that hold any length.
 - With `vitrina`, `Vec`, `VecMut`, `ThinVec` and (with `alloc` or `std`) `LocalVec` and `LocalThinVec`
   implement `vitrina::Layer`, of the list kind, and `vitrina::Nested` over their elements, at every budget.
   The UTF-8 handles state no layer. The feature asks for `vitrina` 0.1.3.
