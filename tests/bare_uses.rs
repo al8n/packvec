@@ -95,6 +95,21 @@ fn bare_aliases_infer() {
   assert_eq!(inferred.clone().freeze(), Bytes::from_static(b"ab"));
 }
 
+#[test]
+fn the_methods_of_the_buffer_traits_infer() {
+  use packvec::{Buf, BufMut};
+
+  let bytes = Bytes::from_static(b"ab");
+  assert_eq!(
+    (Bytes::remaining(&bytes), Bytes::chunk(&bytes)),
+    (2, &b"ab"[..])
+  );
+  let mut buffer = BytesMut::new();
+  BytesMut::put_u8(&mut buffer, 1);
+  assert_eq!(BytesMut::remaining(&buffer), 1);
+  assert!(BytesMut::remaining_mut(&buffer) > 0);
+}
+
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[test]
 fn bare_aliases_infer_with_an_allocator() {

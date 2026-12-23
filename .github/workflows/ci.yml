@@ -187,10 +187,10 @@ jobs:
       # here is: `--cfg packvec_no_atomic` turns shared ownership off in `build.rs` for the files
       # that test those builds. The first refuses to build where it stays on, and the second runs
       # the `LocalVec` byte owners, the only owners such a build has.
-      - name: cargo test --features alloc,bytemuck,zerocopy --test put_without_shared_ownership --test byte_owner --test allocators --test bare_uses (no shared ownership)
+      - name: cargo test --features alloc,bytemuck,zerocopy --test put_without_shared_ownership --test byte_owner --test allocators --test buf_allocators --test bare_uses (no shared ownership)
         env:
           RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
-        run: cargo test --no-default-features --features alloc,bytemuck,zerocopy --test put_without_shared_ownership --test byte_owner --test allocators --test bare_uses
+        run: cargo test --no-default-features --features alloc,bytemuck,zerocopy --test put_without_shared_ownership --test byte_owner --test allocators --test buf_allocators --test bare_uses
       - name: cargo test --features alloc,bytes --test bytes_interop (no shared ownership)
         env:
           RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
