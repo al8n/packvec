@@ -487,7 +487,9 @@ fn a_refused_write_ends_the_process() {
 fn an_arenas_handle_becomes_a_bytes_and_goes_to_another_thread() {
   use packvec::{Bytes, Utf8Bytes, Utf8BytesMut};
   const TEXT: &str = "a string that is longer than every handle holds inline, by a good margin";
-  const FROM: [fn(Ledger) -> (*const u8, bytes::Bytes); 4] = [
+  // The place of the text, and the `bytes::Bytes` that the handle over it became.
+  type Convert = fn(Ledger) -> (*const u8, bytes::Bytes);
+  const FROM: [Convert; 4] = [
     |alloc| {
       let handle = Bytes::copy_from_slice_in(TEXT.as_bytes(), alloc);
       (handle.as_ptr(), handle.into())
