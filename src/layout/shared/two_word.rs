@@ -26,6 +26,8 @@ const EVEN_FULL: u8 = 0x20;
 const ODD_FULL: u8 = 0x21;
 const SHORT: u8 = 0x80;
 const WINDOW: usize = 3 << (usize::BITS - 2);
+// The tag of `window(0, len)`.
+const WHOLE_WINDOW: u8 = (WINDOW >> super::super::TAG_SHIFT) as u8;
 
 fn start(meta: usize) -> usize {
   if meta & WINDOW != WINDOW {
@@ -117,25 +119,28 @@ impl<T, S: InlineSize> Layout<T, S> {
     }
     // One compare says that the vector is exact and not too long: its capacity is not below its length,
     // and so is equal to what the mask leaves of that only where the mask takes nothing away.
-    if capacity != (len & MAX_LEN) || !vector::keeps_raw::<A>() {
+    let (state, tag) = if capacity == (len & MAX_LEN) && vector::keeps_raw::<A>() {
+      core::mem::forget(alloc);
+      let base = base.cast::<()>();
+      let adjustment = usize::from(base.addr() & 1 == 0);
+      let tag = if INLINE_EMPTY && len == 0 {
+        // The fully initialized zero length supplies every inline cursor byte.
+        Self::empty_inline().tag.get()
+      } else if (1..=64).contains(&len) && adjustment != 0 {
+        SHORT + (len - 1) as u8
+      } else {
+        EVEN_FULL | (base.addr() & 1) as u8
+      };
+      (base.wrapping_byte_add(adjustment), tag)
+    } else {
       // SAFETY: These are the parts of the vector, which nothing else holds.
       let header = unsafe { vector::place_header::<T, A, MAX_LEN>(base, len, capacity, alloc) }?;
-      return Ok(Self::two_words(header.cast_mut(), window(0, len)));
-    }
-    core::mem::forget(alloc);
-    let base = base.cast::<()>();
-    let adjustment = usize::from(base.addr() & 1 == 0);
-    let state = base.wrapping_byte_add(adjustment);
-    let tag = if INLINE_EMPTY && len == 0 {
-      // The fully initialized zero length supplies every inline cursor byte.
-      Self::empty_inline().tag.get()
-    } else if (1..=64).contains(&len) && adjustment != 0 {
-      SHORT + (len - 1) as u8
-    } else {
-      EVEN_FULL | (base.addr() & 1) as u8
+      (header.cast_mut(), WHOLE_WINDOW)
     };
-    let meta = ((tag as usize) << super::super::TAG_SHIFT) | len;
-    Ok(Self::two_words(state, meta))
+    Ok(Self::two_words(
+      state,
+      ((tag as usize) << super::super::TAG_SHIFT) | len,
+    ))
   }
 
   // The whole vector behind a raw state.
