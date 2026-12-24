@@ -395,11 +395,8 @@ unsafe fn vector_into_mut<T, A: Allocator>(
     }
   };
   let range = active_range(&original, data.cast::<T>(), len);
-  Ok(Thaw {
-    memory,
-    window: OwnedWindow::from_vec(original),
-    range,
-  })
+  // SAFETY: The memory is fresh, and from the allocator that came out with the vector.
+  Ok(unsafe { Thaw::new(memory, OwnedWindow::from_vec(original), range) })
 }
 
 // The thaw of a frozen buffer. As for a vector, the block is reserved through the allocator that is
@@ -419,11 +416,11 @@ unsafe fn window_into_mut<T, A: Allocator>(
     let range = active_range(Frozen::value(block).as_slice(), data.cast::<T>(), len);
     let memory = OwnedWindow::<T, A>::reserve(Frozen::allocator(block)).map_err(Refusal::Memory)?;
     let (window, alloc) = Frozen::take(block);
-    Ok(Thaw {
+    Ok(Thaw::new(
       memory,
-      window: OwnedWindow::from_parts(window, alloc),
+      OwnedWindow::from_parts(window, alloc),
       range,
-    })
+    ))
   }
 }
 

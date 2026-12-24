@@ -51,15 +51,38 @@ pub struct Mutable<T, S, A, B> {
   marker: PhantomData<(T, S, A)>,
 }
 
-/// What a handle that owns its storage alone becomes a buffer from: the window over all of that
-/// storage, memory for its block from the same allocator, and the range that stays visible.
+/// What a handle that owns its storage alone becomes a buffer from: the block with the window over all of
+/// that storage, their allocator, and the range that stays visible, if that is not all of it.
 ///
 /// It is made with nothing left that can fail, and goes into `VecMut::from_thaw` at once.
 #[cfg(packvec_atomic)]
 pub(crate) struct Thaw<T, A: Allocator> {
-  pub(crate) memory: NonNull<u8>,
-  pub(crate) window: OwnedWindow<T, A>,
-  pub(crate) range: Range<usize>,
+  block: NonNull<WindowBlock<T, A>>,
+  alloc: A,
+  part: Option<Range<usize>>,
+}
+
+#[cfg(packvec_atomic)]
+impl<T, A: Allocator> Thaw<T, A> {
+  /// Writes `window` into its block. Whoever makes this returns it through memory, so the window goes to
+  /// its place here: returned beside the block's address, its words are stored in other pairs than the
+  /// caller then loads.
+  ///
+  /// # Safety
+  ///
+  /// `memory` is fresh, for a block, and from the window's allocator.
+  #[inline(always)]
+  pub(crate) unsafe fn new(
+    memory: NonNull<u8>,
+    window: OwnedWindow<T, A>,
+    range: Range<usize>,
+  ) -> Self {
+    let (window, alloc) = window.into_parts();
+    let part = (range != (0..window.len())).then_some(range);
+    // SAFETY: The caller's.
+    let block = unsafe { WindowBlock::fill(memory, window) };
+    Self { block, alloc, part }
+  }
 }
 
 /// How a budget stores its layout and its allocator.
@@ -456,14 +479,11 @@ impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
   // dropped, so a destructor that unwinds leaves nothing behind.
   #[cfg(packvec_atomic)]
   pub(crate) fn from_thaw(thaw: Thaw<T, A>) -> Self {
-    let Thaw {
-      memory,
-      window,
-      range,
-    } = thaw;
-    let (window, alloc) = window.into_parts();
-    // SAFETY: `Thaw` holds fresh memory for a block, from the allocator beside the window.
-    let block = unsafe { WindowBlock::fill(memory, window) };
+    let Thaw { block, alloc, part } = thaw;
+    // A buffer that is narrowed below gives its address to a call. The usual one stays in registers.
+    let Some(range) = part else {
+      return Self::from_block(block, alloc);
+    };
     let mut buffer = Self::from_block(block, alloc);
     buffer.truncate(range.end);
     buffer.advance(range.start);

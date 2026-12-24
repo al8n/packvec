@@ -463,11 +463,10 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
       }
     };
     let start = start(meta);
-    Ok(VecMut::from_thaw(Thaw {
-      memory,
-      window: OwnedWindow::from_vec(original),
-      range: start..start + (meta & MAX_LEN),
-    }))
+    let range = start..start + (meta & MAX_LEN);
+    // SAFETY: The memory is fresh, and from the allocator that came out with the vector.
+    let thaw = unsafe { Thaw::new(memory, OwnedWindow::from_vec(original), range) };
+    Ok(VecMut::from_thaw(thaw))
   }
 }
 
