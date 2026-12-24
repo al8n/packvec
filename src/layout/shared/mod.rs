@@ -971,17 +971,10 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
         {
           return Layout::adopt_wide_vec(values).map(Self::from_layout);
         }
-        let empty = values.capacity() == 0;
-        if !vector::keeps_raw::<A>() && empty {
+        if !vector::keeps_raw::<A>() && values.capacity() == 0 {
           return Ok(Self::blank());
         }
-        let mut layout = Self::adopt_vec(values)?;
-        if empty {
-          // An exact, zero-capacity non-ZST std::vec::Vec owns no allocation. Its zero
-          // length also initializes the inline cursor to zero at every size.
-          layout.tag = NonZeroU8::MIN;
-        }
-        return Ok(Self::from_layout(layout));
+        return Self::adopt_vec::<true>(values).map(Self::from_layout);
       }
       if values.len() > Layout::<T, S>::INLINE_CAPACITY {
         return Self::try_from_shared_vec(values);
@@ -1064,15 +1057,29 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
       // There is no memory to keep, so there is no block for the allocator, which is dropped.
       return Ok(Self::blank());
     }
-    Self::adopt_vec(values).map(Self::from_layout)
+    Self::adopt_vec::<false>(values).map(Self::from_layout)
   }
 
   #[cfg(packvec_atomic)]
   #[inline(always)]
-  fn adopt_vec(values: StdVec<T, A>) -> Result<Layout<T, S>, ConversionError<StdVec<T, A>>> {
+  fn adopt_vec<const INLINE_EMPTY: bool>(
+    values: StdVec<T, A>,
+  ) -> Result<Layout<T, S>, ConversionError<StdVec<T, A>>> {
     let (data, len, capacity, alloc) = vector::take_apart(values);
     let owner = if capacity == len && size_of::<T>() != 0 && vector::keeps_raw::<A>() {
       core::mem::forget(alloc);
+      if INLINE_EMPTY && len == 0 {
+        // An exact, zero-capacity non-ZST std::vec::Vec owns no allocation. Its zero length also
+        // initializes the inline cursor to zero at every size. The kind goes with the length into one
+        // store: a tag that is written over the finished word splits that, for every other vector too,
+        // and the handle is then read by loads that are wider than the pieces.
+        return Ok(Layout::external(
+          data,
+          vector::full_owner(0),
+          0,
+          NonZeroU8::MIN,
+        ));
+      }
       vector::full_owner(len)
     } else {
       // SAFETY: These are the parts of the vector, which nothing else holds.
