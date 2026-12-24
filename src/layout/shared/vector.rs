@@ -677,7 +677,7 @@ mod tests {
   use std::vec::Vec as StdVec;
 
   // The start of a vector and its header.
-  fn adopted<T>(values: StdVec<T>) -> (*mut T, *const ()) {
+  fn adopted<T, A: Allocator>(values: StdVec<T, A>) -> (*mut T, *const ()) {
     let (base, len, capacity, alloc) = take_apart(values);
     // SAFETY: These are the parts of the vector, which nothing else holds.
     let header = unsafe { place_header::<_, _, ANY_LEN>(base, len, capacity, alloc) };
