@@ -116,24 +116,8 @@ impl<T, S: InlineSize> Layout<T, S> {
       return Ok(Self::empty_inline());
     }
     if values.capacity() != len || !vector::keeps_raw::<A>() {
-      // A vector with spare capacity places its header out of line. Inlined here, the placement kept a
-      // second stack copy of the std::vec::Vec, and the exact path then loaded its pointer and length
-      // with one pair load whose halves came from two different stores. So the call takes the words of
-      // the vector, and not its address, and it answers the header pointer alone: returning the handle
-      // sent the exact path's handle through the call's return slot, a store and a reload, where both
-      // paths build it in registers.
-      let (base, len, capacity, alloc) = values.into_raw_parts_with_allocator();
-      let mut alloc = ManuallyDrop::new(alloc);
-      // SAFETY: These are the parts of the vector, which nothing else holds. After a null they and the
-      // allocator are still here, and make the vector again.
-      unsafe {
-        let state = vector::place_header_of(base, len, capacity, &mut alloc);
-        if state.is_null() {
-          let alloc = ManuallyDrop::take(&mut alloc);
-          return Err(StdVec::from_raw_parts_in(base, len, capacity, alloc));
-        }
-        return Ok(Self::two_words(state.cast_mut(), window(0, len)));
-      }
+      let (_, header) = vector::place_header(values)?;
+      return Ok(Self::two_words(header.cast_mut(), window(0, len)));
     }
     let base = values.as_mut_ptr().cast::<()>();
     let adjustment = usize::from(base.addr() & 1 == 0);

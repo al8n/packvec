@@ -111,32 +111,25 @@ fn counts(owner: *const ()) -> (usize, usize) {
 // Its spare high bit distinguishes an embedded header at final release.
 const IN_TAIL: usize = 1 << (usize::BITS - 1);
 
-// Every vector that is not adopted as a raw marker takes its header here.
-// A header that fits the vector's own spare capacity is placed in the
-// constructor: that is arithmetic and four stores. Only a header that needs
-// an allocation leaves it, and through a single call. If that is refused, the
-// vector comes back as it was.
+// Every vector that is not adopted as a raw marker takes its header here. A vector whose header is
+// refused comes back as it was.
 //
-// The vector is taken apart first, and only its words go on. A call that took it by
-// its address would keep it in memory on every path of the constructor, the one
-// without a call included, which then copies it once more.
+// One call places the header, also where that is no more than arithmetic and four stores. Inlined, the
+// placement and the refusal together make an adoption too large for the compiler to inline into its
+// callers in time, and the vector and the handle are then copied once more on the stack.
+//
+// The call takes the words of the vector, and not its address: the callee would load them right after
+// they were stored one by one.
 #[inline(always)]
 pub(super) fn place_header<T, A: Allocator>(
   values: StdVec<T, A>,
 ) -> Result<(*mut T, *const ()), StdVec<T, A>> {
   let (base, len, capacity, alloc) = values.into_raw_parts_with_allocator();
   let mut alloc = ManuallyDrop::new(alloc);
-  // SAFETY: These are the parts of the vector, which nothing else holds. `alloc` moves out once: into
-  // the header, or back into the vector after a refusal, which leaves it here.
+  // SAFETY: These are the parts of the vector, which nothing else holds. After a null they and the
+  // allocator are still here, and make the vector again.
   unsafe {
-    let owner = match spare_header::<T, A>(base, len, capacity) {
-      Some(header) => write_header(
-        header,
-        Parts::new(base, len | IN_TAIL, capacity),
-        ManuallyDrop::take(&mut alloc),
-      ),
-      None => own_header(base, len, capacity, &mut alloc),
-    };
+    let owner = place_header_of(base, len, capacity, &mut alloc);
     if owner.is_null() {
       let alloc = ManuallyDrop::take(&mut alloc);
       return Err(StdVec::from_raw_parts_in(base, len, capacity, alloc));
@@ -145,13 +138,13 @@ pub(super) fn place_header<T, A: Allocator>(
   }
 }
 
-/// As [`place_header`], out of line, for a vector in its words. The answer is null for a refusal.
+/// As [`place_header`], for a vector in its words. The answer is null for a refusal.
 ///
 /// # Safety
 ///
 /// As for [`own_header`].
 #[inline(never)]
-pub(super) unsafe fn place_header_of<T, A: Allocator>(
+unsafe fn place_header_of<T, A: Allocator>(
   base: *mut T,
   len: usize,
   capacity: usize,
