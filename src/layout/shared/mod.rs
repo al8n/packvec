@@ -33,6 +33,33 @@ pub(super) const fn header_layout<T, A: Allocator>() -> core::alloc::Layout {
 #[cfg(packvec_atomic)]
 type HandleWord = core::mem::MaybeUninit<[u8; size_of::<usize>()]>;
 
+/// What a public form is told of a take that failed: the reason, or `()` for a form whose error has one
+/// meaning.
+///
+/// The out-of-line half of a take settles this. Settled in the half that is inlined, it makes that too
+/// large for the compiler to inline into its callers.
+#[cfg(any(feature = "std", feature = "alloc"))]
+trait Reason {
+  fn of(refusal: Refusal) -> Self;
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl Reason for Refusal {
+  #[inline(always)]
+  fn of(refusal: Refusal) -> Self {
+    refusal
+  }
+}
+
+// Refused memory ends the process.
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl Reason for () {
+  #[inline(always)]
+  fn of(refusal: Refusal) -> Self {
+    ConversionError::new((), refusal).unfit()
+  }
+}
+
 /// Memory for elements that are about to be shared, and the place of their header where the elements
 /// have no bytes that could hold it. It owns nothing.
 #[cfg(packvec_atomic)]
@@ -700,10 +727,7 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
   where
     T: Clone,
   {
-    let taken = self.take_vec(alloc, |vector, refusal, alloc| {
-      (vector.unfit(refusal), alloc)
-    });
-    match taken {
+    match self.take_vec(alloc, |vector, (), alloc| (vector, alloc)) {
       Ok(values) => values,
       Err((shared, alloc)) => clone_in(shared.as_slice(), alloc),
     }
@@ -718,12 +742,17 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
   }
 
   // `fail` makes the error of the public form out of the handle, the reason and `alloc`, as for `thaw`.
+  //
+  // Only an exact vector that was never shared is taken here, and it needs no call. Every other handle
+  // goes through one call, to `take_backing_vec` or `take_two_words`. This half is inlined into the
+  // public forms, and those into their callers, for as long as it is small. A take behind a call
+  // returns the vector in memory, stored word by word and often read back by wider loads.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline(always)]
-  fn take_vec<E>(
+  fn take_vec<R: Reason, E>(
     self,
     alloc: A,
-    fail: impl FnOnce(Self, Refusal, A) -> E,
+    fail: impl FnOnce(Self, R, A) -> E,
   ) -> Result<StdVec<T, A>, E> {
     if S::HANDLE_BYTES == size_of::<usize>() {
       let capacity = Layout::<T, S>::INLINE_CAPACITY;
@@ -735,7 +764,7 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
         // This initial cursor covers the entire inline payload, whose size is a constant.
         let memory = Memory::allocate(&alloc, layout).map(Memory::into_ptr);
         let Ok(memory) = memory else {
-          return Err(fail(self, Refusal::Memory(layout), alloc));
+          return Err(fail(self, R::of(Refusal::Memory(layout)), alloc));
         };
         let data = memory.as_ptr().cast::<T>();
         // SAFETY: Copy exactly `capacity` elements, including padding, to fresh memory made for
@@ -748,15 +777,14 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
       return self.move_inline_into_vec(alloc, fail);
     }
     #[cfg(packvec_atomic)]
-    if Layout::<T, S>::TWO_WORD_VEC {
-      return self.take_two_word_vec(alloc, fail);
-    }
-    #[cfg(packvec_atomic)]
-    if self.layout.uses_external_owner() {
+    {
+      if Layout::<T, S>::TWO_WORD_VEC {
+        return self.take_two_word_vec(alloc, fail);
+      }
       let mut this = ManuallyDrop::new(self);
-      let owner = this.layout.external_prefix_mut().owner;
-      let full_len = if vector::AVAILABLE {
-        vector::full_len(owner)
+      let full_len = if vector::AVAILABLE && this.layout.uses_external_owner() {
+        // SAFETY: The consuming handle has exclusive access to its owner slot.
+        vector::full_len(unsafe { (*this.layout.external_ptr()).owner })
       } else {
         None
       };
@@ -765,47 +793,69 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
         let maker = unsafe { vector::take_unit::<A>() };
         (this.layout.data().cast_mut().cast(), len, len, maker)
       } else {
-        // SAFETY: The descriptor is external, and only failure below reads the handle again.
-        let values = unsafe { Self::take_backing_vec(&mut this) };
-        match values {
+        if S::USIZE == 0 && this.layout.is_inline() {
+          // A zero-budget inline window is empty for every element type.
+          return Ok(StdVec::new_in(alloc));
+        }
+        // SAFETY: Only failure below reads the handle again.
+        match unsafe { Self::take_backing_vec(&mut this, alloc) } {
           Ok(values) => values.into_raw_parts_with_allocator(),
-          Err(refusal) => return Err(fail(ManuallyDrop::into_inner(this), refusal, alloc)),
+          Err((reason, alloc)) => return Err(fail(ManuallyDrop::into_inner(this), reason, alloc)),
         }
       };
       // SAFETY: A full raw marker carries the original length and has matching
       // capacity. For other backings the recovered vector supplies all four parts.
-      return Ok(unsafe { StdVec::from_raw_parts_in(data, len, capacity, maker) });
+      Ok(unsafe { StdVec::from_raw_parts_in(data, len, capacity, maker) })
     }
-    if self.layout.is_inline() {
+    #[cfg(not(packvec_atomic))]
+    {
+      if !self.layout.is_inline() {
+        return Err(fail(self, R::of(Refusal::Shape), alloc));
+      }
       if S::USIZE == 0 {
         // A zero-budget inline window is empty for every element type.
         return Ok(StdVec::new_in(alloc));
       }
-      return self.move_inline_into_vec(alloc, fail);
+      self.move_inline_into_vec(alloc, fail)
     }
-    Err(fail(self, Refusal::Shape, alloc))
   }
 
-  // An inline handle's elements in a vector in `alloc`, by one exact request.
+  // An inline handle's elements in a vector in `alloc`.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline(always)]
-  fn move_inline_into_vec<E>(
+  fn move_inline_into_vec<R: Reason, E>(
     self,
     alloc: A,
-    fail: impl FnOnce(Self, Refusal, A) -> E,
+    fail: impl FnOnce(Self, R, A) -> E,
   ) -> Result<StdVec<T, A>, E> {
+    // SAFETY: The callers' handle is inline. It is forgotten after a success.
+    match unsafe { self.copy_into_vec(alloc) } {
+      Ok(values) => {
+        core::mem::forget(self);
+        Ok(values)
+      }
+      Err((reason, alloc)) => Err(fail(self, reason, alloc)),
+    }
+  }
+
+  /// As `move_inline_into_vec`, by one exact request, for a handle that the caller holds.
+  ///
+  /// # Safety
+  ///
+  /// The handle is inline. After a success its elements are the vector's, and the caller forgets it.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[inline(always)]
+  unsafe fn copy_into_vec<R: Reason>(&self, alloc: A) -> Result<StdVec<T, A>, (R, A)> {
     let (data, len) = self.copy_out(&alloc);
     if data.is_null() {
       let refusal = match core::alloc::Layout::array::<T>(len) {
         Ok(layout) => Refusal::Memory(layout),
         Err(_) => Refusal::Shape,
       };
-      return Err(fail(self, refusal, alloc));
+      return Err((R::of(refusal), alloc));
     }
-    // The elements are the vector's. An inline handle drops none.
-    core::mem::forget(self);
-    // SAFETY: `copy_out` moved the `len` elements into a buffer from `alloc` with room for exactly
-    // them, or into none where they have no bytes.
+    // SAFETY: `copy_out` copied the `len` elements into a buffer from `alloc` with room for exactly
+    // them, or into none where they have no bytes. The caller gives up those in the handle.
     Ok(unsafe { StdVec::from_raw_parts_in(data, len, len, alloc) })
   }
 
@@ -840,23 +890,47 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
     (data, len)
   }
 
+  /// The vector of an external handle, with its own allocator, or an inline handle's elements in one in
+  /// `alloc`.
+  ///
+  /// The external owner is tested first: a vector's header is the most frequent case.
+  ///
   /// # Safety
   ///
-  /// The caller must own a live external descriptor and may use it again only after an error.
+  /// The caller must own a live descriptor and may use it again only after an error.
   /// Success transfers ownership and unwinding may already have dropped elements.
   #[cfg(packvec_atomic)]
   #[inline(never)]
-  unsafe fn take_backing_vec(this: &mut ManuallyDrop<Self>) -> Result<StdVec<T, A>, Refusal> {
-    let owner = this.layout.external_prefix_mut().owner;
-    let (data, len) = (this.layout.data(), this.layout.external_len());
-    if owner.addr() & 1 == 0 && !vector::raw(owner) {
-      // SAFETY: Even non-raw owners are real vector headers, and the
-      // caller suppresses this handle's destructor on success or unwind.
-      return unsafe { owner::direct_into_vec(owner, data, len) };
+  unsafe fn take_backing_vec<R: Reason>(
+    this: &mut ManuallyDrop<Self>,
+    alloc: A,
+  ) -> Result<StdVec<T, A>, (R, A)> {
+    if this.layout.uses_external_owner() {
+      let owner = this.layout.external_prefix_mut().owner;
+      let (data, len) = (this.layout.data(), this.layout.external_len());
+      // A vector is returned as it comes. To change the error of a finished result moves the vector.
+      let refusal = if owner.addr() & 1 == 0 && !vector::raw(owner) {
+        // SAFETY: Even non-raw owners are real vector headers, and the
+        // caller suppresses this handle's destructor on success or unwind.
+        match unsafe { owner::direct_into_vec(owner, data, len) } {
+          Ok(values) => return Ok(values),
+          Err(refusal) => refusal,
+        }
+      } else {
+        // SAFETY: The caller suppressed Drop. The callback owns a successful take
+        // or unwind, while a failed take leaves the original reference untouched.
+        match unsafe { Self::take_external(owner, data, len, |ops| ops.into_vec) } {
+          Ok(values) => return Ok(values),
+          Err(refusal) => refusal,
+        }
+      };
+      return Err((R::of(refusal), alloc));
     }
-    // SAFETY: The caller suppressed Drop. The callback owns a successful take
-    // or unwind, while a failed take leaves the original reference untouched.
-    unsafe { Self::take_external(owner, data, len, |ops| ops.into_vec) }
+    if this.layout.is_inline() {
+      // SAFETY: The caller gives the handle up after a success.
+      return unsafe { this.copy_into_vec(alloc) };
+    }
+    Err((R::of(Refusal::Shape), alloc))
   }
 
   /// Takes a vector. A handle of at least three words keeps its allocation,
@@ -1598,7 +1672,7 @@ impl<T, S: InlineSize> Vec<T, S> {
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline]
   pub fn try_into_vec(self) -> Result<StdVec<T>, Self> {
-    self.take_vec(DEFAULT_ALLOC, |vector, refusal, _| vector.unfit(refusal))
+    self.take_vec(DEFAULT_ALLOC, |vector, (), _| vector)
   }
 
   /// Moves the current elements into a vector, cloning the visible window

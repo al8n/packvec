@@ -1,5 +1,5 @@
 use super::vector::{self, AtomicPtr, HeaderPlace, Parts, VecHeader};
-use super::{HandleWord, InlineSize, Layout, OwnedWindow, Vec, VecMut};
+use super::{HandleWord, InlineSize, Layout, OwnedWindow, Reason, Vec, VecMut};
 use crate::{
   error::Refusal,
   layout::mutable::{Prefix, Thaw},
@@ -339,10 +339,10 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
 impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
   // `alloc` serves an inline window alone. A vector comes out with its own allocator.
   #[inline]
-  pub(super) fn take_two_word_vec<E>(
+  pub(super) fn take_two_word_vec<R: Reason, E>(
     self,
     alloc: A,
-    fail: impl FnOnce(Self, Refusal, A) -> E,
+    fail: impl FnOnce(Self, R, A) -> E,
   ) -> Result<StdVec<T, A>, E> {
     let mut this = ManuallyDrop::new(self);
     let tag = this.layout.tag.get();
@@ -370,32 +370,36 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
     } else if tag == Layout::<T, S>::empty_inline().tag.get() {
       // The initial inline tag describes a zero endpoint and owns no elements.
       return Ok(StdVec::new_in(alloc));
-    } else if this.layout.is_inline() {
-      return ManuallyDrop::into_inner(this).move_inline_into_vec(alloc, fail);
     } else {
       let words = ptr::from_ref(&*this).cast::<HandleWord>();
       // SAFETY: The first word, remaining body bytes and niche tag together
       // transfer one owned handle. A failing take restores that handle.
       let values = unsafe {
-        Self::take_two_words(words.read_unaligned(), words.add(1).cast(), this.layout.tag)
+        Self::take_two_words(
+          words.read_unaligned(),
+          words.add(1).cast(),
+          this.layout.tag,
+          alloc,
+        )
       };
-      let Some(values) = values else {
-        return Err(fail(ManuallyDrop::into_inner(this), Refusal::Shape, alloc));
-      };
-      values.into_raw_parts_with_allocator()
+      match values {
+        Ok(values) => values.into_raw_parts_with_allocator(),
+        Err((reason, alloc)) => return Err(fail(ManuallyDrop::into_inner(this), reason, alloc)),
+      }
     };
     // SAFETY: Both paths return every original std::vec::Vec part, transfer the sole
     // ownership to this std::vec::Vec and suppress the old descriptor's destructor.
     Ok(unsafe { StdVec::from_raw_parts_in(data, len, capacity, maker) })
   }
 
-  // The vector behind an external handle, given as its words.
+  // As `take_backing_vec`, for a two-word handle, given as its words.
   #[inline(never)]
-  unsafe fn take_two_words(
+  unsafe fn take_two_words<R: Reason>(
     first: HandleWord,
     tail: *const u8,
     tag: NonZeroU8,
-  ) -> Option<StdVec<T, A>> {
+    alloc: A,
+  ) -> Result<StdVec<T, A>, (R, A)> {
     let mut copy = MaybeUninit::<Self>::uninit();
     let dest = copy.as_mut_ptr().cast::<u8>();
     // SAFETY: The caller supplies the entire live handle. Bytewise copying
@@ -410,16 +414,24 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
       (&raw mut (*copy.as_mut_ptr()).layout.tag).write(tag);
       copy.assume_init()
     };
+    if handle.layout.is_inline() {
+      // The copy is for this arm alone: it gives its address to a call, which keeps it in memory.
+      let inline = ManuallyDrop::new(handle);
+      // SAFETY: The caller gives the handle up after a success, and this copy is never dropped.
+      return unsafe { inline.copy_into_vec(alloc) };
+    }
     let mut this = ManuallyDrop::new(handle);
     let meta = this.layout.two_word_meta();
     // SAFETY: On failure the caller resumes owning the same reference.
-    let mut original = unsafe { this.layout.take_two_word_original(meta) }?;
+    let Some(mut original) = (unsafe { this.layout.take_two_word_original(meta) }) else {
+      return Err((R::of(Refusal::Shape), alloc));
+    };
     if meta & WINDOW == WINDOW && original.len() != (meta & MAX_LEN) {
       let start = start(meta);
       original.truncate(start + (meta & MAX_LEN));
       vector::drop_front(&mut original, start);
     }
-    Some(original)
+    Ok(original)
   }
 
   // As `owner::vector_into_mut`, for a two-word handle.
