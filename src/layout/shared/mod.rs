@@ -101,29 +101,24 @@ impl<T, S: InlineSize> Layout<T, S> {
   #[cfg(packvec_atomic)]
   #[inline(always)]
   fn adopt_wide_vec<A: Allocator>(
-    mut values: StdVec<T, A>,
+    values: StdVec<T, A>,
   ) -> Result<Self, ConversionError<StdVec<T, A>>> {
     const {
       assert!(size_of::<WideVecWords>() == 4 * size_of::<usize>());
     }
     assert!(S::HANDLE_BYTES >= 4 * size_of::<usize>() && S::HANDLE_BYTES <= 128);
     assert!(vector::AVAILABLE && size_of::<T>() != 0);
-    let len = values.len();
-    let capacity = values.capacity();
-    let (data, owner) = if capacity == len {
+    let (data, len, capacity, alloc) = vector::take_apart(values);
+    let owner = if capacity == len && (len == 0 || vector::keeps_raw::<A>()) {
       if len == 0 {
         // There is no memory to keep, so there is no block for the allocator, which is dropped.
         return Ok(Self::empty_inline());
       }
-      if vector::keeps_raw::<A>() {
-        let data = values.as_mut_ptr();
-        core::mem::forget(values);
-        (data, vector::full_owner(len))
-      } else {
-        vector::place_header(values)?
-      }
+      core::mem::forget(alloc);
+      vector::full_owner(len)
     } else {
-      vector::place_header(values)?
+      // SAFETY: These are the parts of the vector, which nothing else holds.
+      unsafe { vector::place_header::<T, A, { vector::ANY_LEN }>(data, len, capacity, alloc) }?
     };
     let parts = WideVecWords::new(data, owner, len, EXTERNAL);
     let mut storage = core::mem::MaybeUninit::<Self>::uninit();
@@ -967,10 +962,7 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
     T: Copy + Send + Sync,
   {
     if Layout::<T, S>::fits_two_word_vec(0) {
-      if !Layout::<T, S>::fits_two_word_vec(values.len()) {
-        // An unrepresentable non-ZST vector cannot fit inline in two words either.
-        return Err(ConversionError::unrepresentable(values));
-      }
+      // An unrepresentable non-ZST vector cannot fit inline in two words either.
       return Layout::two_word_vec::<true, A>(values).map(Self::from_layout);
     }
     if Layout::<T, S>::FITS_EXTERNAL {
@@ -1060,10 +1052,10 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
     T: Send + Sync,
   {
     const { assert!(align_of::<vector::VecHeader<T, A>>() >= 2) };
-    let len = values.len();
-    if Layout::<T, S>::fits_two_word_vec(len) {
+    if Layout::<T, S>::fits_two_word_vec(0) {
       return Layout::two_word_vec::<false, A>(values).map(Self::from_layout);
     }
+    let len = values.len();
     // A non-ZST std::vec::Vec's allocation already limits its length to isize::MAX.
     if !Layout::<T, S>::FITS_EXTERNAL || (size_of::<T>() == 0 && len > isize::MAX as usize) {
       return Err(ConversionError::unrepresentable(values));
@@ -1077,15 +1069,14 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
 
   #[cfg(packvec_atomic)]
   #[inline(always)]
-  fn adopt_vec(mut values: StdVec<T, A>) -> Result<Layout<T, S>, ConversionError<StdVec<T, A>>> {
-    let len = values.len();
-    let raw = vector::keeps_raw::<A>() && size_of::<T>() != 0 && values.capacity() == len;
-    let (data, owner) = if raw {
-      let data = values.as_mut_ptr();
-      core::mem::forget(values);
-      (data, vector::full_owner(len))
+  fn adopt_vec(values: StdVec<T, A>) -> Result<Layout<T, S>, ConversionError<StdVec<T, A>>> {
+    let (data, len, capacity, alloc) = vector::take_apart(values);
+    let owner = if capacity == len && size_of::<T>() != 0 && vector::keeps_raw::<A>() {
+      core::mem::forget(alloc);
+      vector::full_owner(len)
     } else {
-      vector::place_header(values)?
+      // SAFETY: These are the parts of the vector, which nothing else holds.
+      unsafe { vector::place_header::<T, A, { vector::ANY_LEN }>(data, len, capacity, alloc) }?
     };
     Ok(Layout::external(
       owner::initial_data(data),

@@ -3,7 +3,7 @@ pub(super) use core::sync::atomic::AtomicPtr;
 use core::{
   alloc::{Allocator, Layout as AllocLayout},
   hint,
-  mem::{MaybeUninit, needs_drop},
+  mem::{ManuallyDrop, MaybeUninit, needs_drop},
   ptr::{self, NonNull},
   sync::atomic::Ordering,
 };
@@ -113,28 +113,60 @@ fn counts(owner: *const ()) -> (usize, usize) {
 // Its spare high bit distinguishes an embedded header at final release.
 const IN_TAIL: usize = 1 << (usize::BITS - 1);
 
+/// Takes a vector apart: its start, its length, its capacity and its allocator.
+///
+/// The words are read in the order in which the standard library keeps them: capacity, pointer, length.
+/// A vector that was just moved was stored as a pair, the first two, and a single word. LLVM joins the
+/// first load for AArch64 with a neighbour. Begun with the length, that joins the length with the
+/// pointer, and one load from two stores waits until both have left the store buffer, which costs more
+/// than the whole adoption. An adoption calls this before it looks at any of the words.
+#[inline(always)]
+pub(super) fn take_apart<T, A: Allocator>(values: StdVec<T, A>) -> (*mut T, usize, usize, A) {
+  let mut values = ManuallyDrop::new(values);
+  let capacity = values.capacity();
+  let base = values.as_mut_ptr();
+  let len = values.len();
+  // SAFETY: The vector is never used or dropped again, so its allocator moves out once.
+  let alloc = unsafe { ptr::read(values.allocator()) };
+  (base, len, capacity, alloc)
+}
+
+/// The `MAX` of [`place_header`] for a handle that holds a vector of any length.
+pub(super) const ANY_LEN: usize = usize::MAX;
+
 /// What a call that refuses a header leaves behind a null: the vector as it was, and why.
 type Refused<T, A> = MaybeUninit<ConversionError<StdVec<T, A>>>;
 
-// Every vector that is not adopted as a raw marker takes its header here. A vector whose header is
-// refused comes back as it was.
-//
-// One call places the header, also where that is no more than arithmetic and four stores. Inlined, the
-// placement and the refusal together make an adoption too large for the compiler to inline into its
-// callers in time, and the vector and the handle are then copied once more on the stack.
-//
-// The call takes the words of the vector, and not its address: the callee would load them right after
-// they were stored one by one. It writes the whole error itself. So no word but the start and the
-// length has to outlive it, and the reason, which is a constant, is not known here. The compiler would
-// write a known one into the unused bytes of every handle that shares its place in the `Result`.
+/// Moves a vector into a header with one reference: in its spare capacity where that holds it, and
+/// otherwise in a block of its own from `alloc`, the vector's allocator. Every vector that is not adopted
+/// as a raw marker takes its header here.
+///
+/// One call does it, also where it is no more than arithmetic and four stores. Inlined, the placement
+/// and the refusal together make an adoption too large for the compiler to inline into its callers in
+/// time, and the vector and the handle are then copied once more on the stack.
+///
+/// The call takes the words of the vector, and not its address: the callee would load them right after
+/// they were stored one by one. It writes the whole error itself. So no word but the start and the
+/// length has to outlive it, and the reason, which is a constant, is not known here. The compiler would
+/// write a known one into the unused bytes of every handle that shares its place in the `Result`.
+///
+/// # Errors
+///
+/// Returns the vector as it was if it has more than `MAX` elements, or if its header is refused.
+///
+/// # Safety
+///
+/// The parts are those of one vector, which the caller has taken apart and gives up.
 #[inline(always)]
-pub(super) fn place_header<T, A: Allocator>(
-  values: StdVec<T, A>,
-) -> Result<(*mut T, *const ()), ConversionError<StdVec<T, A>>> {
-  let (base, len, capacity, alloc) = values.into_raw_parts_with_allocator();
+pub(super) unsafe fn place_header<T, A: Allocator, const MAX: usize>(
+  base: *mut T,
+  len: usize,
+  capacity: usize,
+  alloc: A,
+) -> Result<*const (), ConversionError<StdVec<T, A>>> {
   let mut refused = MaybeUninit::uninit();
-  // SAFETY: These are the parts of the vector, which nothing else holds.
-  let header = unsafe { place_header_of(base, len, capacity, alloc, &mut refused) };
+  // SAFETY: The caller's.
+  let header = unsafe { header_or_refusal::<T, A, MAX>(base, len, capacity, alloc, &mut refused) };
   if header.is_null() {
     // SAFETY: The null says that `refused` is written.
     let refused = unsafe { refused.assume_init() };
@@ -146,30 +178,31 @@ pub(super) fn place_header<T, A: Allocator>(
     }
     return Err(refused);
   }
-  Ok((base, header))
+  Ok(header)
 }
 
-/// Moves a vector, given in its words, into a header with one reference: in its spare capacity where
-/// that holds it, and otherwise in a block of its own from `alloc`, the vector's allocator. After a null
-/// the vector is in `refused`, with the reason.
+/// As [`place_header`], out of line. The answer is null for a refusal, and the vector is then in
+/// `refused`, with the reason.
 ///
 /// # Safety
 ///
-/// The parts are those of one vector, which the caller has taken apart and gives up.
+/// As for [`place_header`].
 #[inline(never)]
-unsafe fn place_header_of<T, A: Allocator>(
+unsafe fn header_or_refusal<T, A: Allocator, const MAX: usize>(
   base: *mut T,
   len: usize,
   capacity: usize,
   alloc: A,
   refused: &mut Refused<T, A>,
 ) -> *const () {
-  if let Some(header) = spare_header::<T, A>(base, len, capacity) {
+  if len <= MAX
+    && let Some(header) = spare_header::<T, A>(base, len, capacity)
+  {
     // SAFETY: The caller's. The spare capacity holds the header.
     return unsafe { write_header(header, Parts::new(base, len | IN_TAIL, capacity), alloc) };
   }
   // SAFETY: The caller's.
-  unsafe { own_header(base, len, capacity, alloc, refused) }
+  unsafe { own_header::<T, A, MAX>(base, len, capacity, alloc, refused) }
 }
 
 /// Where the header of a vector goes, with its length word, which says whether that is in the
@@ -296,14 +329,14 @@ fn spare_header<T, A: Allocator>(
   tail_header::<T, A>(base, len, capacity)
 }
 
-/// As [`place_header_of`], in a block of the header's own. The allocation and its call stay out of the
+/// As [`header_or_refusal`], in a block of the header's own. The allocation and its call stay out of the
 /// way of a header that needs none. If the allocator unwinds, the vector is dropped.
 ///
 /// # Safety
 ///
-/// As for [`place_header_of`].
+/// As for [`place_header`].
 #[inline(never)]
-unsafe fn own_header<T, A: Allocator>(
+unsafe fn own_header<T, A: Allocator, const MAX: usize>(
   base: *mut T,
   len: usize,
   capacity: usize,
@@ -312,6 +345,9 @@ unsafe fn own_header<T, A: Allocator>(
 ) -> *const () {
   // SAFETY: The caller's. The vector is whole while the allocator is asked, so that an unwind drops it.
   let values = unsafe { StdVec::from_raw_parts_in(base, len, capacity, alloc) };
+  if len > MAX {
+    return refuse(values, Refusal::Shape, refused);
+  }
   let layout = VecHeader::<T, A>::LAYOUT;
   let memory = Memory::allocate(values.allocator(), layout).map(Memory::into_ptr);
   let Ok(header) = memory else {
@@ -640,6 +676,14 @@ mod tests {
   use crate::Vec;
   use std::vec::Vec as StdVec;
 
+  // The start of a vector and its header.
+  fn adopted<T>(values: StdVec<T>) -> (*mut T, *const ()) {
+    let (base, len, capacity, alloc) = take_apart(values);
+    // SAFETY: These are the parts of the vector, which nothing else holds.
+    let header = unsafe { place_header::<_, _, ANY_LEN>(base, len, capacity, alloc) };
+    (base, header.ok().unwrap())
+  }
+
   #[test]
   fn full_length_markers_respect_the_encoding_and_alignment_limits() {
     let limit = usize::MAX >> 2;
@@ -732,7 +776,7 @@ mod tests {
           let (base, capacity) = (values.as_mut_ptr(), values.capacity());
           // The spare count selects the placement only at this exact capacity.
           assert_eq!(capacity, len + spare);
-          let (data, owner) = place_header(values).ok().unwrap();
+          let (data, owner) = adopted(values);
           assert_eq!(data, base);
           assert!(!raw(owner));
           let header = owner.cast::<VecHeader<T>>();
@@ -774,7 +818,7 @@ mod tests {
     // A zero-sized vector has no bytes to spare, whatever its capacity.
     let slots = std::vec![(); 5];
     let base = slots.as_ptr();
-    let (data, owner) = place_header(slots).ok().unwrap();
+    let (data, owner) = adopted(slots);
     assert_eq!(data.cast_const(), base);
     assert!(!raw(owner));
     let header = owner.cast::<VecHeader<()>>();
@@ -799,7 +843,7 @@ mod tests {
     let mut values = StdVec::with_capacity_in(2 + 5, arena);
     values.extend([1usize, 2]);
     let base = values.as_ptr();
-    let (data, owner) = place_header(values).ok().unwrap();
+    let (data, owner) = adopted(values);
     assert_eq!(owner.addr() - data.addr(), 2 * size_of::<usize>());
     // SAFETY: The new header is live, and its only reference moves into the returned vector.
     let recovered = unsafe {

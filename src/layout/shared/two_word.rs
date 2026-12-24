@@ -106,20 +106,24 @@ impl<T, S: InlineSize> Layout<T, S> {
     layout
   }
 
-  // A vector whose header is refused comes back as it was.
+  // A vector that is too long, or whose header is refused, comes back as it was.
   pub(super) fn two_word_vec<const INLINE_EMPTY: bool, A: Allocator>(
-    mut values: StdVec<T, A>,
+    values: StdVec<T, A>,
   ) -> Result<Self, ConversionError<StdVec<T, A>>> {
-    let len = values.len();
-    if !vector::keeps_raw::<A>() && values.capacity() == 0 {
+    let (base, len, capacity, alloc) = vector::take_apart(values);
+    if !vector::keeps_raw::<A>() && capacity == 0 {
       // There is no memory to keep, so there is no block for the allocator, which is dropped.
       return Ok(Self::empty_inline());
     }
-    if values.capacity() != len || !vector::keeps_raw::<A>() {
-      let (_, header) = vector::place_header(values)?;
+    // One compare says that the vector is exact and not too long: its capacity is not below its length,
+    // and so is equal to what the mask leaves of that only where the mask takes nothing away.
+    if capacity != (len & MAX_LEN) || !vector::keeps_raw::<A>() {
+      // SAFETY: These are the parts of the vector, which nothing else holds.
+      let header = unsafe { vector::place_header::<T, A, MAX_LEN>(base, len, capacity, alloc) }?;
       return Ok(Self::two_words(header.cast_mut(), window(0, len)));
     }
-    let base = values.as_mut_ptr().cast::<()>();
+    core::mem::forget(alloc);
+    let base = base.cast::<()>();
     let adjustment = usize::from(base.addr() & 1 == 0);
     let state = base.wrapping_byte_add(adjustment);
     let tag = if INLINE_EMPTY && len == 0 {
@@ -131,9 +135,7 @@ impl<T, S: InlineSize> Layout<T, S> {
       EVEN_FULL | (base.addr() & 1) as u8
     };
     let meta = ((tag as usize) << super::super::TAG_SHIFT) | len;
-    let layout = Self::two_words(state, meta);
-    core::mem::forget(values);
-    Ok(layout)
+    Ok(Self::two_words(state, meta))
   }
 
   // The whole vector behind a raw state.
