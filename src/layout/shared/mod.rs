@@ -100,7 +100,9 @@ const STATIC_OWNER: *const () = ptr::without_provenance(1);
 impl<T, S: InlineSize> Layout<T, S> {
   #[cfg(packvec_atomic)]
   #[inline(always)]
-  fn adopt_wide_vec<A: Allocator>(mut values: StdVec<T, A>) -> Result<Self, StdVec<T, A>> {
+  fn adopt_wide_vec<A: Allocator>(
+    mut values: StdVec<T, A>,
+  ) -> Result<Self, ConversionError<StdVec<T, A>>> {
     const {
       assert!(size_of::<WideVecWords>() == 4 * size_of::<usize>());
     }
@@ -384,7 +386,7 @@ impl<T: Send + Sync, S: InlineSize, A: Allocator> Vec<T, S, A> {
     if vector::AVAILABLE && size_of::<T>() != 0 {
       return match Layout::adopt_wide_vec(values) {
         Ok(layout) => Self::from_layout(layout),
-        Err(values) => header_refused(values),
+        Err(refused) => header_refused(refused),
       };
     }
     if values.capacity() == 0 || (size_of::<T>() == 0 && values.is_empty()) {
@@ -404,9 +406,9 @@ impl<T: Send + Sync, S: InlineSize, A: Allocator> Vec<T, S, A> {
 #[cfg(packvec_atomic)]
 #[cold]
 #[inline(never)]
-fn header_refused<T, A: Allocator>(values: StdVec<T, A>) -> ! {
+fn header_refused<T, A: Allocator>(refused: ConversionError<StdVec<T, A>>) -> ! {
   // The process ends here. No element's destructor runs on the way, where it could unwind.
-  core::mem::forget(values);
+  core::mem::forget(refused);
   std::alloc::handle_alloc_error(vector::VecHeader::<T, A>::LAYOUT)
 }
 
@@ -969,22 +971,19 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
         // An unrepresentable non-ZST vector cannot fit inline in two words either.
         return Err(ConversionError::unrepresentable(values));
       }
-      return Self::adopted(Layout::two_word_vec::<true, A>(values));
+      return Layout::two_word_vec::<true, A>(values).map(Self::from_layout);
     }
     if Layout::<T, S>::FITS_EXTERNAL {
       if size_of::<T>() != 0 {
         if vector::AVAILABLE && S::HANDLE_BYTES >= 4 * size_of::<usize>() && S::HANDLE_BYTES <= 128
         {
-          return Self::adopted(Layout::adopt_wide_vec(values));
+          return Layout::adopt_wide_vec(values).map(Self::from_layout);
         }
         let empty = values.capacity() == 0;
         if !vector::keeps_raw::<A>() && empty {
           return Ok(Self::blank());
         }
-        let mut layout = match Self::adopt_vec(values) {
-          Ok(layout) => layout,
-          Err(values) => return Err(Self::header_error(values)),
-        };
+        let mut layout = Self::adopt_vec(values)?;
         if empty {
           // An exact, zero-capacity non-ZST std::vec::Vec owns no allocation. Its zero
           // length also initializes the inline cursor to zero at every size.
@@ -1000,26 +999,6 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
       return Err(ConversionError::unrepresentable(values));
     }
     Ok(Self::from_layout(Layout::copy_inline(&values)))
-  }
-
-  // A layout that took a vector, or the vector whose header was refused.
-  #[cfg(packvec_atomic)]
-  #[inline(always)]
-  fn adopted(
-    layout: Result<Layout<T, S>, StdVec<T, A>>,
-  ) -> Result<Self, ConversionError<StdVec<T, A>>> {
-    match layout {
-      Ok(layout) => Ok(Self::from_layout(layout)),
-      Err(values) => Err(Self::header_error(values)),
-    }
-  }
-
-  // Inlined: a call would write the error through its address, and so keep the result of the whole
-  // adoption in memory.
-  #[cfg(packvec_atomic)]
-  #[inline(always)]
-  fn header_error(values: StdVec<T, A>) -> ConversionError<StdVec<T, A>> {
-    ConversionError::refused(values, vector::VecHeader::<T, A>::LAYOUT)
   }
 
   /// Takes ownership of a boxed slice without copying its elements, including
@@ -1083,7 +1062,7 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
     const { assert!(align_of::<vector::VecHeader<T, A>>() >= 2) };
     let len = values.len();
     if Layout::<T, S>::fits_two_word_vec(len) {
-      return Self::adopted(Layout::two_word_vec::<false, A>(values));
+      return Layout::two_word_vec::<false, A>(values).map(Self::from_layout);
     }
     // A non-ZST std::vec::Vec's allocation already limits its length to isize::MAX.
     if !Layout::<T, S>::FITS_EXTERNAL || (size_of::<T>() == 0 && len > isize::MAX as usize) {
@@ -1093,12 +1072,12 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
       // There is no memory to keep, so there is no block for the allocator, which is dropped.
       return Ok(Self::blank());
     }
-    Self::adopted(Self::adopt_vec(values))
+    Self::adopt_vec(values).map(Self::from_layout)
   }
 
   #[cfg(packvec_atomic)]
   #[inline(always)]
-  fn adopt_vec(mut values: StdVec<T, A>) -> Result<Layout<T, S>, StdVec<T, A>> {
+  fn adopt_vec(mut values: StdVec<T, A>) -> Result<Layout<T, S>, ConversionError<StdVec<T, A>>> {
     let len = values.len();
     let raw = vector::keeps_raw::<A>() && size_of::<T>() != 0 && values.capacity() == len;
     let (data, owner) = if raw {

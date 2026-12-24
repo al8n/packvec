@@ -2,7 +2,8 @@
 pub(super) use core::sync::atomic::AtomicPtr;
 use core::{
   alloc::{Allocator, Layout as AllocLayout},
-  mem::{ManuallyDrop, needs_drop},
+  hint,
+  mem::{MaybeUninit, needs_drop},
   ptr::{self, NonNull},
   sync::atomic::Ordering,
 };
@@ -12,6 +13,7 @@ use std::{alloc::handle_alloc_error, vec::Vec as StdVec};
 
 use crate::{
   block::{AtomicUsize, Count, Memory},
+  error::{ConversionError, Refusal},
   layout::DefaultAlloc,
 };
 
@@ -111,6 +113,9 @@ fn counts(owner: *const ()) -> (usize, usize) {
 // Its spare high bit distinguishes an embedded header at final release.
 const IN_TAIL: usize = 1 << (usize::BITS - 1);
 
+/// What a call that refuses a header leaves behind a null: the vector as it was, and why.
+type Refused<T, A> = MaybeUninit<ConversionError<StdVec<T, A>>>;
+
 // Every vector that is not adopted as a raw marker takes its header here. A vector whose header is
 // refused comes back as it was.
 //
@@ -119,48 +124,52 @@ const IN_TAIL: usize = 1 << (usize::BITS - 1);
 // callers in time, and the vector and the handle are then copied once more on the stack.
 //
 // The call takes the words of the vector, and not its address: the callee would load them right after
-// they were stored one by one.
+// they were stored one by one. It writes the whole error itself. So no word but the start and the
+// length has to outlive it, and the reason, which is a constant, is not known here. The compiler would
+// write a known one into the unused bytes of every handle that shares its place in the `Result`.
 #[inline(always)]
 pub(super) fn place_header<T, A: Allocator>(
   values: StdVec<T, A>,
-) -> Result<(*mut T, *const ()), StdVec<T, A>> {
+) -> Result<(*mut T, *const ()), ConversionError<StdVec<T, A>>> {
   let (base, len, capacity, alloc) = values.into_raw_parts_with_allocator();
-  let mut alloc = ManuallyDrop::new(alloc);
-  // SAFETY: These are the parts of the vector, which nothing else holds. After a null they and the
-  // allocator are still here, and make the vector again.
-  unsafe {
-    let owner = place_header_of(base, len, capacity, &mut alloc);
-    if owner.is_null() {
-      let alloc = ManuallyDrop::take(&mut alloc);
-      return Err(StdVec::from_raw_parts_in(base, len, capacity, alloc));
+  let mut refused = MaybeUninit::uninit();
+  // SAFETY: These are the parts of the vector, which nothing else holds.
+  let header = unsafe { place_header_of(base, len, capacity, alloc, &mut refused) };
+  if header.is_null() {
+    // SAFETY: The null says that `refused` is written.
+    let refused = unsafe { refused.assume_init() };
+    if size_of::<T>() != 0 {
+      // SAFETY: No allocation has more than `isize::MAX` bytes, so no vector of elements that have a
+      // size has a larger capacity. A `Result` marks its other arm by such a capacity: without this the
+      // compiler asks whether the vector is a vector, and keeps a second way to a good handle.
+      unsafe { hint::assert_unchecked(refused.value().capacity() <= isize::MAX as usize) };
     }
-    Ok((base, owner))
+    return Err(refused);
   }
+  Ok((base, header))
 }
 
-/// As [`place_header`], for a vector in its words. The answer is null for a refusal.
+/// Moves a vector, given in its words, into a header with one reference: in its spare capacity where
+/// that holds it, and otherwise in a block of its own from `alloc`, the vector's allocator. After a null
+/// the vector is in `refused`, with the reason.
 ///
 /// # Safety
 ///
-/// As for [`own_header`].
+/// The parts are those of one vector, which the caller has taken apart and gives up.
 #[inline(never)]
 unsafe fn place_header_of<T, A: Allocator>(
   base: *mut T,
   len: usize,
   capacity: usize,
-  alloc: &mut ManuallyDrop<A>,
+  alloc: A,
+  refused: &mut Refused<T, A>,
 ) -> *const () {
-  // SAFETY: The caller's. The spare capacity holds the header, which takes the allocator.
-  unsafe {
-    match spare_header::<T, A>(base, len, capacity) {
-      Some(header) => write_header(
-        header,
-        Parts::new(base, len | IN_TAIL, capacity),
-        ManuallyDrop::take(alloc),
-      ),
-      None => own_header(base, len, capacity, alloc),
-    }
+  if let Some(header) = spare_header::<T, A>(base, len, capacity) {
+    // SAFETY: The caller's. The spare capacity holds the header.
+    return unsafe { write_header(header, Parts::new(base, len | IN_TAIL, capacity), alloc) };
   }
+  // SAFETY: The caller's.
+  unsafe { own_header(base, len, capacity, alloc, refused) }
 }
 
 /// Where the header of a vector goes, with its length word, which says whether that is in the
@@ -287,40 +296,41 @@ fn spare_header<T, A: Allocator>(
   tail_header::<T, A>(base, len, capacity)
 }
 
-/// Moves a vector, given in its words, into a header in memory of its own from the vector's
-/// allocator, or answers null for a refusal. The allocation and its call stay out of the constructors.
+/// As [`place_header_of`], in a block of the header's own. The allocation and its call stay out of the
+/// way of a header that needs none. If the allocator unwinds, the vector is dropped.
 ///
 /// # Safety
 ///
-/// The parts are those of one vector over the allocator in `alloc`, which the caller has taken apart.
-/// The vector is the header's afterwards, and `alloc` has moved out. After a null both are the
-/// caller's again, with the allocator in `alloc`. If the allocator unwinds, both are gone.
+/// As for [`place_header_of`].
 #[inline(never)]
 unsafe fn own_header<T, A: Allocator>(
   base: *mut T,
   len: usize,
   capacity: usize,
-  alloc: &mut ManuallyDrop<A>,
+  alloc: A,
+  refused: &mut Refused<T, A>,
 ) -> *const () {
   // SAFETY: The caller's. The vector is whole while the allocator is asked, so that an unwind drops it.
-  let values = unsafe { StdVec::from_raw_parts_in(base, len, capacity, ManuallyDrop::take(alloc)) };
-  let memory =
-    Memory::allocate(values.allocator(), VecHeader::<T, A>::LAYOUT).map(Memory::into_ptr);
-  let (_, _, _, maker) = values.into_raw_parts_with_allocator();
-  match memory {
-    // SAFETY: Fresh memory with the layout of a header, from the allocator that moves into it.
-    Ok(header) => unsafe {
-      write_header(
-        header.as_ptr().cast(),
-        Parts::new(base, len, capacity),
-        maker,
-      )
-    },
-    Err(_) => {
-      *alloc = ManuallyDrop::new(maker);
-      ptr::null()
-    }
-  }
+  let values = unsafe { StdVec::from_raw_parts_in(base, len, capacity, alloc) };
+  let layout = VecHeader::<T, A>::LAYOUT;
+  let memory = Memory::allocate(values.allocator(), layout).map(Memory::into_ptr);
+  let Ok(header) = memory else {
+    return refuse(values, Refusal::Memory(layout), refused);
+  };
+  let header = header.as_ptr().cast();
+  // SAFETY: Fresh memory with the layout of a header, from the vector's allocator.
+  unsafe { fill_header(values, HeaderPlace { header, len }) }.1
+}
+
+#[cold]
+#[inline(never)]
+fn refuse<T, A: Allocator>(
+  values: StdVec<T, A>,
+  refusal: Refusal,
+  refused: &mut Refused<T, A>,
+) -> *const () {
+  refused.write(ConversionError::new(values, refusal));
+  ptr::null()
 }
 
 fn tail_header<T, A: Allocator>(

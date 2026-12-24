@@ -1,7 +1,7 @@
 use super::vector::{self, AtomicPtr, HeaderPlace, Parts, VecHeader};
 use super::{HandleWord, InlineSize, Layout, OwnedWindow, Reason, Vec, VecMut};
 use crate::{
-  error::Refusal,
+  error::{ConversionError, Refusal},
   layout::mutable::{Prefix, Thaw},
 };
 use core::{
@@ -109,7 +109,7 @@ impl<T, S: InlineSize> Layout<T, S> {
   // A vector whose header is refused comes back as it was.
   pub(super) fn two_word_vec<const INLINE_EMPTY: bool, A: Allocator>(
     mut values: StdVec<T, A>,
-  ) -> Result<Self, StdVec<T, A>> {
+  ) -> Result<Self, ConversionError<StdVec<T, A>>> {
     let len = values.len();
     if !vector::keeps_raw::<A>() && values.capacity() == 0 {
       // There is no memory to keep, so there is no block for the allocator, which is dropped.
