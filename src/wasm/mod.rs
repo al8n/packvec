@@ -1035,11 +1035,6 @@ impl Uint8Span {
     inspect_uint8_array(array)
   }
 
-  #[cfg(any(feature = "std", feature = "alloc"))]
-  fn inspect(array: &Uint8Array) -> Self {
-    Self::try_inspect(array).expect("expected a Uint8Array")
-  }
-
   #[inline]
   const fn len(&self) -> usize {
     self.len
@@ -1845,60 +1840,14 @@ impl<A: Allocator> From<LocalThinVec<u8, A>> for JsValue {
 }
 
 // ---------------------------------------------------------------------------
-// Incoming `From` and `TryFrom` conversions from `Uint8Array` and `JsString`
+// Incoming `TryFrom` conversions from `Uint8Array` and `JsString`
 // ---------------------------------------------------------------------------
 
 /// Copies a `Uint8Array` into a new byte handle, storing short inputs inline
-/// and larger inputs in shared heap storage.
-///
-/// # Panics
-///
-/// Panics if `array` is not a `Uint8Array` or if the array length exceeds
-/// `isize::MAX`. Refused allocations abort via the standard allocation-error
-/// handler. [`Vec::try_from_uint8_array`] returns [`FromUint8ArrayError`]
-/// instead.
-#[cfg(packvec_atomic)]
-#[cfg_attr(docsrs, doc(cfg(all(feature = "wasm", packvec_atomic))))]
-impl<S: WritableSize<u8> + class::External> From<&Uint8Array> for Vec<u8, S> {
-  #[track_caller]
-  fn from(array: &Uint8Array) -> Self {
-    let span = Uint8Span::inspect(array);
-    let len = span.len();
-    if len <= Self::INLINE_CAPACITY {
-      let mut inline = VecMut::<u8, S>::zeroed(len);
-      if len != 0 {
-        span.into_source().copy_to(inline.as_mut_slice());
-      }
-      return inline.freeze();
-    }
-    if len > Self::copy_limit() {
-      panic!("Uint8Array length exceeds handle capacity");
-    }
-    let source = span.into_source();
-    let mut buf = alloc::vec![0_u8; len];
-    source.copy_to(&mut buf);
-    Self::try_from_vec(buf).unwrap_or_else(|error| {
-      drop(error.unfit());
-      unreachable!("representable length fits external handle")
-    })
-  }
-}
-
-/// Copies a `Uint8Array` into a new byte handle.
-#[cfg(packvec_atomic)]
-#[cfg_attr(docsrs, doc(cfg(all(feature = "wasm", packvec_atomic))))]
-impl<S: WritableSize<u8> + class::External> From<Uint8Array> for Vec<u8, S> {
-  #[inline]
-  #[track_caller]
-  fn from(array: Uint8Array) -> Self {
-    Self::from(&array)
-  }
-}
-
-/// Copies a `Uint8Array` into inline storage when shared ownership is
-/// unavailable, or returns [`FromUint8ArrayError`] if `array` is not a
-/// `Uint8Array` or exceeds [`Vec::INLINE_CAPACITY`].
-#[cfg(not(packvec_atomic))]
+/// and larger inputs in shared heap storage when available, or returns
+/// [`FromUint8ArrayError`] if `array` is not a `Uint8Array`, does not fit this
+/// handle on the active feature set, or allocation fails.
+#[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
 impl<S: WritableSize<u8>> TryFrom<&Uint8Array> for Vec<u8, S> {
   type Error = FromUint8ArrayError;
 
@@ -1908,9 +1857,8 @@ impl<S: WritableSize<u8>> TryFrom<&Uint8Array> for Vec<u8, S> {
   }
 }
 
-/// Copies a `Uint8Array` into inline storage when shared ownership is
-/// unavailable, or returns [`FromUint8ArrayError`].
-#[cfg(not(packvec_atomic))]
+/// Copies a `Uint8Array` into a new byte handle, or returns [`FromUint8ArrayError`].
+#[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
 impl<S: WritableSize<u8>> TryFrom<Uint8Array> for Vec<u8, S> {
   type Error = FromUint8ArrayError;
 
@@ -1920,60 +1868,11 @@ impl<S: WritableSize<u8>> TryFrom<Uint8Array> for Vec<u8, S> {
   }
 }
 
-/// Copies a `Uint8Array` into a new growable mutable byte buffer, storing short
-/// inputs inline and larger inputs on the heap.
-///
-/// # Panics
-///
-/// Panics if `array` is not a `Uint8Array` or if the array length exceeds
-/// `isize::MAX`. Refused allocations abort via the standard allocation-error
-/// handler. [`VecMut::try_from_uint8_array`] returns [`FromUint8ArrayError`]
-/// instead.
-#[cfg(any(feature = "std", feature = "alloc"))]
-#[cfg_attr(
-  docsrs,
-  doc(cfg(all(feature = "wasm", any(feature = "std", feature = "alloc"))))
-)]
-impl<S: WritableSize<u8> + class::Growable> From<&Uint8Array> for VecMut<u8, S> {
-  #[track_caller]
-  fn from(array: &Uint8Array) -> Self {
-    let span = Uint8Span::inspect(array);
-    let len = span.len();
-    if len <= Self::INLINE_CAPACITY {
-      let mut buf = Self::zeroed(len);
-      if len != 0 {
-        span.into_source().copy_to(buf.as_mut_slice());
-      }
-      return buf;
-    }
-    if len > isize::MAX as usize {
-      panic!("Uint8Array length exceeds buffer capacity");
-    }
-    let source = span.into_source();
-    let mut buf = Self::zeroed(len);
-    source.copy_to(buf.as_mut_slice());
-    buf
-  }
-}
-
-/// Copies a `Uint8Array` into a new growable mutable byte buffer.
-#[cfg(any(feature = "std", feature = "alloc"))]
-#[cfg_attr(
-  docsrs,
-  doc(cfg(all(feature = "wasm", any(feature = "std", feature = "alloc"))))
-)]
-impl<S: WritableSize<u8> + class::Growable> From<Uint8Array> for VecMut<u8, S> {
-  #[inline]
-  #[track_caller]
-  fn from(array: Uint8Array) -> Self {
-    Self::from(&array)
-  }
-}
-
-/// Copies a `Uint8Array` into inline storage without `alloc` or `std`, or
-/// returns [`FromUint8ArrayError`] if `array` is not a `Uint8Array` or exceeds
-/// [`VecMut::INLINE_CAPACITY`].
-#[cfg(not(any(feature = "std", feature = "alloc")))]
+/// Copies a `Uint8Array` into a new mutable byte buffer, storing short inputs
+/// inline and larger inputs on the heap when growable, or returns
+/// [`FromUint8ArrayError`] if `array` is not a `Uint8Array`, does not fit this
+/// buffer on the active feature set, or allocation fails.
+#[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
 impl<S: WritableSize<u8>> TryFrom<&Uint8Array> for VecMut<u8, S> {
   type Error = FromUint8ArrayError;
 
@@ -1983,9 +1882,8 @@ impl<S: WritableSize<u8>> TryFrom<&Uint8Array> for VecMut<u8, S> {
   }
 }
 
-/// Copies a `Uint8Array` into inline storage without `alloc` or `std`, or
-/// returns [`FromUint8ArrayError`].
-#[cfg(not(any(feature = "std", feature = "alloc")))]
+/// Copies a `Uint8Array` into a new mutable byte buffer, or returns [`FromUint8ArrayError`].
+#[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
 impl<S: WritableSize<u8>> TryFrom<Uint8Array> for VecMut<u8, S> {
   type Error = FromUint8ArrayError;
 

@@ -34,6 +34,7 @@ bare generic calls to name the alias or budget:
 - Removed `Utf8VecMut::copy_from_str` and `Utf8VecMut::copy_from_str_in`; use `Utf8VecMut::from(s)` on growable budgets or `Utf8VecMut::try_copy_from_str` / `Utf8VecMut::try_copy_from_str_in`.
 - Removed `ThinVec::empty` and `LocalThinVec::empty`; use `ThinVec::new` and `LocalThinVec::new`.
 - Renamed `ThinVec::try_unwrap_into_vec` and `LocalThinVec::try_unwrap_into_vec` to `try_into_vec`.
+- Removed panicking `From<&Uint8Array>` and `From<Uint8Array>` for `Vec<u8, S>` and `VecMut<u8, S>` (feature `wasm`) and made `TryFrom<&Uint8Array>` / `TryFrom<Uint8Array>` (`Error = FromUint8ArrayError`) unconditional across all feature tiers; use `TryFrom::try_from` or `try_from_uint8_array`.
 
 ### What is new
 

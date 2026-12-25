@@ -119,34 +119,18 @@ fn trait_conversions_compile_across_budgets_and_tiers() {
     assert_try_from::<&Uint8Array, LocalVecN<u8, 0>, FromUint8ArrayError>();
   }
 
-  // Incoming `Uint8Array` conversions across `packvec_atomic` and `std`/`alloc` tiers.
-  #[cfg(packvec_atomic)]
-  {
-    assert_from::<&Uint8Array, Bytes>();
-    assert_from::<Uint8Array, Bytes>();
-    assert_from::<&Uint8Array, BytesN<0>>();
-    assert_from::<Uint8Array, BytesN<64>>();
-  }
-  #[cfg(not(packvec_atomic))]
-  {
-    assert_try_from::<&Uint8Array, Bytes, FromUint8ArrayError>();
-    assert_try_from::<Uint8Array, Bytes, FromUint8ArrayError>();
-    assert_try_from::<&Uint8Array, BytesN<WORD>, FromUint8ArrayError>();
-  }
+  // Incoming `Uint8Array` conversions are fallible `TryFrom` across every budget and tier.
+  assert_try_from::<&Uint8Array, Bytes, FromUint8ArrayError>();
+  assert_try_from::<Uint8Array, Bytes, FromUint8ArrayError>();
+  assert_try_from::<&Uint8Array, BytesN<0>, FromUint8ArrayError>();
+  assert_try_from::<&Uint8Array, BytesN<WORD>, FromUint8ArrayError>();
+  assert_try_from::<Uint8Array, BytesN<64>, FromUint8ArrayError>();
 
-  #[cfg(any(feature = "std", feature = "alloc"))]
-  {
-    assert_from::<&Uint8Array, BytesMut>();
-    assert_from::<Uint8Array, BytesMut>();
-    assert_from::<&Uint8Array, BytesMutN<0>>();
-    assert_from::<Uint8Array, BytesMutN<{ 2 * WORD }>>();
-  }
-  #[cfg(not(any(feature = "std", feature = "alloc")))]
-  {
-    assert_try_from::<&Uint8Array, BytesMut, FromUint8ArrayError>();
-    assert_try_from::<Uint8Array, BytesMut, FromUint8ArrayError>();
-    assert_try_from::<&Uint8Array, BytesMutN<WORD>, FromUint8ArrayError>();
-  }
+  assert_try_from::<&Uint8Array, BytesMut, FromUint8ArrayError>();
+  assert_try_from::<Uint8Array, BytesMut, FromUint8ArrayError>();
+  assert_try_from::<&Uint8Array, BytesMutN<0>, FromUint8ArrayError>();
+  assert_try_from::<&Uint8Array, BytesMutN<WORD>, FromUint8ArrayError>();
+  assert_try_from::<Uint8Array, BytesMutN<{ 2 * WORD }>, FromUint8ArrayError>();
 
   // Incoming `Uint8Array` -> `Utf8Vec`/`Utf8VecMut` and `JsString` -> all 4 handles.
   assert_try_from::<&Uint8Array, Utf8Bytes, FromUint8ArrayUtf8Error>();
@@ -393,7 +377,7 @@ mod wasm32_js_tests {
       let long: std::vec::Vec<u8> = (0_u8..120).collect();
       let js_long = Uint8Array::from(long.as_slice());
 
-      let bm_long = BytesMut::from(&js_long);
+      let bm_long = BytesMut::try_from(&js_long).unwrap();
       assert_eq!(bm_long.as_slice(), long.as_slice());
 
       let local = LocalVec::<u8>::try_from(&js_long).unwrap();
@@ -438,9 +422,9 @@ mod wasm32_js_tests {
     {
       let long: std::vec::Vec<u8> = (0_u8..120).collect();
       let js_long = Uint8Array::from(long.as_slice());
-      let b_long = Bytes::from(&js_long);
+      let b_long = Bytes::try_from(&js_long).unwrap();
       assert_eq!(b_long.as_slice(), long.as_slice());
-      let b_owned = Bytes::from(js_long);
+      let b_owned = Bytes::try_from(js_long).unwrap();
       assert_eq!(b_owned.as_slice(), long.as_slice());
 
       let thin = ThinVec::<u8>::from_slice(&[9, 8, 7]);
