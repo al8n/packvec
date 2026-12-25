@@ -990,8 +990,10 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
   }
 
   /// Takes ownership of a boxed slice without copying its elements, including
-  /// short and empty slices. An exclusively owned window can recover the
-  /// original allocation through [`Self::try_into_vec`].
+  /// short slices. An empty slice without an allocation yields an empty handle
+  /// that owns nothing and drops its allocator, as [`Self::try_from_shared_vec`]
+  /// does. An exclusively owned window can recover the original allocation
+  /// through [`Self::try_into_vec`].
   ///
   /// Uses the same sizes, element lengths and target requirements as
   /// [`Self::try_from_shared_vec`].
@@ -1015,7 +1017,9 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
 
   /// Keeps a vector's allocation in shared storage for any `Send + Sync`
   /// element type, including borrowed and non-`Clone` elements. This keeps
-  /// the allocation even if the elements would fit inline. On eligible targets,
+  /// the allocation even if the elements would fit inline. An empty vector
+  /// without an allocation (`capacity == 0`) yields an empty handle that owns
+  /// nothing and drops its allocator, for every allocator. On eligible targets,
   /// exact-capacity vectors of non-zero-sized elements defer allocating an owner
   /// until first shared or until their hidden ends outgrow the descriptor.
   /// `std::vec::Vec`s with spare capacity store their owner in the aligned tail of the
@@ -1056,7 +1060,7 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
     if !Layout::<T, S>::FITS_EXTERNAL || (size_of::<T>() == 0 && len > isize::MAX as usize) {
       return Err(ConversionError::unrepresentable(values));
     }
-    if !vector::keeps_raw::<A>() && size_of::<T>() != 0 && values.capacity() == 0 {
+    if size_of::<T>() != 0 && values.capacity() == 0 {
       // There is no memory to keep, so there is no block for the allocator, which is dropped.
       return Ok(Self::blank());
     }

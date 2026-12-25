@@ -113,7 +113,7 @@ impl<T, S: InlineSize> Layout<T, S> {
     values: StdVec<T, A>,
   ) -> Result<Self, ConversionError<StdVec<T, A>>> {
     let (base, len, capacity, alloc) = vector::take_apart(values);
-    if !vector::keeps_raw::<A>() && capacity == 0 {
+    if (!INLINE_EMPTY || !vector::keeps_raw::<A>()) && capacity == 0 {
       // There is no memory to keep, so there is no block for the allocator, which is dropped.
       return Ok(Self::empty_inline());
     }
@@ -539,9 +539,10 @@ mod tests {
               TwoWord::<T>::try_from_vec(values)
             }
             .unwrap();
-            if capacity == 0 && !shared {
-              // The copying constructor has no allocation to keep.
+            if capacity == 0 {
+              // An empty vector with no allocation yields an empty handle.
               assert!(source.layout.is_inline() && source.is_empty());
+              assert!(source.allocator().is_none());
               assert!(source.try_into_vec().ok().unwrap().is_empty());
               continue;
             }
@@ -1091,28 +1092,27 @@ mod tests {
       assert_eq!((rest.as_ptr(), rest.capacity()), (base, len));
     }
     let mut source = TwoWord::<u8>::try_from_shared_vec(StdVec::new()).unwrap();
-    assert_eq!(source.layout.tag.get(), ODD_FULL);
+    assert!(source.layout.is_inline() && source.allocator().is_none());
     drop(source.clone());
-    assert_eq!(source.layout.exclusive_state().addr() & 1, 0);
-    let moved = source.split_to_default(0).unwrap();
-    assert!(moved.is_empty() && !moved.layout.is_inline());
-    assert!(moved.is_unique());
+    assert!(source.layout.is_inline());
+    assert!(source.split_to_default(0).is_none());
+    assert!(source.is_unique());
   }
 
-  // The empty vector's raw state, over its dangling odd pointer, moves as a full marker of length
-  // zero.
+  // An unallocated empty vector yields an empty inline handle.
   #[test]
-  fn an_empty_raw_two_word_vector_moves_whole() {
+  fn an_empty_unallocated_two_word_vector_stays_inline() {
     if !vector::AVAILABLE {
       return;
     }
-    let mut source = TwoWord::<u8>::try_from_shared_vec(StdVec::new()).unwrap();
-    assert_eq!(source.layout.tag.get(), ODD_FULL);
-    let moved = source.split_to_default(0).unwrap();
-    assert!(source.layout.is_inline());
-    assert_eq!(vector::full_len(moved.layout.owner()), Some(0));
-    assert!(moved.is_empty() && moved.is_unique());
-    assert_eq!(moved.try_into_vec().ok().unwrap().capacity(), 0);
+    let empty = StdVec::<u8>::new();
+    let base = empty.as_ptr();
+    let mut source = TwoWord::<u8>::try_from_shared_vec(empty).unwrap();
+    assert!(source.layout.is_inline() && source.allocator().is_none());
+    assert!(source.split_to_default(0).is_none());
+    assert!(source.is_empty() && source.is_unique());
+    let recovered = source.try_into_vec().ok().unwrap();
+    assert_eq!((recovered.as_ptr(), recovered.capacity()), (base, 0));
   }
 
   // The whole-window thaw refuses a two-word window that another handle shares, and leaves it as

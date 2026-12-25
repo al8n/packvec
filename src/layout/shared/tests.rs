@@ -502,12 +502,9 @@ fn inline_and_empty_windows_convert_into_a_fresh_vector() {
       assert!(source.clone().into_vec().is_empty());
       assert!(source.try_into_vec().ok().unwrap().is_empty());
     }
-    // An exact vector without an allocation is a raw marker of length zero.
+    // An empty vector without an allocation yields an empty inline handle.
     let unallocated = Vec::<u8, S>::try_from_shared_vec(StdVec::new()).unwrap();
-    assert_eq!(
-      vector::full_len(unallocated.layout.owner()),
-      vector::AVAILABLE.then_some(0)
-    );
+    assert!(unallocated.layout.is_inline() && unallocated.allocator().is_none());
     let values = unallocated.try_into_vec().ok().unwrap();
     assert_eq!((values.len(), values.capacity()), (0, 0));
   }
@@ -690,10 +687,14 @@ fn whole_vec_round_trip_preserves_even_an_empty_allocation() {
     original.extend(0u32..len);
     let (base, capacity) = (original.as_ptr(), original.capacity());
     let source = Vec::<u32>::try_from_shared_vec(original).unwrap();
-    assert_eq!(
-      vector::raw(source.layout.owner()),
-      vector::AVAILABLE && capacity == len as usize
-    );
+    if capacity == 0 {
+      assert!(source.layout.is_inline() && source.allocator().is_none());
+    } else {
+      assert_eq!(
+        vector::raw(source.layout.owner()),
+        vector::AVAILABLE && capacity == len as usize
+      );
+    }
     let result = source.try_into_vec().ok().unwrap();
     assert_eq!(
       (result.as_ptr(), result.len(), result.capacity()),
@@ -755,9 +756,10 @@ fn adopted_vectors_hold_a_marker_or_one_header_placed_by_their_spare_capacity() 
             Vec::<T, S>::try_from_vec(values)
           }
           .unwrap();
-          if capacity == 0 && !shared {
-            // The copying constructor has no allocation to keep.
+          if capacity == 0 {
+            // An empty vector with no allocation yields an empty handle.
             assert!(source.layout.is_inline() && source.is_empty());
+            assert!(source.allocator().is_none());
             assert!(source.try_into_vec().ok().unwrap().is_empty());
             continue;
           }
@@ -2215,14 +2217,12 @@ fn empty_external_windows_move_whole() {
     assert!(moved.is_empty());
     assert_eq!(moved.layout.owner(), STATIC_OWNER);
 
-    // The full raw marker of an empty vector, over its dangling pointer.
+    // An unallocated empty vector yields an empty inline handle.
     let mut empty = Vec::<u8, S>::try_from_shared_vec(StdVec::new()).unwrap();
-    assert_eq!(vector::full_len(empty.layout.owner()), Some(0));
-    let moved = empty.split_to_default(0).unwrap();
-    assert!(empty.layout.is_inline());
-    assert_eq!(vector::full_len(moved.layout.owner()), Some(0));
-    assert!(moved.is_unique());
-    assert_eq!(moved.try_into_vec().ok().unwrap().capacity(), 0);
+    assert!(empty.layout.is_inline() && empty.allocator().is_none());
+    assert!(empty.split_to_default(0).is_none());
+    assert!(empty.is_unique());
+    assert_eq!(empty.try_into_vec().ok().unwrap().capacity(), 0);
   }
   wide_budgets!(check);
 }
