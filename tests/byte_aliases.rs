@@ -139,9 +139,12 @@ fn one_word_buffers_freeze_into_handles() {
   assert_eq!(BytesN::<ONE_WORD>::from(buffer), *b"ab");
 }
 
-// With `alloc` or `std` but without shared ownership, a buffer of three or more
-// words can hold a heap window that `freeze` refuses, and has no conversion.
-#[cfg(any(packvec_atomic, not(any(feature = "std", feature = "alloc"))))]
+// On targets without pointer-width atomics (and without `extra-platforms`), wider
+// budgets omit `From` even in `core`-only builds so enabling `alloc` or `std` is additive.
+#[cfg(all(
+  not(packvec_no_atomic),
+  any(target_has_atomic = "ptr", feature = "extra-platforms")
+))]
 #[test]
 fn buffers_freeze_into_handles() {
   let frozen = Bytes::from(BytesMut::try_inline_from_slice(b"abc").unwrap());

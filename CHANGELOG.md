@@ -36,6 +36,7 @@ bare generic calls to name the alias or budget:
 - Renamed `ThinVec::try_unwrap_into_vec` and `LocalThinVec::try_unwrap_into_vec` to `try_into_vec`.
 - Removed panicking `From<&Uint8Array>` and `From<Uint8Array>` for `Vec<u8, S>` and `VecMut<u8, S>` (feature `wasm`) and made `TryFrom<&Uint8Array>` / `TryFrom<Uint8Array>` (`Error = FromUint8ArrayError`) unconditional across all feature tiers; use `TryFrom::try_from` or `try_from_uint8_array`.
 - Removed `core`-only `TryFrom<&[u8]>` and `TryFrom<&str>` on `VecMut<u8, S>` and `TryFrom<&str>` on `Utf8VecMut<S>` (which disappeared when enabling `alloc` or `std`); use `try_copy_from_slice` / `try_copy_from_str` or `try_inline_from_slice` / `try_inline_from_str` without an allocator.
+- Made `From<VecMut<u8, S, A>> for Vec<u8, S, A>` and `From<Utf8VecMut<S, A>> for Utf8Vec<S, A>` strictly feature-additive on targets without pointer-width atomics: wider budgets (`>= 3` words and `U0`) no longer implement them in `core`-only builds unless `extra-platforms` is enabled; use `try_freeze` or `freeze`.
 
 ### What is new
 

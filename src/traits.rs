@@ -410,13 +410,13 @@ impl From<String> for Vec<u8, typenum::U0> {
 /// Freezes the buffer, as its `freeze` method does, on each budget whose `freeze` cannot fail.
 ///
 /// Those are the one-word budget, whose buffer never leaves its inline storage, and the budgets of
-/// three or more words, the default and zero budgets among them, wherever every heap window
-/// freezes: with shared ownership, which native pointer-width atomics or `extra-platforms`
-/// provide, and without `alloc` and `std`, where no buffer has a heap window. The two-word budget,
-/// `BytesN<16>` on 64-bit targets, freezes a heap window only as a unique vector prefix, so it has
-/// no such conversion, and nor have the wider budgets with `alloc` or `std` but without shared
-/// ownership. On every budget `try_freeze` freezes the buffer, or returns one it cannot freeze.
-/// Refused memory ends the process, as in `freeze`.
+/// three or more words, the default and zero budgets among them, on targets with native
+/// pointer-width atomics or with the `extra-platforms` feature enabled (regardless of whether
+/// `alloc` or `std` is enabled, so turning on an allocator never removes this conversion). The
+/// two-word budget, `BytesN<16>` on 64-bit targets, freezes a heap window only as a unique vector
+/// prefix, so it has no such conversion, and nor have the wider budgets on targets without
+/// pointer-width atomics unless `extra-platforms` is enabled. On every budget `try_freeze` freezes
+/// the buffer, or returns one it cannot freeze. Refused memory ends the process, as in `freeze`.
 ///
 /// ```
 /// use packvec::{BytesMutN, BytesN};

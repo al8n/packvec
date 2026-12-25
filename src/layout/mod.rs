@@ -313,7 +313,10 @@ macro_rules! class {
     impl class::SharedStorage for $size {}
     #[cfg(any(feature = "std", feature = "alloc"))]
     impl class::Growable for $size {}
-    #[cfg(any(packvec_atomic, not(any(feature = "std", feature = "alloc"))))]
+    #[cfg(all(
+      not(packvec_no_atomic),
+      any(target_has_atomic = "ptr", feature = "extra-platforms")
+    ))]
     impl class::InfallibleFreeze for $size {}
     #[cfg(all(
       any(feature = "std", feature = "alloc"),
