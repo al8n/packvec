@@ -134,9 +134,11 @@ is done with it. With shared ownership, heap elements stay where they are under 
 handle, `slice`, `split_off`, `split_to` and `freeze`. That is the budget for code that gives their
 address away, such as a driver of `io_uring` or of a device.
 
-`S: SharedSize` bounds code to the budgets on which `copy_from_slice` and `copy_from_str` never
-run out of capacity: `U0` and every budget of three words or more, where shared ownership is
-available. A smaller budget is then a compile error and not a panic.
+`S: SharedSize` bounds `copy_from_slice`, `copy_from_slice_in`, `copy_from_str`, and
+`copy_from_str_in` to the budgets on which copying never runs out of capacity: `U0` and every
+budget of three words or more, where shared ownership is available. Smaller budgets and builds
+without shared ownership use `try_copy_from_slice` / `try_copy_from_str` instead, so a budget
+that cannot spill to shared storage is a compile error and not a panic.
 
 ```rust
 use packvec::{VecN, MAX_HANDLE_BYTES};

@@ -84,7 +84,7 @@ fn try_get_error_bidirectional_conversion() {
 
 #[test]
 fn direct_bytes_buf_on_inline_and_static_vec() {
-  let mut inline = Bytes::copy_from_slice(b"\x01\x02\x03\x04\x05\x06\x07ok");
+  let mut inline = Bytes::try_copy_from_slice(b"\x01\x02\x03\x04\x05\x06\x07ok").unwrap();
   assert_eq!(bytes::Buf::remaining(&inline), 9);
   assert!(bytes::Buf::has_remaining(&inline));
   assert_eq!(

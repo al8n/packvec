@@ -908,7 +908,8 @@ mod alloc_tests {
     assert_eq!(short_mut.as_str(), "\u{FFFD}");
     assert!(lives_inline(&short_mut, short_mut.as_bytes()));
 
-    let short_ro = Utf8Bytes::try_from_utf8_lossy(Bytes::copy_from_slice(b"\xff")).unwrap();
+    let short_ro =
+      Utf8Bytes::try_from_utf8_lossy(Bytes::try_copy_from_slice(b"\xff").unwrap()).unwrap();
     assert_eq!(short_ro.as_str(), "\u{FFFD}");
     assert!(lives_inline(&short_ro, short_ro.as_bytes()));
 

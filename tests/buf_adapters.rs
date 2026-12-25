@@ -422,13 +422,13 @@ fn take_copy_to_bytes() {
 #[test]
 #[should_panic]
 fn take_copy_to_bytes_panics() {
-  let abcd = Bytes::copy_from_slice(b"abcd");
+  let abcd = Bytes::try_copy_from_slice(b"abcd").unwrap();
   abcd.take(2).copy_to_bytes(3);
 }
 
 #[test]
 fn take_copy_to_bytes_twin_errs_where_the_form_panics() {
-  let mut take = Bytes::copy_from_slice(b"abcd").take(2);
+  let mut take = Bytes::try_copy_from_slice(b"abcd").unwrap().take(2);
   assert_eq!(
     take.try_copy_to_bytes(3).unwrap_err(),
     TryCopyToBytesError::NotEnoughBytes(TryGetError {

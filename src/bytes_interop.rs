@@ -54,7 +54,7 @@ impl From<TryGetError> for bytes::TryGetError {
 /// ```compile_fail,E0597
 /// use std::alloc::System;
 /// let arena = System;
-/// let handle = packvec::Bytes::copy_from_slice_in(&[7; 100], &arena);
+/// let handle = packvec::Bytes::try_copy_from_slice_in(&[7; 100], &arena).unwrap();
 /// assert_eq!(bytes::Bytes::from(handle), [7; 100][..]);
 /// ```
 ///

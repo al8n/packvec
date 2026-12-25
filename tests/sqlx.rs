@@ -180,7 +180,7 @@ fn inline_decode_allocates_zero_heap_bytes() {
 
 #[test]
 fn encode_and_decode_round_trip_across_handles_slices_and_options() {
-  let mut bytes = Bytes::copy_from_slice(b"pre:window");
+  let mut bytes = Bytes::try_copy_from_slice(b"pre:window").unwrap();
   bytes.advance(4);
   assert_eq!(<Bytes as Encode<'_, Any>>::size_hint(&bytes), 6);
 
@@ -188,7 +188,7 @@ fn encode_and_decode_round_trip_across_handles_slices_and_options() {
   bytes_mut.advance(4);
   assert_eq!(<BytesMut as Encode<'_, Any>>::size_hint(&bytes_mut), 7);
 
-  let mut utf8 = Utf8Bytes::copy_from_str("skip:aé🦀!");
+  let mut utf8 = Utf8Bytes::try_copy_from_str("skip:aé🦀!").unwrap();
   utf8.advance(5);
   assert_eq!(<Utf8Bytes as Encode<'_, Any>>::size_hint(&utf8), 8);
 

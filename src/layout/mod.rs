@@ -191,9 +191,12 @@ pub trait AssocInlineSize {
 /// longer than that. The promise is about capacity alone: a copy past the inline capacity
 /// allocates as `std::vec::Vec::to_vec` does, and an allocation failure follows that contract.
 ///
-/// A budget without the trait refuses the longer input, by a panic or by a
-/// [`TryPutError`](crate::error::TryPutError). Generic code that builds handles from borrowed input
-/// bounds its budget by `SharedSize`, so that such a budget is a compile error and not a panic.
+/// Budgets without `SharedSize` do not provide `copy_from_slice`, `copy_from_slice_in`,
+/// `copy_from_str`, or `copy_from_str_in`; use `try_copy_from_slice` / `try_copy_from_str`
+/// (which return [`TryPutError`](crate::error::TryPutError) for inputs that do not fit) or
+/// `try_inline_from_slice` / `try_inline_from_str` instead. Generic code that builds handles
+/// from borrowed input bounds its budget by `SharedSize`, so that a budget without shared storage
+/// is a compile error and not a panic.
 ///
 /// ```
 /// use packvec::{SharedSize, Utf8Vec};

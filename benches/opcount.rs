@@ -855,15 +855,53 @@ mod driver {
     true
   }
 
+  /// Copies a borrowed slice into `Vec<u8, Self>`, using `copy_from_slice` on `SharedSize`
+  /// budgets and `try_copy_from_slice` on two-word handles.
+  trait CopySlice: InlineSize {
+    fn copy_from(values: &[u8]) -> Vec<u8, Self>;
+  }
+
+  impl CopySlice for typenum::U0 {
+    #[inline(always)]
+    fn copy_from(values: &[u8]) -> Vec<u8, Self> {
+      Vec::<u8, Self>::copy_from_slice(values)
+    }
+  }
+
+  impl CopySlice for typenum::U16 {
+    #[inline(always)]
+    fn copy_from(values: &[u8]) -> Vec<u8, Self> {
+      Vec::<u8, Self>::try_copy_from_slice(values).expect("representable input")
+    }
+  }
+
+  impl CopySlice for typenum::U24 {
+    #[inline(always)]
+    fn copy_from(values: &[u8]) -> Vec<u8, Self> {
+      Vec::<u8, Self>::copy_from_slice(values)
+    }
+  }
+
+  impl CopySlice for typenum::U32 {
+    #[inline(always)]
+    fn copy_from(values: &[u8]) -> Vec<u8, Self> {
+      Vec::<u8, Self>::copy_from_slice(values)
+    }
+  }
+
   /// The `n_*` rows of `OWNED_CASES`.
-  fn owned<S: WritableSize<u8>, const FORGET: bool>(case: &Case, setup_only: bool, k: u64) -> bool {
+  fn owned<S: WritableSize<u8> + CopySlice, const FORGET: bool>(
+    case: &Case,
+    setup_only: bool,
+    k: u64,
+  ) -> bool {
     let len = case.len;
     // A handle over a vector of exact capacity, never shared.
     let fresh =
       move || <Vec<u8, S> as Handle>::from_vec(input(len, len)).expect("representable input");
     match case.op {
       "copy_from_slice" => run_fresh::<_, FORGET>(
-        move || Vec::<u8, S>::copy_from_slice(black_box(&CONTENTS[..len])),
+        move || S::copy_from(black_box(&CONTENTS[..len])),
         setup_only,
         k,
       ),

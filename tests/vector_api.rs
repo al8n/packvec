@@ -207,7 +207,7 @@ fn inline_truncation_preserves_advanced_windows_in_each_cursor_encoding() {
 #[test]
 fn copied_values_use_inline_capacity_and_report_unsupported_overflow() {
   let source = [1u8, 2, 3];
-  let copy = Vec::<u8>::copy_from_slice(&source);
+  let copy = Vec::<u8>::try_copy_from_slice(&source).unwrap();
   assert_eq!(copy.as_slice(), &source);
   type OneWord = VecN<u8, { size_of::<usize>() }>;
   assert_eq!(
@@ -217,7 +217,6 @@ fn copied_values_use_inline_capacity_and_report_unsupported_overflow() {
       available: OneWord::INLINE_CAPACITY,
     })
   );
-  assert!(catch_unwind(|| OneWord::copy_from_slice(&[9; 64])).is_err());
 }
 
 #[cfg(packvec_atomic)]
@@ -235,7 +234,6 @@ fn two_word_borrowed_copy_spills_when_the_owned_vector_fits() {
       copied.clone().as_slice().as_ptr(),
       copied.as_slice().as_ptr()
     );
-    assert_eq!(TwoWords::copy_from_slice(&input).as_slice(), &input);
   } else {
     assert!(copied.is_err());
   }
@@ -272,7 +270,9 @@ fn core_only_copy_does_not_require_send_or_sync() {
 
   let source = [Local(core::ptr::null_mut())];
   assert!(
-    Vec::<Local>::copy_from_slice(&source).as_slice()[0]
+    Vec::<Local>::try_copy_from_slice(&source)
+      .unwrap()
+      .as_slice()[0]
       .0
       .is_null()
   );

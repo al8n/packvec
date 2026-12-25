@@ -910,20 +910,16 @@ mod vectors {
 
   type Handle<T, S, A> = packvec::Vec<T, S, A>;
 
-  /// How the driver copies a slice into an allocator, or gives the allocator back.
+  /// How the driver copies a slice into an allocator, or declines to copy.
   trait CopyIn<T> {
-    fn copy<S: InlineSize, A: Allocator>(values: &[T], alloc: A) -> Result<Handle<T, S, A>, A>;
+    fn copy<S: InlineSize, A: Allocator>(values: &[T], alloc: A) -> Option<Handle<T, S, A>>;
   }
 
   struct Copies;
 
   impl<T: Copy + Send + Sync> CopyIn<T> for Copies {
-    fn copy<S: InlineSize, A: Allocator>(values: &[T], alloc: A) -> Result<Handle<T, S, A>, A> {
-      // Two words hold no zero-sized elements past the inline capacity.
-      if size_of::<T>() == 0 && S::HANDLE_BYTES <= 2 * WORD {
-        return Err(alloc);
-      }
-      Ok(Handle::copy_from_slice_in(values, alloc))
+    fn copy<S: InlineSize, A: Allocator>(values: &[T], alloc: A) -> Option<Handle<T, S, A>> {
+      Handle::try_copy_from_slice_in(values, alloc).ok()
     }
   }
 
@@ -931,8 +927,9 @@ mod vectors {
   struct NoCopies;
 
   impl<T> CopyIn<T> for NoCopies {
-    fn copy<S: InlineSize, A: Allocator>(_: &[T], alloc: A) -> Result<Handle<T, S, A>, A> {
-      Err(alloc)
+    fn copy<S: InlineSize, A: Allocator>(_: &[T], alloc: A) -> Option<Handle<T, S, A>> {
+      drop(alloc);
+      None
     }
   }
 
@@ -987,7 +984,7 @@ mod vectors {
       1 if room => Some(adopt(elements(3), 40, fresh())),
       2 if room => {
         let model = elements(40);
-        let copy = C::copy(&model, fresh()).ok();
+        let copy = C::copy(&model, fresh());
         copy.map(|handle| View { handle, model })
       }
       0..=2 => None,
@@ -1845,7 +1842,7 @@ mod owners {
       let count = |handle: Handle<u8, S, Ledger>| {
         assert_eq!(requests_of_the_pieces(handle, || book.requests()), 0);
       };
-      count(Handle::copy_from_slice_in(&BYTES, book.ledger()));
+      count(Handle::try_copy_from_slice_in(&BYTES, book.ledger()).unwrap());
       if S::HANDLE_BYTES > 2 * WORD {
         count(Handle::try_from_owner_in(BYTES, book.ledger()).unwrap());
       }
@@ -1858,7 +1855,10 @@ mod owners {
       let count = |handle: Handle<u8, S, TlsBump>, asks: usize| {
         assert_eq!(requests_of_the_pieces(handle, TlsBump::requests), asks);
       };
-      count(Handle::copy_from_slice_in(&BYTES, TlsBump::new()), 0);
+      count(
+        Handle::try_copy_from_slice_in(&BYTES, TlsBump::new()).unwrap(),
+        0,
+      );
       if S::HANDLE_BYTES > 2 * WORD {
         count(Handle::try_from_owner_in(BYTES, TlsBump::new()).unwrap(), 0);
       }

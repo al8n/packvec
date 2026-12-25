@@ -2,7 +2,7 @@
 
 use core::marker::PhantomData;
 use packvec::{AssocInlineSize, InlineSize, SharedSize, TryPutError, Utf8Vec, Vec};
-use std::{panic::catch_unwind, vec::Vec as StdVec};
+use std::vec::Vec as StdVec;
 
 // The type-level budget of `N` bytes.
 type Budget<const N: usize> = <[u8; N] as AssocInlineSize>::Size;
@@ -166,7 +166,6 @@ fn refuses_long_copies<S: InlineSize>() {
       available: capacity
     })
   );
-  assert!(catch_unwind(|| Vec::<(), S>::copy_from_slice(&source)).is_err());
 }
 
 #[test]
@@ -188,15 +187,15 @@ fn a_one_word_budget_refuses_every_copy_past_its_inline_capacity() {
         available: capacity
       })
     );
-    assert!(catch_unwind(|| Vec::<u8, One>::copy_from_slice(&source)).is_err());
 
     let string = text(len);
     assert!(Utf8Vec::<One>::try_copy_from_str(&string).is_err());
-    assert!(catch_unwind(|| Utf8Vec::<One>::copy_from_str(&string)).is_err());
   }
   let inline = bytes(capacity);
   assert_eq!(
-    Vec::<u8, One>::copy_from_slice(&inline).as_slice(),
+    Vec::<u8, One>::try_copy_from_slice(&inline)
+      .unwrap()
+      .as_slice(),
     inline.as_slice()
   );
 }
@@ -212,5 +211,4 @@ fn a_two_word_budget_refuses_a_vector_past_its_length_limit() {
   let error = Vec::<u8, Two>::try_copy_from_slice(&source).unwrap_err();
   assert_eq!(error.requested, 32_768);
   assert!(error.available <= 32_767);
-  assert!(catch_unwind(|| Vec::<u8, Two>::copy_from_slice(&source)).is_err());
 }

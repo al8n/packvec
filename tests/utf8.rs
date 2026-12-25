@@ -54,7 +54,7 @@ fn default_utf8_aliases_require_no_type_annotations() {
 #[test]
 fn multi_byte_char_boundaries_reject_splits_slices_and_edits() {
   let text = "aéb🦀c"; // indices: a[0..1], é[1..3], b[3..4], 🦀[4..8], c[8..9]
-  let utf8 = Utf8Bytes::copy_from_str(text);
+  let utf8 = Utf8Bytes::try_copy_from_str(text).unwrap();
 
   for bad in [2_usize, 5, 6, 7] {
     assert!(matches!(
@@ -328,7 +328,7 @@ fn comparisons_indexing_borrow_and_conversions_match_str() {
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[test]
 fn alloc_comparisons_conversions_and_str_ext() {
-  let ro = Utf8Bytes::copy_from_str("hello");
+  let ro = Utf8Bytes::try_copy_from_str("hello").unwrap();
   let mut rw = Utf8BytesMut::from("hello");
   let owned = String::from("hello");
   let cow_borrowed = Cow::Borrowed("hello");
@@ -354,7 +354,7 @@ fn alloc_comparisons_conversions_and_str_ext() {
   let s: String = ro.into_string();
   assert_eq!(s, "hello");
 
-  let bad_bytes = Bytes::copy_from_slice(&[b'h', b'i', 0xff]);
+  let bad_bytes = Bytes::try_copy_from_slice(&[b'h', b'i', 0xff]).unwrap();
   assert_eq!(Utf8Bytes::from_utf8_lossy(bad_bytes), "hi\u{FFFD}");
 
   // `into_mut` works across inline and static backings.

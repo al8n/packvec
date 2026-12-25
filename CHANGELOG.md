@@ -30,6 +30,7 @@ bare generic calls to name the alias or budget:
 - `LocalVec::from(local_thin)` -> `packvec::LocalVec::<T>::from(local_thin)` or `packvec::LocalVecN::<T, 0>::from(local_thin)`.
 - Removed `Vec::from_slice`; use `Vec::copy_from_slice` (on `SharedSize` budgets) or `Vec::try_copy_from_slice`.
 - Renamed inline-only `Vec::try_from_slice` / `VecMut::try_from_slice` to `try_inline_from_slice` and `Utf8Vec::try_from_str` / `Utf8VecMut::try_from_str` to `try_inline_from_str` (use `try_copy_from_slice` / `try_copy_from_str` when heap fallback is wanted; `ThinVec::try_from_slice` and `LocalThinVec::try_from_slice` keep their names).
+- Bounded `Vec::copy_from_slice`, `Vec::copy_from_slice_in`, `Utf8Vec::copy_from_str`, and `Utf8Vec::copy_from_str_in` on `S: SharedSize`; smaller budgets (one or two words) and builds without shared ownership now use `try_copy_from_slice` / `try_copy_from_slice_in` / `try_copy_from_str` / `try_copy_from_str_in` (or `try_inline_from_slice` / `try_inline_from_str`).
 
 ### What is new
 

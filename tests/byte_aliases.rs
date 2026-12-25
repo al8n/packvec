@@ -29,7 +29,10 @@ fn the_default_aliases_need_no_type_annotation() {
   assert_eq!(byte_count(&empty), 0);
   let fallback = Bytes::default();
   assert_eq!(byte_count(&fallback), 0);
+  #[cfg(packvec_atomic)]
   let copied = Bytes::copy_from_slice(b"abc");
+  #[cfg(not(packvec_atomic))]
+  let copied = Bytes::try_copy_from_slice(b"abc").unwrap();
   assert_eq!(byte_count(&copied), 3);
   let mut buffer = BytesMut::new();
   buffer.extend_from_slice(b"abc");
