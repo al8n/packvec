@@ -271,7 +271,6 @@ pub(crate) mod class {
       feature = "borsh",
       feature = "arbitrary",
       feature = "quickcheck",
-      feature = "proptest",
       feature = "schemars",
       feature = "wasm",
       feature = "sqlx"
@@ -325,7 +324,6 @@ macro_rules! class {
         feature = "borsh",
         feature = "arbitrary",
         feature = "quickcheck",
-        feature = "proptest",
         feature = "schemars",
         feature = "wasm",
         feature = "sqlx"

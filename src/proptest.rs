@@ -21,10 +21,7 @@ extern crate std;
 
 use crate::{InlineSize, Utf8Vec, Utf8VecMut, Vec, VecMut, WritableSize};
 #[cfg(any(feature = "std", feature = "alloc"))]
-use crate::{
-  LocalVec,
-  layout::{class, local::MAX_RC_BYTES},
-};
+use crate::{LocalVec, SharedSize, layout::local::MAX_RC_BYTES};
 use core::fmt;
 use proptest::{
   arbitrary::{Arbitrary, StrategyFor, any},
@@ -210,25 +207,17 @@ pub fn utf8_bytes_mut<S: WritableSize<u8>>(size: impl Into<SizeRange>) -> Utf8By
 /// each end of `size` cut at the most bytes that an `Rc` holds and at the generator's limit, which
 /// the [module](self) states.
 ///
-/// A `LocalVec` holds nothing but an `Rc`, which a handle of three machine words or more holds, so
-/// the budgets of one and two words have no strategy. The bound that says so is a sealed class of
-/// the layout, which code outside this crate cannot name, so a caller names a concrete budget,
-/// such as `local_bytes::<DefaultSize>(0..64)`, and code generic over the budget cannot forward
-/// one.
+/// Bounded on [`SharedSize`], which covers [`typenum::U0`] and every budget of
+/// three machine words or more when shared ownership is enabled; generic code can forward
+/// `S: SharedSize`.
 ///
 /// # Panics
 ///
 /// Panics if `size` is empty or reversed, a logic error of the caller's, as slicing with such a
 /// range panics. The panic comes when the strategy is made, before it draws any value.
 #[cfg(any(feature = "std", feature = "alloc"))]
-#[allow(
-  private_bounds,
-  reason = "the budgets that hold an `Rc` are a sealed class of the layout"
-)]
 #[track_caller]
-pub fn local_bytes<S: InlineSize + class::External>(
-  size: impl Into<SizeRange>,
-) -> LocalBytesStrategy<S> {
+pub fn local_bytes<S: SharedSize>(size: impl Into<SizeRange>) -> LocalBytesStrategy<S> {
   let size = capped_with(size.into(), MAX_RC_BYTES, MAX_TREES);
   LocalBytesStrategy(
     collection::vec(any::<u8>(), size).prop_map(local::<S> as fn(StdVec<u8>) -> LocalVec<u8, S>),
@@ -261,10 +250,9 @@ impl<S: WritableSize<u8>> Arbitrary for VecMut<u8, S> {
 
 /// The values of [`local_bytes`], at lengths in proptest's default size range for collections.
 ///
-/// A `LocalVec` holds nothing but an `Rc`, which a handle of three machine words or more holds, so
-/// the budgets of one and two words have no `LocalVec` to draw.
+/// Bounded on [`SharedSize`], matching [`local_bytes`].
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<S: InlineSize + class::External> Arbitrary for LocalVec<u8, S> {
+impl<S: SharedSize> Arbitrary for LocalVec<u8, S> {
   type Parameters = ();
   type Strategy = LocalBytesStrategy<S>;
 
