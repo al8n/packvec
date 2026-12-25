@@ -61,8 +61,11 @@ use core::{
   ops::{Bound, Range, RangeBounds},
 };
 #[cfg(feature = "cower")]
+#[doc(hidden)]
+pub use cower_interop::PackedRepr;
+#[cfg(feature = "cower")]
 #[cfg_attr(docsrs, doc(cfg(feature = "cower")))]
-pub use cower_interop::{Packed, PackedMut, PackedRepr};
+pub use cower_interop::{Packed, PackedMut};
 pub use error::{
   ByteEditError, ConversionError, ConversionErrorKind, FromBytesError, FromUtf8Error,
   IntegerOutOfRange, InvalidCharBoundary, InvalidIntegerLength, LengthMismatch, OutOfBounds,

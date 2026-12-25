@@ -42,6 +42,7 @@ bare generic calls to name the alias or budget:
 - Marked every public error enum (`TryReserveError`, `ByteEditError`, `TryGetIntegerError`, `TryPutIntegerError`, `TryPutIntegerCheckedError`, `Utf8IndexError`, `Utf8EditError`, `Utf8FormatError`, `FromBytesError`, `wasm::InvalidUtf16Scalar`, `wasm::FromJsStringError`, `wasm::FromUint8ArrayError`, and `wasm::FromUint8ArrayUtf8Error`) `#[non_exhaustive]`; add a wildcard `_ => ...` arm to exhaustive `match` expressions.
 - Replaced the `proptest::{BytesStrategy, BytesMutStrategy, LocalBytesStrategy, Utf8BytesStrategy, Utf8BytesMutStrategy}` type aliases (feature `proptest`) with opaque newtype structs and corresponding `*ValueTree` shrink-tree structs implementing `proptest::strategy::Strategy` and `ValueTree`; depend on the `Strategy` / `ValueTree` traits instead of `proptest::strategy::Map`.
 - Bounded `proptest::local_bytes` and `proptest::arbitrary::Arbitrary for LocalVec<u8, S>` (feature `proptest`) on `S: SharedSize` instead of a private layout trait; generic callers can now bound on `SharedSize` (on builds without shared ownership, draw bytes with `proptest::collection::vec` and wrap via `LocalVec::try_from_rc`).
+- Marked `PackedRepr` (feature `cower`) `#[doc(hidden)]`; it is an internal `cower::ToOwned::Storage` implementation detail, so use `cower::Cow<'_, T, Packed<S>>` / `cower::Cow<'_, T, PackedMut<S>>` and `into_repr` instead of naming `PackedRepr` directly.
 
 ### What is new
 

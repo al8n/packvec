@@ -179,6 +179,7 @@ impl<S: InlineSize> sealed::Policy for PackedMut<S> {}
 /// [`CowRepr`] promotes only through `From<&'a T>`, which the handles do not have for every
 /// borrowed type and build. Use `into_repr` to match the two variants. No other policy can use this
 /// storage: the bound on `P` is sealed.
+#[doc(hidden)]
 #[cfg_attr(docsrs, doc(cfg(feature = "cower")))]
 pub struct PackedRepr<'a, T: ?Sized + ToOwned<P>, P: sealed::Policy>(CowRepr<'a, T, P>);
 
