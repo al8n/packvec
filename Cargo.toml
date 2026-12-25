@@ -15,8 +15,8 @@ exclude = ["/.github/", "/ci/", "/.codecov.yml", "/deny.toml"]
 
 [features]
 default = ["std"]
-std = ["serde_core?/std", "borsh?/std", "schemars?/std", "bytemuck?/extern_crate_std", "zerocopy?/std", "bytes?/std", "wasm-bindgen?/std", "js-sys?/std", "simdutf8?/std", "vitrina?/std"]
-alloc = ["serde_core?/alloc", "bytemuck?/extern_crate_alloc", "zerocopy?/alloc", "vitrina?/alloc"]
+std = ["serde_core?/std", "borsh?/std", "schemars?/std", "bytemuck?/extern_crate_std", "zerocopy?/std", "bytes?/std", "wasm-bindgen?/std", "js-sys?/std", "simdutf8?/std", "vitrina?/std", "cower?/std"]
+alloc = ["serde_core?/alloc", "bytemuck?/extern_crate_alloc", "zerocopy?/alloc", "vitrina?/alloc", "cower?/alloc"]
 extra-platforms = ["alloc", "dep:portable-atomic", "dep:portable-atomic-util", "bytes?/extra-platforms"]
 
 serde = ["dep:serde_core"]
@@ -34,6 +34,7 @@ sqlx = ["dep:sqlx"]
 async-graphql = ["dep:async-graphql", "dep:bytes"]
 simdutf8 = ["dep:simdutf8"]
 vitrina = ["dep:vitrina"]
+cower = ["dep:cower"]
 
 [dependencies]
 typenum = { version = "1.20", default-features = false }
@@ -56,6 +57,7 @@ sqlx = { version = "0.9", optional = true, default-features = false, features = 
 async-graphql = { version = "7", optional = true, default-features = false }
 simdutf8 = { version = "0.1", optional = true, default-features = false }
 vitrina = { version = "0.1.3", optional = true, default-features = false }
+cower = { version = "0.1.3", optional = true, default-features = false }
 
 [dev-dependencies]
 allocation-counter = "0.8"
