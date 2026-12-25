@@ -6,6 +6,8 @@ use super::{Buf, Chain, Limit, UninitSlice, panic_advance, panic_does_not_fit, p
 use crate::error::{
   InvalidIntegerLength, TryGetError, TryPutError, TryPutIntegerCheckedError, TryPutIntegerError,
 };
+#[cfg(any(feature = "std", feature = "alloc"))]
+use core::alloc::Allocator;
 use core::{
   mem::{self, MaybeUninit},
   ptr,
@@ -1245,7 +1247,7 @@ unsafe impl<T: BufMut + ?Sized> BufMut for &mut T {
 
 // SAFETY: As for `&mut T`: every required method forwards to the boxed target's.
 #[cfg(any(feature = "std", feature = "alloc"))]
-unsafe impl<T: BufMut + ?Sized> BufMut for Box<T> {
+unsafe impl<T: BufMut + ?Sized, A: Allocator> BufMut for Box<T, A> {
   deref_forward_bufmut!();
 }
 
@@ -1365,6 +1367,11 @@ unsafe impl BufMut for &mut [MaybeUninit<u8>] {
   }
 }
 
+/// Appends to the vector, over any allocator. A vector in an arena takes writes here, and becomes a
+/// [`Bytes`](crate::Bytes) by `From`, which keeps the buffer.
+///
+/// Refused memory ends the process, in the `try_` forms too, as std's own appends do. The vector's
+/// `try_reserve(n)` first avoids that for the next `n` bytes.
 // SAFETY: The chunk is the vector's spare capacity: the slots past its initialized elements,
 // which the vector owns and borrows out exclusively. `advance_mut` checks `cnt` against that
 // spare capacity before `set_len` exposes its first `cnt` slots, which the caller initialized.
@@ -1373,7 +1380,7 @@ unsafe impl BufMut for &mut [MaybeUninit<u8>] {
 // goes through `reserve_std_vec`, which never asks for more than `isize::MAX` bytes while the
 // length it makes room for fits.
 #[cfg(any(feature = "std", feature = "alloc"))]
-unsafe impl BufMut for StdVec<u8> {
+unsafe impl<A: Allocator> BufMut for StdVec<u8, A> {
   #[inline]
   fn remaining_mut(&self) -> usize {
     // A vector can never have more than isize::MAX bytes
@@ -1479,7 +1486,10 @@ unsafe impl BufMut for StdVec<u8> {
 // yields an empty chunk while it reports bytes, ends the copy with an error before the next
 // append.
 #[cfg(any(feature = "std", feature = "alloc"))]
-fn put_std_vec<T: Buf>(vec: &mut StdVec<u8>, mut src: T) -> Result<(), TryPutError> {
+fn put_std_vec<T: Buf, A: Allocator>(
+  vec: &mut StdVec<u8, A>,
+  mut src: T,
+) -> Result<(), TryPutError> {
   let requested = src.remaining();
   let available = vec.remaining_mut();
   // An empty first chunk while the source reports bytes is refused here as well, before the

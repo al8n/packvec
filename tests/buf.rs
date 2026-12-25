@@ -16,7 +16,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 // give valid representations of f32 and f64 (making them easier to compare)
 // and negative signed numbers when interpreting as big endian
 // (testing Sign Extension for `Buf::get_int' and `Buf::get_int_ne`).
-const INPUT: &[u8] = b"\xffFqrjrDqPhvTc45vvq33f6bJrUtyHESuTeklWKgYd64xgzxJwvAkpYYnpNJyZSRn";
+static INPUT: &[u8] = b"\xffFqrjrDqPhvTc45vvq33f6bJrUtyHESuTeklWKgYd64xgzxJwvAkpYYnpNJyZSRn";
 
 // Whether a `Bytes` has shared storage, and so holds a copy past its inline capacity.
 const SHARED: bool = cfg!(packvec_atomic);

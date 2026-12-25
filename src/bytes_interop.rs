@@ -10,6 +10,7 @@ use crate::{
 #[cfg(packvec_atomic)]
 use crate::{Bytes, BytesMut, FromUtf8Error, Utf8Bytes, Utf8BytesMut};
 use crate::{Utf8Vec, compat::BytesBuf};
+use core::alloc::Allocator;
 
 /// Converts `bytes::TryGetError` into [`TryGetError`].
 impl From<bytes::TryGetError> for TryGetError {
@@ -34,7 +35,28 @@ impl From<TryGetError> for bytes::TryGetError {
 }
 
 /// Converts any [`Vec<u8, S>`](Vec) into `bytes::Bytes`, adopting static and heap storage without
-/// copying.
+/// copying, with every allocator that this compiles for.
+///
+/// A `bytes::Bytes` that owns the handle may go to any thread and live for ever, and every clone of
+/// the handle reaches the one allocator in its block. So the allocator is `Send`, `Sync` and
+/// `'static`. A handle over a borrowed arena, or over one that is bound to its thread, is copied
+/// instead, by `bytes::Bytes::copy_from_slice(&handle)`.
+///
+/// ```
+/// # #[cfg(all(any(feature = "std", feature = "alloc"), any(target_has_atomic = "ptr", feature = "extra-platforms")))]
+/// # {
+/// use std::alloc::System;
+/// let handle = packvec::Bytes::copy_from_slice_in(&[7; 100], &System);
+/// assert_eq!(bytes::Bytes::from(handle), [7; 100][..]);
+/// # }
+/// ```
+///
+/// ```compile_fail,E0597
+/// use std::alloc::System;
+/// let arena = System;
+/// let handle = packvec::Bytes::copy_from_slice_in(&[7; 100], &arena);
+/// assert_eq!(bytes::Bytes::from(handle), [7; 100][..]);
+/// ```
 ///
 /// Empty handles produce `bytes::Bytes::new()` without allocating. A static window becomes
 /// `bytes::Bytes::from_static` of its slice and wraps nothing. A window on a `bytes::Bytes` that
@@ -42,9 +64,9 @@ impl From<TryGetError> for bytes::TryGetError {
 /// that crosses back and forth between the two crates nests no owner. Any other heap window moves
 /// into the default layout without copying and becomes the owner of a `bytes::Bytes`. Inline
 /// handles copy their bytes.
-impl<S: InlineSize> From<Vec<u8, S>> for bytes::Bytes {
+impl<S: InlineSize, A: Allocator + Send + Sync + 'static> From<Vec<u8, S, A>> for bytes::Bytes {
   #[inline]
-  fn from(value: Vec<u8, S>) -> Self {
+  fn from(value: Vec<u8, S, A>) -> Self {
     if value.is_empty() {
       return Self::new();
     }
@@ -96,14 +118,16 @@ impl From<bytes::BytesMut> for Bytes {
   }
 }
 
-/// Freezes [`BytesMut`] into `bytes::Bytes`, adopting heap windows without copying.
+/// Freezes [`BytesMut`] into `bytes::Bytes`, adopting heap windows without copying, over an allocator
+/// that is `Send`, `Sync` and `'static`, as `From<Vec<u8, S, A>>` asks. The buffer freezes in its own
+/// allocator, whose refusal ends the process.
 ///
 /// Empty buffers produce `bytes::Bytes::new()` without allocating.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
-impl From<BytesMut> for bytes::Bytes {
+impl<A: Allocator + Send + Sync + 'static> From<BytesMut<A>> for bytes::Bytes {
   #[inline]
-  fn from(value: BytesMut) -> Self {
+  fn from(value: BytesMut<A>) -> Self {
     if value.is_empty() {
       return Self::new();
     }
@@ -112,20 +136,21 @@ impl From<BytesMut> for bytes::Bytes {
 }
 
 /// Unwraps any [`Utf8Vec<S>`](Utf8Vec) into `bytes::Bytes`, preserving static and heap storage
-/// without copying.
-impl<S: InlineSize> From<Utf8Vec<S>> for bytes::Bytes {
+/// without copying, over an allocator as `From<Vec<u8, S, A>>` asks for.
+impl<S: InlineSize, A: Allocator + Send + Sync + 'static> From<Utf8Vec<S, A>> for bytes::Bytes {
   #[inline]
-  fn from(value: Utf8Vec<S>) -> Self {
+  fn from(value: Utf8Vec<S, A>) -> Self {
     Self::from(value.into_bytes())
   }
 }
 
-/// Freezes [`Utf8BytesMut`] into `bytes::Bytes`, adopting heap storage without copying.
+/// Freezes [`Utf8BytesMut`] into `bytes::Bytes`, adopting heap storage without copying, as
+/// `From<BytesMut<A>>` does.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
-impl From<Utf8BytesMut> for bytes::Bytes {
+impl<A: Allocator + Send + Sync + 'static> From<Utf8BytesMut<A>> for bytes::Bytes {
   #[inline]
-  fn from(value: Utf8BytesMut) -> Self {
+  fn from(value: Utf8BytesMut<A>) -> Self {
     Self::from(value.into_bytes())
   }
 }
@@ -172,11 +197,8 @@ impl TryFrom<bytes::BytesMut> for Utf8Bytes {
   }
 }
 
-/// Reads from the cursor, matching [`Buf`] for [`Vec<u8, S>`](Vec).
-///
-/// `copy_to_bytes` splits static and heap windows without copying and returns them wrapped as
-/// `bytes::Bytes`.
-impl<S: InlineSize> bytes::Buf for Vec<u8, S> {
+/// Reads from the cursor, matching [`Buf`] for [`Vec<u8, S>`](Vec), with every allocator.
+impl<S: InlineSize, A: Allocator> bytes::Buf for Vec<u8, S, A> {
   #[inline]
   fn remaining(&self) -> usize {
     self.len()
@@ -216,6 +238,16 @@ impl<S: InlineSize> bytes::Buf for Vec<u8, S> {
     <Self>::advance(self, dst.len());
   }
 
+  /// Takes the next `len` bytes out, as a `bytes::Bytes`.
+  ///
+  /// - **With the default allocator, no copy** from a static slice or a heap block: the frame shares
+  ///   the storage, and one allocation wraps it.
+  /// - **With any other allocator, no copy from a static slice, and a copy from a heap block.** One
+  ///   `impl` for every allocator cannot know that this one is `'static`. Where it is, and `Send` and
+  ///   `Sync` too, `bytes::Bytes::from(handle.split_to(len))` copies nothing.
+  ///
+  /// The default allocator means the type `Global` itself. Bytes that lie in the handle itself are
+  /// always copied.
   fn copy_to_bytes(&mut self, len: usize) -> bytes::Bytes {
     let available = self.len();
     if len > available {
@@ -232,10 +264,10 @@ impl<S: InlineSize> bytes::Buf for Vec<u8, S> {
       <Self>::advance(self, len);
       return frame;
     }
-    if let Some(bytes) = S::as_default_vec(self) {
+    if let Some(bytes) = self.as_default_bytes() {
       return bytes::Bytes::from(bytes.split_to(len));
     }
-    if let Some(frame) = self.split_to_default(len) {
+    if let Some(frame) = self.hand_over(len) {
       return bytes::Bytes::from(frame);
     }
     let copy = bytes::Bytes::copy_from_slice(&self.as_slice()[..len]);
@@ -245,7 +277,8 @@ impl<S: InlineSize> bytes::Buf for Vec<u8, S> {
 }
 
 /// Reads from the front, matching [`Buf`] for [`VecMut<u8, S>`](VecMut).
-impl<S: InlineSize> bytes::Buf for VecMut<u8, S> {
+/// It works with every allocator.
+impl<S: InlineSize, A: Allocator> bytes::Buf for VecMut<u8, S, A> {
   #[inline]
   fn remaining(&self) -> usize {
     self.len()
@@ -285,6 +318,16 @@ impl<S: InlineSize> bytes::Buf for VecMut<u8, S> {
     <Self>::advance(self, dst.len());
   }
 
+  /// Takes the next `len` bytes out, as a `bytes::Bytes`.
+  ///
+  /// - **With the default allocator, no copy** where [`Buf::copy_to_bytes`] of this buffer makes none:
+  ///   the frame is split off and frozen, and one allocation wraps it.
+  /// - **With any other allocator, a copy.** One `impl` for every allocator cannot know that this one
+  ///   is `'static`. Where it is, and `Send`, `Sync` and `Clone` too,
+  ///   `bytes::Bytes::from(buffer.split_to(len).freeze())` copies no heap storage at three words or
+  ///   more.
+  ///
+  /// The default allocator means the type `Global` itself.
   fn copy_to_bytes(&mut self, len: usize) -> bytes::Bytes {
     let available = self.len();
     if len > available {
@@ -297,13 +340,14 @@ impl<S: InlineSize> bytes::Buf for VecMut<u8, S> {
       return bytes::Bytes::new();
     }
     #[cfg(packvec_atomic)]
-    if len > Bytes::INLINE_CAPACITY {
-      if let Some(buffer) = S::as_default_vec_mut(self) {
-        return bytes::Bytes::from(buffer.split_to(len).freeze());
-      }
-      if let Some(frame) = self.split_to_default(len) {
-        return bytes::Bytes::from(frame.freeze());
-      }
+    if len > Bytes::INLINE_CAPACITY
+      && let Some(buffer) = self.as_default_bytes_mut()
+    {
+      return bytes::Bytes::from(buffer.split_to(len).freeze());
+    }
+    #[cfg(packvec_atomic)]
+    if let Some(frame) = self.hand_over(len) {
+      return bytes::Bytes::from(frame);
     }
     let copy = bytes::Bytes::copy_from_slice(&self.as_slice()[..len]);
     <Self>::advance(self, len);
@@ -311,7 +355,9 @@ impl<S: InlineSize> bytes::Buf for VecMut<u8, S> {
   }
 }
 
-/// Writes after the initialized elements into [`VecMut<u8, S>`](VecMut)'s own storage.
+/// Writes after the initialized elements into [`VecMut<u8, S>`](VecMut)'s own storage, with every
+/// allocator. Refused memory ends the process, as for [`BufMut`], and `try_reserve` before a write
+/// avoids that.
 // SAFETY: `packvec::BufMut` shares `bytes::BufMut`'s exact safety contract:
 // - `remaining_mut` delegates to `<Self as BufMut>::remaining_mut` (`isize::MAX - len` when
 //   growable, inline capacity minus length when bounded).
@@ -321,7 +367,7 @@ impl<S: InlineSize> bytes::Buf for VecMut<u8, S> {
 //   exclusively borrowed spare slots, empty iff `remaining_mut() == 0`.
 // - `advance_mut(cnt)` delegates to `<Self as BufMut>::advance_mut`, which checks `cnt` against the
 //   spare capacity and exposes the first `cnt` caller-initialized slots as `u8`.
-unsafe impl<S: InlineSize> bytes::BufMut for VecMut<u8, S> {
+unsafe impl<S: InlineSize, A: Allocator> bytes::BufMut for VecMut<u8, S, A> {
   #[inline]
   fn remaining_mut(&self) -> usize {
     <Self as BufMut>::remaining_mut(self)

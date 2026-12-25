@@ -24,7 +24,7 @@ use packvec::{
 };
 
 const WORD: usize = size_of::<usize>();
-const INPUT: &[u8] = b"\xffFqrjrDqPhvTc45vvq33f6bJrUtyHESuTeklWKgYd64xgzxJwvAkpYYnpNJyZSRn";
+static INPUT: &[u8] = b"\xffFqrjrDqPhvTc45vvq33f6bJrUtyHESuTeklWKgYd64xgzxJwvAkpYYnpNJyZSRn";
 
 #[cfg(packvec_atomic)]
 #[derive(Debug)]
