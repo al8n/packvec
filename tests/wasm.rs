@@ -378,7 +378,7 @@ mod wasm32_js_tests {
       Err(FromJsStringError::InvalidJsString)
     );
 
-    let empty_thin = ThinVec::<u8>::empty();
+    let empty_thin = ThinVec::<u8>::new();
     assert!(Uint8Array::from(&empty_thin).to_vec().is_empty());
     assert!(
       JsValue::from(empty_thin)

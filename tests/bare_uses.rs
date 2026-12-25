@@ -31,7 +31,6 @@ const UTF8_UNCHECKED: Utf8Bytes = unsafe { Utf8Bytes::from_utf8_unchecked(Bytes:
 const UTF8_MUT_UNCHECKED: Utf8BytesMut =
   unsafe { Utf8BytesMut::from_utf8_unchecked(BytesMut::new()) };
 const THIN: ThinVec<String> = ThinVec::new();
-const THIN_EMPTY: ThinVec<String> = ThinVec::empty();
 const CAPACITIES: [usize; 4] = [
   Bytes::INLINE_CAPACITY,
   BytesMut::INLINE_CAPACITY,
@@ -64,7 +63,7 @@ fn const_functions_stay_const() {
   assert!(UTF8.is_empty() && UTF8_EMPTY.is_empty());
   assert!(UTF8_MUT.is_empty() && UTF8_EMPTY_MUT.is_empty());
   assert!(UTF8_UNCHECKED.is_empty() && UTF8_MUT_UNCHECKED.is_empty());
-  assert!(THIN.is_empty() && THIN_EMPTY.is_empty());
+  assert!(THIN.is_empty());
   assert!(CAPACITIES.iter().all(|&capacity| capacity == CAPACITIES[0]));
   assert!(inner(&UTF8).is_empty() && inner_mut(&UTF8_MUT).is_empty());
 }
@@ -120,12 +119,11 @@ fn bare_aliases_infer_with_an_allocator() {
   use packvec::{LocalThinVec, LocalVec};
 
   const LOCAL_THIN: LocalThinVec<String> = LocalThinVec::new();
-  const LOCAL_THIN_EMPTY: LocalThinVec<String> = LocalThinVec::empty();
   const fn length(vector: &LocalVec<u8>) -> (usize, bool) {
     (vector.len(), vector.is_empty())
   }
 
-  assert!(LOCAL_THIN.is_empty() && LOCAL_THIN_EMPTY.is_empty());
+  assert!(LOCAL_THIN.is_empty());
   assert_eq!(length(&LocalVec::from_rc([1u8, 2].into())), (2, false));
   assert_eq!(BytesMut::from(&b"ab"[..]), *b"ab");
   assert_eq!(VecMut::<_, U0>::from(vec![1, 2]), [1, 2]);
@@ -281,13 +279,13 @@ fn bare_conversions_infer_default_budget_with_shared_ownership() {
   takes_bytes(String::from("hello"));
   takes_bytes_u0(String::from("hello"));
 
-  let from_thin = Bytes::from(ThinVec::<u8>::empty());
+  let from_thin = Bytes::from(ThinVec::<u8>::new());
   assert!(from_thin.is_empty());
-  let from_thin_typed = Vec::<u16>::from(ThinVec::<u16>::empty());
+  let from_thin_typed = Vec::<u16>::from(ThinVec::<u16>::new());
   assert!(from_thin_typed.is_empty());
-  let from_thin_u0 = BytesN::<0>::from(ThinVec::<u8>::empty());
+  let from_thin_u0 = BytesN::<0>::from(ThinVec::<u8>::new());
   assert!(from_thin_u0.is_empty());
-  let from_thin_typed_u0 = VecN::<u16, 0>::from(ThinVec::<u16>::empty());
+  let from_thin_typed_u0 = VecN::<u16, 0>::from(ThinVec::<u16>::new());
   assert!(from_thin_typed_u0.is_empty());
 }
 
@@ -296,11 +294,11 @@ fn bare_conversions_infer_default_budget_with_shared_ownership() {
 fn bare_local_thin_conversion_infers_default_budget() {
   use packvec::{LocalThinVec, LocalVec, LocalVecN};
 
-  let from_local = LocalVec::<u8>::from(LocalThinVec::<u8>::empty());
+  let from_local = LocalVec::<u8>::from(LocalThinVec::<u8>::new());
   assert!(from_local.is_empty());
-  let into_local: LocalVec<_> = LocalThinVec::<u8>::empty().into();
+  let into_local: LocalVec<_> = LocalThinVec::<u8>::new().into();
   assert!(into_local.is_empty());
-  let from_local_u0 = LocalVecN::<u8, 0>::from(LocalThinVec::<u8>::empty());
+  let from_local_u0 = LocalVecN::<u8, 0>::from(LocalThinVec::<u8>::new());
   assert!(from_local_u0.is_empty());
 }
 

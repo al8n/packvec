@@ -734,7 +734,7 @@ fn core_tier_thin_vec_empty_new_in_covariance_and_auto_traits() {
     assert_eq!(AlignedZst, AlignedZst);
     assert_eq!(a, c);
     assert_eq!(a, b);
-    assert_eq!(a, ThinVec::<u32>::empty());
+    assert_eq!(a, ThinVec::<u32>::new());
     assert_eq!(a, [] as [u32; 0]);
     assert_eq!(a, &[][..]);
     assert_eq!(a, packvec::Vec::<u32>::new());

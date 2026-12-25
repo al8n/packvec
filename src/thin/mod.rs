@@ -856,16 +856,10 @@ impl<T, A: Allocator> Unpin for ThinVec<T, A> {}
 impl<T> ThinVec<T> {
   /// Creates an empty `ThinVec` without allocating.
   #[inline]
-  pub const fn empty() -> Self {
+  pub const fn new() -> Self {
     Self {
       raw: ThinRaw::empty(),
     }
-  }
-
-  /// Creates an empty `ThinVec` without allocating, identical to [`Self::empty`].
-  #[inline]
-  pub const fn new() -> Self {
-    Self::empty()
   }
 }
 
@@ -1281,7 +1275,7 @@ impl<T, A: Allocator> ThinVec<T, A> {
 impl<T> Default for ThinVec<T> {
   #[inline]
   fn default() -> Self {
-    Self::empty()
+    Self::new()
   }
 }
 
@@ -1361,17 +1355,11 @@ impl<T, A: Allocator> Unpin for LocalThinVec<T, A> {}
 impl<T> LocalThinVec<T> {
   /// Creates an empty `LocalThinVec` without allocating.
   #[inline]
-  pub const fn empty() -> Self {
+  pub const fn new() -> Self {
     Self {
       raw: ThinRaw::empty(),
       _local: PhantomData,
     }
-  }
-
-  /// Creates an empty `LocalThinVec` without allocating, identical to [`Self::empty`].
-  #[inline]
-  pub const fn new() -> Self {
-    Self::empty()
   }
 
   /// Creates a `LocalThinVec` by cloning the elements of `values`.
@@ -1766,7 +1754,7 @@ impl<T, A: Allocator> LocalThinVec<T, A> {
 impl<T> Default for LocalThinVec<T> {
   #[inline]
   fn default() -> Self {
-    Self::empty()
+    Self::new()
   }
 }
 

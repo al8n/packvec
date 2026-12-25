@@ -59,7 +59,7 @@ fn layout_is_one_word_and_preserves_option_niche() {
   // wrappers over `NonNull<()>`.
   unsafe {
     let none: Option<ThinVec<u8>> = None;
-    let some_empty: Option<ThinVec<u8>> = Some(ThinVec::empty());
+    let some_empty: Option<ThinVec<u8>> = Some(ThinVec::new());
     assert_eq!(core::mem::transmute::<Option<ThinVec<u8>>, usize>(none), 0);
     assert_eq!(
       core::mem::transmute::<Option<ThinVec<u8>>, usize>(some_empty),
@@ -69,7 +69,7 @@ fn layout_is_one_word_and_preserves_option_niche() {
     #[cfg(any(feature = "std", feature = "alloc"))]
     {
       let local_none: Option<LocalThinVec<u8>> = None;
-      let local_some_empty: Option<LocalThinVec<u8>> = Some(LocalThinVec::empty());
+      let local_some_empty: Option<LocalThinVec<u8>> = Some(LocalThinVec::new());
       assert_eq!(
         core::mem::transmute::<Option<LocalThinVec<u8>>, usize>(local_none),
         0
@@ -84,7 +84,7 @@ fn layout_is_one_word_and_preserves_option_niche() {
 
 #[test]
 fn empty_handles_work_across_all_tiers_and_match_slice_traits() {
-  const EMPTY: ThinVec<u32> = ThinVec::empty();
+  const EMPTY: ThinVec<u32> = ThinVec::new();
   const NEW: ThinVec<u32> = ThinVec::new();
 
   assert!(EMPTY.is_empty());
@@ -152,7 +152,7 @@ fn empty_handles_work_across_all_tiers_and_match_slice_traits() {
 #[test]
 fn empty_constructors_and_operations_do_not_allocate() {
   let allocations = allocation_counter::measure(|| {
-    let empty = ThinVec::<u32>::empty();
+    let empty = ThinVec::<u32>::new();
     let new = ThinVec::<u32>::new();
     let default = ThinVec::<u32>::default();
     let from_vec = ThinVec::<u32>::from(StdVec::new());
@@ -771,7 +771,7 @@ fn try_from_iter_grows_past_its_first_reservation() {
 #[test]
 fn converts_zero_copy_into_default_vec() {
   static DROPS: AtomicUsize = AtomicUsize::new(0);
-  let empty = crate::Vec::<u32>::from(ThinVec::<u32>::empty());
+  let empty = crate::Vec::<u32>::from(ThinVec::<u32>::new());
   assert!(empty.is_empty());
 
   let before = DROPS.load(AtomicOrdering::SeqCst);
@@ -802,7 +802,7 @@ impl Drop for LocalDropCounter<'_> {
 #[test]
 fn local_empty_constructors_and_operations_do_not_allocate() {
   let allocations = allocation_counter::measure(|| {
-    let empty = LocalThinVec::<u32>::empty();
+    let empty = LocalThinVec::<u32>::new();
     let new = LocalThinVec::<u32>::new();
     let default = LocalThinVec::<u32>::default();
     let from_vec = LocalThinVec::<u32>::from(StdVec::new());
@@ -851,7 +851,7 @@ fn local_empty_constructors_and_operations_do_not_allocate() {
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[test]
 fn local_thin_vec_supports_cell_refcounts_zst_over_aligned_and_traits() {
-  const EMPTY: LocalThinVec<u32> = LocalThinVec::empty();
+  const EMPTY: LocalThinVec<u32> = LocalThinVec::new();
   const NEW: LocalThinVec<u32> = LocalThinVec::new();
   assert!(EMPTY.is_empty());
   assert!(LocalThinVec::ptr_eq(&EMPTY, &NEW));
@@ -1130,7 +1130,7 @@ fn local_thin_vec_converts_zero_copy_into_local_vec() {
   }
 
   // An empty thin vector becomes a custom owner too, so the result never depends on the length.
-  let empty = crate::LocalVec::<NonCloneDrop>::from(LocalThinVec::empty());
+  let empty = crate::LocalVec::<NonCloneDrop>::from(LocalThinVec::new());
   assert!(empty.is_empty());
   assert!(empty.try_into_original_rc().is_err());
 

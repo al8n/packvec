@@ -220,7 +220,7 @@ fn utf8_vec_mut_views() {
 
 #[test]
 fn thin_vec_empty_views() {
-  let mut empty = ThinVec::<u16>::empty();
+  let mut empty = ThinVec::<u16>::new();
   let view: &[u16] = empty.view();
   assert!(view.is_empty());
   assert!(empty.view_ref().is_empty());
@@ -430,7 +430,7 @@ fn visits_nothing<L: Nested>(handle: &L) {
 fn an_empty_handle_visits_nothing() {
   visits_nothing(&Bytes::new());
   visits_nothing(&BytesMut::new());
-  visits_nothing(&ThinVec::<u8>::empty());
+  visits_nothing(&ThinVec::<u8>::new());
 
   #[cfg(any(feature = "std", feature = "alloc"))]
   {

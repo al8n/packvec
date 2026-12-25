@@ -18,7 +18,7 @@ fn layout_niche_and_empty_handles_work_in_every_tier() {
   assert_eq!(size_of::<Option<ThinVec<Aligned64>>>(), size_of::<usize>());
   assert_eq!(align_of::<ThinVec<u8>>(), align_of::<usize>());
 
-  const EMPTY: ThinVec<u16> = ThinVec::empty();
+  const EMPTY: ThinVec<u16> = ThinVec::new();
   const NEW: ThinVec<u16> = ThinVec::new();
   assert!(EMPTY.is_empty());
   assert_eq!(EMPTY.len(), 0);
@@ -166,7 +166,7 @@ mod local {
     );
     assert_eq!(align_of::<LocalThinVec<u8>>(), align_of::<usize>());
 
-    const EMPTY: LocalThinVec<u16> = LocalThinVec::empty();
+    const EMPTY: LocalThinVec<u16> = LocalThinVec::new();
     const NEW: LocalThinVec<u16> = LocalThinVec::new();
     assert!(EMPTY.is_empty());
     assert_eq!(EMPTY.strong_count(), 0);
@@ -235,7 +235,7 @@ mod local {
     );
 
     // Zero-copy conversion into LocalVec: empty and non-empty alike become a custom owner.
-    let empty_local: LocalVec<u32> = LocalThinVec::<u32>::empty().into();
+    let empty_local: LocalVec<u32> = LocalThinVec::<u32>::new().into();
     assert!(empty_local.is_empty());
     assert!(empty_local.try_into_original_rc().is_err());
 
@@ -309,12 +309,12 @@ mod serde_thin {
   // hinted-length deserializers of `assert_full_thin_serde_suite`, cover those impls.
   #[test]
   fn thin_vec_empty_round_trips_across_all_tiers() {
-    let empty = ThinVec::<u32>::empty();
+    let empty = ThinVec::<u32>::new();
     assert_tokens(&empty, &[Token::Seq { len: Some(0) }, Token::SeqEnd]);
     assert_de_tokens(&empty, &[Token::Seq { len: None }, Token::SeqEnd]);
     assert_tokens(&None::<ThinVec<u32>>, &[Token::None]);
     assert_tokens(
-      &Some(ThinVec::<u32>::empty()),
+      &Some(ThinVec::<u32>::new()),
       &[Token::Some, Token::Seq { len: Some(0) }, Token::SeqEnd],
     );
 
@@ -332,7 +332,7 @@ mod serde_thin {
         None
       );
       let some_empty = serde_json::from_str::<Option<ThinVec<u32>>>("[]").unwrap();
-      assert_eq!(some_empty, Some(ThinVec::empty()));
+      assert_eq!(some_empty, Some(ThinVec::new()));
       assert_eq!(some_empty.as_ref().unwrap().strong_count(), 0);
     }
 
@@ -392,7 +392,7 @@ mod serde_thin {
   #[test]
   fn empty_and_none_thin_vec_serde_do_not_allocate() {
     assert_empty_serde_zero_alloc(
-      ThinVec::<u32>::empty,
+      ThinVec::<u32>::new,
       ThinVec::is_empty,
       ThinVec::strong_count,
       ThinVec::ptr_eq,
@@ -591,7 +591,7 @@ mod serde_thin {
     T: PartialEq + fmt::Debug,
   {
     fn empty_handle() -> Self {
-      ThinVec::empty()
+      ThinVec::new()
     }
     fn from_slice_cloned(values: &[T]) -> Self
     where
@@ -614,7 +614,7 @@ mod serde_thin {
     T: PartialEq + fmt::Debug,
   {
     fn empty_handle() -> Self {
-      LocalThinVec::empty()
+      LocalThinVec::new()
     }
     fn from_slice_cloned(values: &[T]) -> Self
     where
@@ -847,7 +847,7 @@ mod serde_thin {
   #[test]
   fn empty_and_none_local_thin_vec_serde_do_not_allocate() {
     assert_empty_serde_zero_alloc(
-      LocalThinVec::<u32>::empty,
+      LocalThinVec::<u32>::new,
       LocalThinVec::is_empty,
       LocalThinVec::strong_count,
       LocalThinVec::ptr_eq,

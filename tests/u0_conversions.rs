@@ -77,7 +77,7 @@ fn string_and_thin_vec_u0_conversions_adopt_without_copy() {
   assert_eq!(short_u0.as_slice(), b"hi");
   assert_eq!(short_u0.as_slice().as_ptr(), short_ptr);
 
-  let empty_thin = ThinVec::<u8>::empty();
+  let empty_thin = ThinVec::<u8>::new();
   let empty_thin_u0 = BytesN::<0>::from(empty_thin);
   assert!(empty_thin_u0.is_empty());
   assert!(empty_thin_u0.allocator().is_none());
@@ -101,7 +101,7 @@ fn string_and_thin_vec_u0_conversions_adopt_without_copy() {
 fn local_thin_vec_u0_conversion_adopts_without_copy() {
   use packvec::{LocalThinVec, LocalVec, LocalVecN};
 
-  let empty_u0 = LocalVecN::<u8, 0>::from(LocalThinVec::<u8>::empty());
+  let empty_u0 = LocalVecN::<u8, 0>::from(LocalThinVec::<u8>::new());
   assert!(empty_u0.is_empty());
 
   let thin = LocalThinVec::from_slice(&[7u32, 8, 9]);

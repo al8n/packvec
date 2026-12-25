@@ -323,7 +323,7 @@ impl<T: Serialize, A: Allocator> Serialize for LocalThinVec<T, A> {
 
 /// Deserializes a sequence into a [`ThinVec`], as std's `Vec` does.
 ///
-/// An empty sequence deserializes into [`ThinVec::empty`] without allocating. A sequence longer
+/// An empty sequence deserializes into [`ThinVec::new`] without allocating. A sequence longer
 /// than one block holds, `isize::MAX` bytes with its header, is refused with the deserializer's
 /// custom error, whose message is that of a
 /// [capacity overflow](crate::TryReserveError::CapacityOverflow), and a refused allocation aborts,
@@ -338,7 +338,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for ThinVec<T> {
 
 /// Deserializes a sequence into a [`LocalThinVec`], as std's `Vec` does.
 ///
-/// An empty sequence deserializes into [`LocalThinVec::empty`] without allocating. A sequence
+/// An empty sequence deserializes into [`LocalThinVec::new`] without allocating. A sequence
 /// longer than one block holds, `isize::MAX` bytes with its header, is refused with the
 /// deserializer's custom error, whose message is that of a
 /// [capacity overflow](crate::TryReserveError::CapacityOverflow), and a refused allocation aborts,
@@ -367,7 +367,7 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for ThinVecVisitor<T> {
   #[cfg(not(packvec_atomic))]
   fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
     if seq.next_element::<T>()?.is_none() {
-      Ok(ThinVec::empty())
+      Ok(ThinVec::new())
     } else {
       Err(A::Error::custom(
         "non-empty ThinVec requires alloc or std with pointer-width atomics or extra-platforms",

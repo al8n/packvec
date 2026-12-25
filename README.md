@@ -289,7 +289,7 @@ assert_eq!(words.as_slice(), &["two!"]);
 Single-word, immutable, reference-counted slices; `size_of` and `Option` are
 one machine word. Unlike `thin_vec::ThinVec`, they never grow: elements are fixed
 at construction and `clone` adds a reference. Empty handles use a sentinel with
-no allocation or count write (`ThinVec::empty()` works on `core` alone). A
+no allocation or count write (`ThinVec::new()` works on `core` alone). A
 non-empty handle keeps its count, length and elements in one allocation, for any
 element type. `ThinVec` needs shared ownership; `LocalThinVec` needs only `alloc`
 or `std` and uses a non-atomic count.
@@ -303,7 +303,7 @@ unchanged: `into_vec_in` is the form for a handle that may be empty.
 ```rust,ignore
 use packvec::ThinVec;
 
-let empty = ThinVec::<String>::empty();
+let empty = ThinVec::<String>::new();
 assert!(empty.is_empty());
 assert_eq!(empty.strong_count(), 0);
 
@@ -390,7 +390,7 @@ for nothing.
 ## Features and MSRV
 
 Three tiers. With no features the crate is `no_std` and `core`-only: inline and
-static handles, `ThinVec::empty()`. `alloc` and `std` are independent; each adds
+static handles, `ThinVec::new()`. `alloc` and `std` are independent; each adds
 vector-backed `VecMut`, `LocalVec` and `LocalThinVec`. Shared ownership
 (adopting vectors, `Arc`s and owners, `ThinVec`, freezing heap windows) also
 needs pointer-width atomics or `extra-platforms`. An integration turns on only its
