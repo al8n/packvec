@@ -677,7 +677,7 @@ fn zero_copy_from_and_utf8_conversions() {
   let bad_mut_err = Utf8Bytes::try_from(text_bmut).unwrap_err();
   assert_eq!(bad_mut_err.as_bytes(), b"bad-\xfe");
 
-  let pv_utf8_mut = Utf8BytesMut::copy_from_str("hello-utf8-mut-with-heap-storage-bytes");
+  let pv_utf8_mut = Utf8BytesMut::from("hello-utf8-mut-with-heap-storage-bytes");
   let pv_utf8_ptr = pv_utf8_mut.as_ptr();
   let bb_from_utf8_mut = bytes::Bytes::from(pv_utf8_mut);
   assert_eq!(bb_from_utf8_mut.as_ptr(), pv_utf8_ptr);

@@ -118,23 +118,6 @@ impl<S: InlineSize> Utf8VecMut<S> {
     VecMut::try_inline_from_slice(s.as_bytes()).map(|inner| Self { inner })
   }
 
-  /// Copies `s` into a new mutable UTF-8 buffer, using inline storage when it
-  /// fits and growing onto the heap otherwise.
-  ///
-  /// # Panics
-  ///
-  /// Panics if `s` exceeds capacity on a bounded handle or allocation overflows.
-  /// [`Self::try_copy_from_str`] returns an error instead.
-  #[track_caller]
-  pub fn copy_from_str(s: &str) -> Self
-  where
-    S: WritableSize<u8>,
-  {
-    let mut buf = Self::with_capacity(s.len());
-    buf.push_str(s);
-    buf
-  }
-
   /// Copies `s` into a new mutable UTF-8 buffer, or returns [`TryReserveError`].
   pub fn try_copy_from_str(s: &str) -> Result<Self, TryReserveError>
   where
@@ -312,15 +295,9 @@ impl<S: InlineSize, A: Allocator> Utf8VecMut<S, A> {
     VecMut::try_with_capacity_in(capacity, alloc).map(|inner| Self { inner })
   }
 
-  /// Copies `s` into a new mutable UTF-8 buffer in `alloc`, as [`Utf8VecMut::copy_from_str`] does with
-  /// the default allocator.
-  ///
-  /// # Panics
-  ///
-  /// Panics where [`Utf8VecMut::copy_from_str`] does. [`Self::try_copy_from_str_in`] returns an error
-  /// instead, allocation failure included.
+  #[cfg(any(feature = "std", feature = "alloc", feature = "serde"))]
   #[track_caller]
-  pub fn copy_from_str_in(s: &str, alloc: A) -> Self
+  pub(crate) fn copy_in(s: &str, alloc: A) -> Self
   where
     S: WritableSize<u8>,
   {
@@ -1481,7 +1458,7 @@ impl<S: WritableSize<u8> + class::Growable> From<&str> for Utf8VecMut<S> {
   #[track_caller]
   #[inline]
   fn from(s: &str) -> Self {
-    Self::copy_from_str(s)
+    Self::copy_in(s, crate::DEFAULT_ALLOC)
   }
 }
 
@@ -1534,7 +1511,7 @@ impl<S: WritableSize<u8> + class::Growable> From<Cow<'_, str>> for Utf8VecMut<S>
   #[inline]
   fn from(s: Cow<'_, str>) -> Self {
     match s {
-      Cow::Borrowed(text) => Self::copy_from_str(text),
+      Cow::Borrowed(text) => Self::from(text),
       Cow::Owned(text) => Self::from(text),
     }
   }

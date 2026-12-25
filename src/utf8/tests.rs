@@ -30,7 +30,7 @@ fn size_alignment_and_option_niche_match_byte_handles() {
 
 #[test]
 fn drain_partial_double_ended_and_mem_forget_preserve_utf8() {
-  let mut buf = Utf8BytesMutN::<16>::copy_from_str("aéz🦀b");
+  let mut buf = Utf8BytesMutN::<16>::try_copy_from_str("aéz🦀b").unwrap();
   {
     let mut d = buf.drain(1..8);
     assert_eq!(d.as_str(), "éz🦀");
@@ -42,7 +42,7 @@ fn drain_partial_double_ended_and_mem_forget_preserve_utf8() {
   assert_eq!(buf.as_str(), "ab");
 
   // Partly consumed drain dropped early removes entire selected range.
-  let mut buf = Utf8BytesMutN::<16>::copy_from_str("aé🦀z");
+  let mut buf = Utf8BytesMutN::<16>::try_copy_from_str("aé🦀z").unwrap();
   {
     let mut d = buf.drain(1..7);
     assert_eq!(d.next(), Some('é'));
@@ -50,7 +50,7 @@ fn drain_partial_double_ended_and_mem_forget_preserve_utf8() {
   assert_eq!(buf.as_str(), "az");
 
   // Full consumption returns None and fuses cleanly.
-  let mut buf = Utf8BytesMutN::<16>::copy_from_str("xéz");
+  let mut buf = Utf8BytesMutN::<16>::try_copy_from_str("xéz").unwrap();
   {
     let mut d = buf.drain(1..3);
     assert_eq!(d.next(), Some('é'));
@@ -61,7 +61,7 @@ fn drain_partial_double_ended_and_mem_forget_preserve_utf8() {
   assert_eq!(buf.as_str(), "xz");
 
   // Forgetting a drain mid-iteration leaves the original buffer whole and valid UTF-8.
-  let mut buf = Utf8BytesMutN::<16>::copy_from_str("aéz🦀b");
+  let mut buf = Utf8BytesMutN::<16>::try_copy_from_str("aéz🦀b").unwrap();
   let mut d = buf.drain(1..8);
   assert_eq!(d.next(), Some('é'));
   assert_eq!(d.next_back(), Some('🦀'));
@@ -87,7 +87,7 @@ fn all_or_nothing_bounded_edits_and_split_off_len_bound() {
   type Tiny = Utf8BytesMutN<WORD>;
   assert_eq!(Tiny::INLINE_CAPACITY, WORD - 1);
 
-  let mut buf = Tiny::copy_from_str("aé");
+  let mut buf = Tiny::try_copy_from_str("aé").unwrap();
   assert_eq!(buf.len(), 3);
 
   assert!(matches!(
@@ -122,7 +122,7 @@ fn all_or_nothing_bounded_edits_and_split_off_len_bound() {
     Err(Utf8EditError::Index(Utf8IndexError::InvalidCharBoundary(_)))
   ));
 
-  let mut multi_buf = Utf8BytesMutN::<16>::copy_from_str("aé🦀");
+  let mut multi_buf = Utf8BytesMutN::<16>::try_copy_from_str("aé🦀").unwrap();
   assert!(matches!(
     multi_buf.try_replace_range(1..5, ""),
     Err(Utf8EditError::Index(Utf8IndexError::InvalidCharBoundary(_)))
@@ -152,19 +152,19 @@ fn all_or_nothing_bounded_edits_and_split_off_len_bound() {
   assert_eq!(partial.as_str(), "bc");
 
   // `try_extend` rolls back partial chars when capacity runs out mid-iterator.
-  let mut tiny = Tiny::copy_from_str("hi");
+  let mut tiny = Tiny::try_copy_from_str("hi").unwrap();
   assert!(tiny.try_extend(['a', 'é', '🦀']).is_err());
   assert_eq!(tiny.as_str(), "hi");
 
   // `remove`, `pop`, and `retain` keep multi-byte characters valid.
-  let mut multi = Utf8BytesMutN::<16>::copy_from_str("aéb");
+  let mut multi = Utf8BytesMutN::<16>::try_copy_from_str("aéb").unwrap();
   assert_eq!(multi.try_remove(1), Ok('é'));
   assert_eq!(multi.as_str(), "ab");
   assert_eq!(multi.try_remove(2), Err(OutOfBounds::new(2, 2).into()));
   assert_eq!(multi.pop(), Some('b'));
   assert_eq!(multi.as_str(), "a");
 
-  let mut retain_buf = Utf8BytesMutN::<16>::copy_from_str("aé🦀");
+  let mut retain_buf = Utf8BytesMutN::<16>::try_copy_from_str("aé🦀").unwrap();
   retain_buf.retain(|ch| ch != 'é');
   assert_eq!(retain_buf.as_str(), "a🦀");
 }
@@ -206,7 +206,7 @@ fn try_write_fmt_on_bytes_mut_and_utf8_bytes_mut_is_all_or_nothing() {
   assert!(raw.try_write_fmt(format_args!("{}", 'c')).is_ok());
   assert_eq!(raw.as_slice(), b"okc");
 
-  let mut utf8 = Utf8BytesMutN::<WORD>::copy_from_str("a");
+  let mut utf8 = Utf8BytesMutN::<WORD>::try_copy_from_str("a").unwrap();
   assert_eq!(
     utf8.try_write_fmt(format_args!("b{}", MultiChunkFail)),
     Err(Utf8FormatError::Formatter(fmt::Error))
@@ -723,7 +723,7 @@ mod alloc_tests {
 
   #[test]
   fn try_write_fmt_grows_heap_and_utf8_debug_matches_str() {
-    let mut buf = Utf8BytesMut::copy_from_str("head:");
+    let mut buf = Utf8BytesMut::from("head:");
     let tail = "é".repeat(30);
     buf.try_write_fmt(format_args!("{tail}")).unwrap();
     assert_eq!(buf.as_str(), format!("head:{tail}"));
@@ -1014,7 +1014,7 @@ mod std_tests {
   #[test]
   fn retain_and_try_write_fmt_unwind_safely_on_panic() {
     // Mid-iteration panic inside `retain` compacts kept prefix + unvisited tail.
-    let mut text = Utf8BytesMut::copy_from_str("a🦀é中z!");
+    let mut text = Utf8BytesMut::from("a🦀é中z!");
     let res = catch_unwind(AssertUnwindSafe(|| {
       text.retain(|ch| match ch {
         'a' => false,

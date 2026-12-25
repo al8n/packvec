@@ -237,7 +237,7 @@ fn a_two_word_buffer_waits_for_its_siblings_unless_the_start_is_theirs() {
   let buffer = starved(&book, || buffer.try_freeze_shared());
   assert_eq!(buffer.freeze().as_slice(), [7; LEN]);
 
-  let text = || Text::copy_from_str_in(&"text ".repeat(20), book.ledger());
+  let text = || Text::try_copy_from_str_in(&"text ".repeat(20), book.ledger()).unwrap();
   let mut left = text();
   let right = left.split_off(50);
   let left = refused(left.try_freeze(), Shared);

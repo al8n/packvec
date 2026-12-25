@@ -96,7 +96,7 @@ fn multi_byte_char_boundaries_reject_splits_slices_and_edits() {
     });
   }
 
-  let mut buf = Utf8BytesMut::copy_from_str(text);
+  let mut buf = Utf8BytesMut::try_copy_from_str(text).unwrap();
   for bad in [2_usize, 5, 6, 7] {
     assert!(matches!(
       buf.try_insert(bad, 'x'),
@@ -178,7 +178,7 @@ fn utf8_buf_and_utf8_buf_mut_traits_work_generically() {
 
 #[test]
 fn drain_and_mem_forget_preserve_utf8_across_storage_modes() {
-  let mut small = Utf8BytesMutN::<16>::copy_from_str("h🦀i");
+  let mut small = Utf8BytesMutN::<16>::try_copy_from_str("h🦀i").unwrap();
   let mut d = small.drain(1..5);
   assert_eq!(d.next(), Some('🦀'));
   core::mem::forget(d);
@@ -237,7 +237,7 @@ fn try_write_fmt_rollbacks_and_format_macro_work() {
   ));
   assert_eq!(raw.as_slice(), b"ab");
 
-  let mut utf8 = Utf8BytesMutN::<WORD>::copy_from_str("a");
+  let mut utf8 = Utf8BytesMutN::<WORD>::try_copy_from_str("a").unwrap();
   assert!(matches!(
     utf8.try_write_fmt(format_args!("{}", BuggyDisplay(true))),
     Err(Utf8FormatError::Capacity(TryReserveError::Bounded(_)))
@@ -248,7 +248,7 @@ fn try_write_fmt_rollbacks_and_format_macro_work() {
 #[test]
 fn comparisons_indexing_borrow_and_conversions_match_str() {
   let ro = Utf8Bytes::from_static("bcd");
-  let rw = Utf8BytesMut::copy_from_str("bcd");
+  let rw = Utf8BytesMut::try_copy_from_str("bcd").unwrap();
   let wide = Utf8BytesN::<24>::try_from_static("bcd").unwrap();
 
   assert_eq!(ro, rw);

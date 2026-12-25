@@ -288,7 +288,7 @@ owned_storage!(
 );
 owned_storage!(
   #[cfg(any(feature = "std", feature = "alloc"))]
-  PackedMut, [] str, [S: WritableSize<u8> + class::Growable,], Utf8VecMut::copy_from_str_in
+  PackedMut, [] str, [S: WritableSize<u8> + class::Growable,], Utf8VecMut::copy_in
 );
 owned_storage!(
   #[cfg(any(feature = "std", feature = "alloc"))]

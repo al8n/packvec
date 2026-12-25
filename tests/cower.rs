@@ -249,7 +249,7 @@ fn a_small_mutable_budget_takes_a_copy_that_the_caller_made() {
 #[test]
 fn mutable_cows_compare_hash_and_format_by_their_contents() {
   let borrowed: Cow<'_, str, PackedMut> = Cow::borrowed("tea");
-  let owned: Cow<'_, str, PackedMut> = Cow::owned(Utf8BytesMut::copy_from_str("tea"));
+  let owned: Cow<'_, str, PackedMut> = Cow::owned(Utf8BytesMut::try_copy_from_str("tea").unwrap());
   assert_eq!(borrowed, owned);
   assert_eq!(hash(&owned), hash("tea"));
   assert_eq!(owned.to_string(), "tea");

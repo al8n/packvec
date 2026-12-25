@@ -561,7 +561,7 @@ impl<S: WritableSize<u8>> Visitor<'_> for Utf8BytesMutVisitor<S> {
         available: limit,
       }));
     }
-    Ok(Utf8VecMut::copy_from_str(text))
+    Ok(Utf8VecMut::copy_in(text, crate::DEFAULT_ALLOC))
   }
 
   #[cfg(any(feature = "std", feature = "alloc"))]
@@ -588,7 +588,7 @@ impl<S: WritableSize<u8>> Visitor<'_> for Utf8BytesMutVisitor<S> {
     }
     let text = crate::utf8::validate_utf8(bytes)
       .map_err(|_| E::invalid_value(Unexpected::Bytes(bytes), &self))?;
-    Ok(Utf8VecMut::copy_from_str(text))
+    Ok(Utf8VecMut::copy_in(text, crate::DEFAULT_ALLOC))
   }
 
   #[cfg(any(feature = "std", feature = "alloc"))]

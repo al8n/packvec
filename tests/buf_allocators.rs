@@ -503,7 +503,7 @@ fn an_arenas_handle_becomes_a_bytes_and_goes_to_another_thread() {
       (handle.as_str().as_ptr(), handle.into())
     },
     |alloc| {
-      let buffer = Utf8BytesMut::copy_from_str_in(TEXT, alloc);
+      let buffer = Utf8BytesMut::try_copy_from_str_in(TEXT, alloc).unwrap();
       (buffer.as_str().as_ptr(), buffer.into())
     },
   ];
