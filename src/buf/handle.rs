@@ -7,16 +7,17 @@ use crate::{
   Bytes, BytesMut, InlineSize, Vec, VecMut,
   error::{OutOfBounds, TryCopyToBytesError, TryGetError, TryPutError},
 };
-use core::mem::{self, MaybeUninit};
+use core::{
+  alloc::Allocator,
+  mem::{self, MaybeUninit},
+};
 
 /// Reads from the cursor: `advance` is [`Vec::advance`], `try_advance` is [`Vec::try_advance`],
 /// and `chunk` is the remaining elements.
 ///
-/// `copy_to_bytes` splits a static or heap-backed window without copying it, at every budget, as
-/// [`Vec::split_to`] splits it, and returns the frame as a [`Bytes`] on the same storage, as
-/// `bytes::Bytes` does. The frame keeps that storage alive. An inline window is copied, which
-/// allocates nothing where the frame fits the inline capacity of a `Bytes`.
-impl<S: InlineSize> Buf for Vec<u8, S> {
+/// `copy_to_bytes` returns a [`Bytes`] of the default allocator, which alone may free its storage. So
+/// what a frame costs depends on this handle's allocator, and the method says how.
+impl<S: InlineSize, A: Allocator> Buf for Vec<u8, S, A> {
   #[inline]
   fn remaining(&self) -> usize {
     self.len()
@@ -29,14 +30,30 @@ impl<S: InlineSize> Buf for Vec<u8, S> {
 
   #[inline]
   fn advance(&mut self, cnt: usize) {
-    <Vec<u8, S>>::advance(self, cnt)
+    <Vec<u8, S, A>>::advance(self, cnt)
   }
 
   #[inline]
   fn try_advance(&mut self, cnt: usize) -> Result<(), OutOfBounds> {
-    <Vec<u8, S>>::try_advance(self, cnt)
+    <Vec<u8, S, A>>::try_advance(self, cnt)
   }
 
+  /// Takes the next `len` bytes out, as a [`Bytes`] of the default allocator.
+  ///
+  /// - **With the default allocator, no copy** from a static slice or a heap block. The frame shares
+  ///   the storage, and keeps it alive.
+  /// - **With any other allocator, no copy from a static slice, and a copy from a heap block.** Past
+  ///   what a `Bytes` holds inline that is one allocation of the frame's length, from the default
+  ///   allocator. The frame does not borrow this handle's allocator, and may outlive it.
+  ///
+  /// The default allocator means the type `Global` itself: `&Global` or a wrapper around it is
+  /// another one. Bytes that lie in the handle itself are always copied. [`Vec::split_to`] copies
+  /// nothing with any allocator, and returns a handle on the same block.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `len` exceeds the length, or if the frame has to be copied and a new `Bytes` cannot hold
+  /// it, which happens only without shared ownership.
   fn copy_to_bytes(&mut self, len: usize) -> Bytes {
     let available = self.len();
     if len > available {
@@ -45,21 +62,23 @@ impl<S: InlineSize> Buf for Vec<u8, S> {
         available,
       });
     }
-    if let Some(bytes) = S::as_default_vec(self) {
+    if let Some(bytes) = self.as_default_bytes() {
       return bytes.split_to(len);
     }
-    if let Some(frame) = self.split_to_default(len) {
+    if let Some(frame) = self.hand_over(len) {
       return frame;
     }
     match Bytes::try_copy_from_slice(&self.as_slice()[..len]) {
       Ok(copy) => {
-        <Vec<u8, S>>::advance(self, len);
+        <Vec<u8, S, A>>::advance(self, len);
         copy
       }
       Err(error) => panic_copy_to_bytes(TryCopyToBytesError::Capacity(error)),
     }
   }
 
+  /// Takes the next `len` bytes out, at the cost that [`Buf::copy_to_bytes`] has for this handle, or
+  /// returns an error where that panics.
   fn try_copy_to_bytes(&mut self, len: usize) -> Result<Bytes, TryCopyToBytesError> {
     let available = self.len();
     if len > available {
@@ -68,28 +87,32 @@ impl<S: InlineSize> Buf for Vec<u8, S> {
         available,
       }));
     }
-    if let Some(bytes) = S::as_default_vec(self) {
+    if let Some(bytes) = self.as_default_bytes() {
       return Ok(bytes.split_to(len));
     }
-    if let Some(frame) = self.split_to_default(len) {
+    if let Some(frame) = self.hand_over(len) {
       return Ok(frame);
     }
     let copy = Bytes::try_copy_from_slice(&self.as_slice()[..len])?;
-    <Vec<u8, S>>::advance(self, len);
+    <Vec<u8, S, A>>::advance(self, len);
     Ok(copy)
   }
 
   // The whole window, when this handle owns it alone: `try_into_mut` refuses a window that
   // another handle shares or that is read-only, and part of a window would share it with the
-  // rest. At another budget the window thaws as that budget's own `try_into_mut` thaws it, and
+  // rest. `dst` may free only blocks of the default allocator, so a handle over any other declines.
+  // At another budget the window thaws as that budget's own `try_into_mut` thaws it, and
   // its heap window goes to `dst` as it is.
   #[inline]
   fn __move_into(&mut self, dst: &mut BytesMut, len: usize) -> bool {
     if len != self.len() {
       return false;
     }
-    let Some(bytes) = S::as_default_vec(self) else {
-      return take_whole(self, dst);
+    let Some(this) = self.as_default_alloc() else {
+      return false;
+    };
+    let Some(bytes) = S::as_default_vec(this) else {
+      return take_whole(this, dst);
     };
     match mem::take(bytes).try_into_mut() {
       Ok(frame) => {
@@ -107,11 +130,12 @@ impl<S: InlineSize> Buf for Vec<u8, S> {
 /// Reads from the window: `advance` is [`LocalVec::advance`], `try_advance` is
 /// [`LocalVec::try_advance`], and `chunk` is the window's elements.
 ///
-/// `copy_to_bytes` copies the frame, as the default of [`Buf::copy_to_bytes`] does: a [`Bytes`]
-/// can move to another thread, and the `Rc` that a `LocalVec` holds cannot. For the same reason
-/// `put` takes nothing over from it.
+/// `copy_to_bytes` copies the frame, with every allocator, as the default of [`Buf::copy_to_bytes`]
+/// does: a [`Bytes`] can move to another thread, and the storage of a `LocalVec`, whose count is not
+/// atomic, cannot. For the same reason `put` takes nothing over from it. [`LocalVec::slice`] and then
+/// [`LocalVec::advance`] copy nothing.
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<S: InlineSize> Buf for LocalVec<u8, S> {
+impl<S: InlineSize, A: Allocator> Buf for LocalVec<u8, S, A> {
   #[inline]
   fn remaining(&self) -> usize {
     self.len()
@@ -124,24 +148,21 @@ impl<S: InlineSize> Buf for LocalVec<u8, S> {
 
   #[inline]
   fn advance(&mut self, cnt: usize) {
-    <LocalVec<u8, S>>::advance(self, cnt)
+    <LocalVec<u8, S, A>>::advance(self, cnt)
   }
 
   #[inline]
   fn try_advance(&mut self, cnt: usize) -> Result<(), OutOfBounds> {
-    <LocalVec<u8, S>>::try_advance(self, cnt)
+    <LocalVec<u8, S, A>>::try_advance(self, cnt)
   }
 }
 
 /// Reads from the front, as `bytes::BytesMut` does: `advance` and `try_advance` are the buffer's
 /// own, and `chunk` is the elements.
 ///
-/// `copy_to_bytes` copies a frame that fits a `Bytes` inline. With shared ownership it splits a
-/// longer frame off a heap window and freezes it without copying, as `bytes::BytesMut` does, at
-/// every budget but the two-word one. A two-word buffer freezes only a window that owns its
-/// allocation alone from its start, which a split would give up, so it copies its frames and its
-/// `freeze` keeps working. Otherwise the frame is copied.
-impl<S: InlineSize> Buf for VecMut<u8, S> {
+/// `copy_to_bytes` returns a [`Bytes`] of the default allocator, which alone may free its storage. So
+/// what a frame costs depends on this buffer's allocator, and the method says how.
+impl<S: InlineSize, A: Allocator> Buf for VecMut<u8, S, A> {
   #[inline]
   fn remaining(&self) -> usize {
     self.len()
@@ -154,14 +175,32 @@ impl<S: InlineSize> Buf for VecMut<u8, S> {
 
   #[inline]
   fn advance(&mut self, cnt: usize) {
-    <VecMut<u8, S>>::advance(self, cnt)
+    <VecMut<u8, S, A>>::advance(self, cnt)
   }
 
   #[inline]
   fn try_advance(&mut self, cnt: usize) -> Result<(), OutOfBounds> {
-    <VecMut<u8, S>>::try_advance(self, cnt)
+    <VecMut<u8, S, A>>::try_advance(self, cnt)
   }
 
+  /// Takes the next `len` bytes out, as a [`Bytes`] of the default allocator.
+  ///
+  /// - **With the default allocator, no copy** of a frame longer than a `Bytes` holds inline, out of
+  ///   the heap storage of a buffer of three words or more: it is split off and frozen where it lies,
+  ///   as `bytes::BytesMut` does. That needs shared ownership.
+  /// - **With any other allocator, a copy.** Past what a `Bytes` holds inline that is one allocation
+  ///   of the frame's length, from the default allocator. The frame does not borrow this buffer's
+  ///   allocator, and may outlive it.
+  ///
+  /// The default allocator means the type `Global` itself: `&Global` or a wrapper around it is
+  /// another one. A two-word buffer copies with every allocator. It freezes only a window that owns its
+  /// allocation alone from its start, which a split would give up. `split_to(len).freeze()` copies no
+  /// heap storage at three words or more, with any allocator that can be cloned.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `len` exceeds the length, or if the frame has to be copied and a new `Bytes` cannot hold
+  /// it, which happens only without shared ownership.
   fn copy_to_bytes(&mut self, len: usize) -> Bytes {
     let available = self.len();
     if len > available {
@@ -170,27 +209,27 @@ impl<S: InlineSize> Buf for VecMut<u8, S> {
         available,
       });
     }
-    // The default budget freezes without failing where shared ownership exists. Another budget
-    // splits its heap window as its own `split_to` does, and the frame freezes at the default
-    // budget.
     #[cfg(packvec_atomic)]
-    if len > Bytes::INLINE_CAPACITY {
-      if let Some(buffer) = S::as_default_vec_mut(self) {
-        return buffer.split_to(len).freeze();
-      }
-      if let Some(frame) = self.split_to_default(len) {
-        return frame.freeze();
-      }
+    if len > Bytes::INLINE_CAPACITY
+      && let Some(buffer) = self.as_default_bytes_mut()
+    {
+      return buffer.split_to(len).freeze();
+    }
+    #[cfg(packvec_atomic)]
+    if let Some(frame) = self.hand_over(len) {
+      return frame;
     }
     match Bytes::try_copy_from_slice(&self.as_slice()[..len]) {
       Ok(copy) => {
-        <VecMut<u8, S>>::advance(self, len);
+        <VecMut<u8, S, A>>::advance(self, len);
         copy
       }
       Err(error) => panic_copy_to_bytes(TryCopyToBytesError::Capacity(error)),
     }
   }
 
+  /// Takes the next `len` bytes out, at the cost that [`Buf::copy_to_bytes`] has for this buffer, or
+  /// returns an error where that panics.
   fn try_copy_to_bytes(&mut self, len: usize) -> Result<Bytes, TryCopyToBytesError> {
     let available = self.len();
     if len > available {
@@ -200,16 +239,17 @@ impl<S: InlineSize> Buf for VecMut<u8, S> {
       }));
     }
     #[cfg(packvec_atomic)]
-    if len > Bytes::INLINE_CAPACITY {
-      if let Some(buffer) = S::as_default_vec_mut(self) {
-        return Ok(buffer.split_to(len).freeze());
-      }
-      if let Some(frame) = self.split_to_default(len) {
-        return Ok(frame.freeze());
-      }
+    if len > Bytes::INLINE_CAPACITY
+      && let Some(buffer) = self.as_default_bytes_mut()
+    {
+      return Ok(buffer.split_to(len).freeze());
+    }
+    #[cfg(packvec_atomic)]
+    if let Some(frame) = self.hand_over(len) {
+      return Ok(frame);
     }
     let copy = Bytes::try_copy_from_slice(&self.as_slice()[..len])?;
-    <VecMut<u8, S>>::advance(self, len);
+    <VecMut<u8, S, A>>::advance(self, len);
     Ok(copy)
   }
 
@@ -219,21 +259,25 @@ impl<S: InlineSize> Buf for VecMut<u8, S> {
   // front goes to `dst` as it is; a two-word buffer hands nothing over, so that its `freeze`
   // keeps working. Only with shared ownership: without it, a split moves the rest of the window
   // into a new allocation, a copy as long as the rest, so the default hands nothing over and
-  // `put` copies the frame.
+  // `put` copies the frame. `dst` may free only blocks of the default allocator, so a buffer over
+  // any other declines.
   #[cfg(packvec_atomic)]
   #[inline]
   fn __move_into(&mut self, dst: &mut BytesMut, len: usize) -> bool {
-    match S::as_default_vec_mut(self) {
+    let Some(this) = self.as_default_alloc() else {
+      return false;
+    };
+    match S::as_default_vec_mut(this) {
       Some(buffer) if !buffer.is_inline() && len <= buffer.len() => {
         *dst = buffer.split_to(len);
         true
       }
       Some(_) => false,
       None => {
-        if len > self.len() {
+        if len > this.len() {
           return false;
         }
-        match self.split_to_default(len) {
+        match this.split_to_default(len) {
           Some(frame) => {
             *dst = frame;
             true
@@ -242,6 +286,55 @@ impl<S: InlineSize> Buf for VecMut<u8, S> {
         }
       }
     }
+  }
+}
+
+impl<S: InlineSize, A: Allocator> Vec<u8, S, A> {
+  /// This handle, when it is a `Bytes` by its full name.
+  ///
+  /// The callers of [`Self::hand_over`] ask it first, and return its split as it is. Out of an
+  /// `Option` the frame is moved once more, by loads that are wider than the stores before them.
+  #[inline(always)]
+  pub(crate) fn as_default_bytes(&mut self) -> Option<&mut Bytes> {
+    S::as_default_vec(self.as_default_alloc()?)
+  }
+
+  /// The next `len` bytes, which the caller has checked against the length, as a `Bytes` on this
+  /// handle's own storage. `None`, with nothing changed, where a `Bytes` cannot have it: the bytes lie
+  /// in the handle itself, or in a block that only `A` may free.
+  #[inline(always)]
+  pub(crate) fn hand_over(&mut self, len: usize) -> Option<Bytes> {
+    if let Some(this) = self.as_default_alloc() {
+      return this.split_to_default(len);
+    }
+    let frame = Bytes::from_static(&self.as_static_slice()?[..len]);
+    <Vec<u8, S, A>>::advance(self, len);
+    Some(frame)
+  }
+}
+
+#[cfg(packvec_atomic)]
+impl<S: InlineSize, A: Allocator> VecMut<u8, S, A> {
+  /// This buffer, when it is a `BytesMut` by its full name, as [`Vec::as_default_bytes`]. It freezes
+  /// without failing.
+  #[inline(always)]
+  pub(crate) fn as_default_bytes_mut(&mut self) -> Option<&mut BytesMut> {
+    S::as_default_vec_mut(self.as_default_alloc()?)
+  }
+
+  /// The next `len` bytes, which the caller has checked against the length, split off and frozen where
+  /// they lie. `None`, with nothing changed, where a `Bytes` cannot have the storage or holds the bytes
+  /// inline.
+  ///
+  /// The buffer splits its heap window as its own `split_to` does, and the frame freezes at the default
+  /// budget.
+  #[inline(always)]
+  pub(crate) fn hand_over(&mut self, len: usize) -> Option<Bytes> {
+    let this = self.as_default_alloc()?;
+    if len <= Bytes::INLINE_CAPACITY {
+      return None;
+    }
+    this.split_to_default(len).map(|frame| frame.freeze())
   }
 }
 
@@ -280,16 +373,42 @@ fn take_whole<S: InlineSize>(_: &mut Vec<u8, S>, _: &mut BytesMut) -> bool {
 ///   the room after the elements falls short. A write past `remaining_mut` panics, and its
 ///   `try_*` twin returns an error.
 ///
-/// `put` into an empty buffer whose storage is inline, at the default budget or any budget of
-/// three words or more, takes over the storage of a frame longer than its inline capacity,
-/// without copying: the whole heap window of a [`Vec`] of bytes at any budget, where
-/// [`Vec::try_into_mut`] would take it without copying, or the front of a heap-backed `VecMut` of
-/// bytes at any budget but the two-word one, either directly or through `Take`, `&mut` or `Box`.
-/// The inline window of a `Vec`, and a part of its window that `Take` selects, are copied. That
-/// needs shared ownership: `alloc` or `std` with native pointer-width atomics or the
-/// `extra-platforms` feature. A two-word buffer neither takes a frame over nor hands one over, so
-/// that its `freeze` keeps a window that owns its allocation alone. Without shared ownership, and
-/// from other sources or for shorter frames, `put` copies the bytes.
+/// **Refused memory ends the process.** A write that has to grow the buffer and that the allocator
+/// refuses calls `handle_alloc_error`, as `bytes` and std do. The `try_` forms do so too: their error
+/// says that a buffer has no room, and one that grows always has. To meet a refusal without that, ask
+/// first with [`try_reserve(n)`](VecMut::try_reserve). No write of up to `n` bytes after it asks for
+/// memory, and [`limit(n)`](BufMut::limit) keeps code that is generic over `BufMut` within them:
+///
+/// ```
+/// use packvec::{Allocator, BufMut, BytesMut, TryPutError, TryReserveError};
+///
+/// fn encode(out: &mut impl BufMut) -> Result<(), TryPutError> {
+///   out.try_put_u32(7)?;
+///   out.try_put_slice(b"body")
+/// }
+///
+/// fn message(buffer: &mut BytesMut<impl Allocator>) -> Result<(), TryReserveError> {
+///   buffer.try_reserve(8)?;
+///   encode(&mut (&mut *buffer).limit(8)).expect("a message of eight bytes");
+///   Ok(())
+/// }
+///
+/// let mut buffer = BytesMut::new();
+/// message(&mut buffer).unwrap();
+/// assert_eq!(buffer, *b"\0\0\0\x07body");
+/// ```
+///
+/// `put` into an empty buffer whose storage is inline, at the default budget or any budget of three
+/// words or more, takes over the storage of a frame longer than its inline capacity, without copying,
+/// where this buffer and the source are both over the default allocator: the whole heap window of a
+/// [`Vec`] of bytes at any budget, where [`Vec::try_into_mut`] would take it without copying, or the
+/// front of a heap-backed `VecMut` of bytes at any budget but the two-word one, either directly or
+/// through `Take`, `&mut` or `Box`. The inline window of a `Vec`, and a part of its window that `Take`
+/// selects, are copied. That needs shared ownership: `alloc` or `std` with native pointer-width
+/// atomics or the `extra-platforms` feature. A two-word buffer neither takes a frame over nor hands
+/// one over, so that its `freeze` keeps a window that owns its allocation alone. Without shared
+/// ownership, with another allocator on either side, and from other sources or for shorter frames,
+/// `put` copies the bytes.
 ///
 /// ```
 /// use packvec::{BufMut, BytesMutN};
@@ -324,10 +443,10 @@ fn take_whole<S: InlineSize>(_: &mut Vec<u8, S>, _: &mut BytesMut) -> bool {
 //   `isize::MAX` bytes, `reserve` grows to any length up to that, and only an allocation failure
 //   stops it. For one that cannot, it is the inline storage less the length, which `reserve`
 //   reaches by reclaiming. It changes only when the length does.
-unsafe impl<S: InlineSize> BufMut for VecMut<u8, S> {
+unsafe impl<S: InlineSize, A: Allocator> BufMut for VecMut<u8, S, A> {
   #[inline]
   fn remaining_mut(&self) -> usize {
-    if Self::GROWS {
+    if <VecMut<u8, S>>::GROWS {
       // A `u8` window never holds more than isize::MAX bytes.
       isize::MAX as usize - self.len()
     } else {
@@ -369,7 +488,7 @@ unsafe impl<S: InlineSize> BufMut for VecMut<u8, S> {
   #[inline]
   fn chunk_mut(&mut self) -> &mut UninitSlice {
     if self.capacity() == self.len() {
-      if Self::GROWS {
+      if <VecMut<u8, S>>::GROWS {
         // Grow by 64 bytes, as `bytes::BytesMut` does, or by what remains below `isize::MAX`, so
         // that this never panics on a capacity overflow: then there is spare capacity whenever
         // `remaining_mut` is not zero.
@@ -389,6 +508,20 @@ unsafe impl<S: InlineSize> BufMut for VecMut<u8, S> {
   // `extend_from_slice` and `reserve` do, which panic exactly where `remaining_mut` falls short.
   // `put` and its twin share `put_buf`, which checks `remaining_mut` for both.
 
+  /// Appends the bytes of `src`.
+  ///
+  /// **With the default allocator** an empty buffer takes the storage of a long frame over without a
+  /// copy, where the source is over the default allocator too and can give it up, as the docs of this
+  /// `impl` say. **With any other allocator, of this buffer or of the source, it copies,** also
+  /// between two handles over one arena, since their types do not show that it is one and the same.
+  ///
+  /// The default allocator means the type `Global` itself. [`VecMut::unsplit`] of a buffer into an
+  /// empty one copies nothing with any allocator, nor does `into_mut_in` of a [`Vec`] that is alone.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `src` has more bytes than [`remaining_mut`](BufMut::remaining_mut). Refused memory ends
+  /// the process.
   #[inline]
   fn put<T: Buf>(&mut self, src: T)
   where
@@ -399,6 +532,8 @@ unsafe impl<S: InlineSize> BufMut for VecMut<u8, S> {
     }
   }
 
+  /// Appends the bytes of `src`, at the cost that [`BufMut::put`] has for this buffer, or returns an
+  /// error where that panics. Refused memory ends the process here too.
   #[inline]
   fn try_put<T: Buf>(&mut self, src: T) -> Result<(), TryPutError>
   where
@@ -409,7 +544,7 @@ unsafe impl<S: InlineSize> BufMut for VecMut<u8, S> {
 
   #[inline]
   fn put_slice(&mut self, src: &[u8]) {
-    if !Self::GROWS {
+    if !<VecMut<u8, S>>::GROWS {
       check_room(self.bounded_room(), src.len());
     }
     self.extend_from_slice(src);
@@ -417,7 +552,7 @@ unsafe impl<S: InlineSize> BufMut for VecMut<u8, S> {
 
   #[inline]
   fn put_bytes(&mut self, val: u8, cnt: usize) {
-    if !Self::GROWS {
+    if !<VecMut<u8, S>>::GROWS {
       check_room(self.bounded_room(), cnt);
     }
     self.reserve(cnt);
@@ -430,7 +565,7 @@ unsafe impl<S: InlineSize> BufMut for VecMut<u8, S> {
 
   #[inline]
   fn put_u8(&mut self, n: u8) {
-    if !Self::GROWS {
+    if !<VecMut<u8, S>>::GROWS {
       check_room(self.bounded_room(), 1);
     }
     self.push(n);
@@ -460,8 +595,8 @@ fn check_room(room: usize, requested: usize) {
 // while it reports bytes, ends the copy with an error before the next append. So the appends
 // never pass the room that `remaining_mut` reported, and a buffer that cannot grow never
 // reaches the panic of its `reserve`.
-fn put_buf<S: InlineSize, T: Buf>(
-  buffer: &mut VecMut<u8, S>,
+fn put_buf<S: InlineSize, A: Allocator, T: Buf>(
+  buffer: &mut VecMut<u8, S, A>,
   mut src: T,
 ) -> Result<(), TryPutError> {
   let requested = src.remaining();
@@ -478,12 +613,14 @@ fn put_buf<S: InlineSize, T: Buf>(
   // `bytes::BytesMut` takes a uniquely owned frame. A shorter frame is copied inline. A heap
   // window keeps its storage, which it may share with the windows split from it. The frame comes
   // through `Buf::__move_into`, never through a `copy_to_bytes` of `src`, which may call `put`
-  // again with an empty buffer. Without shared ownership every frame is copied, whatever a hook
-  // would hand over.
+  // again with an empty buffer. The frame is a block of the default allocator, so a buffer over any
+  // other asks no source. Neither side is compared with the other. Without shared ownership every
+  // frame is copied, whatever a hook would hand over.
   #[cfg(packvec_atomic)]
   if requested > VecMut::<u8, S>::INLINE_CAPACITY
     && buffer.is_empty()
     && buffer.is_inline()
+    && let Some(buffer) = buffer.as_default_alloc()
     && take_frame(buffer, &mut src, requested)?
   {
     return Ok(());
@@ -596,9 +733,9 @@ fn take_frame<S: InlineSize, T: Buf>(
 }
 
 /// Iterates over the remaining bytes by value, as `bytes::Bytes` does, through [`IntoIter`].
-impl<S: InlineSize> IntoIterator for Vec<u8, S> {
+impl<S: InlineSize, A: Allocator> IntoIterator for Vec<u8, S, A> {
   type Item = u8;
-  type IntoIter = IntoIter<Vec<u8, S>>;
+  type IntoIter = IntoIter<Vec<u8, S, A>>;
 
   #[inline]
   fn into_iter(self) -> Self::IntoIter {
@@ -607,9 +744,9 @@ impl<S: InlineSize> IntoIterator for Vec<u8, S> {
 }
 
 /// Iterates over the bytes by value, as `bytes::BytesMut` does, through [`IntoIter`].
-impl<S: InlineSize> IntoIterator for VecMut<u8, S> {
+impl<S: InlineSize, A: Allocator> IntoIterator for VecMut<u8, S, A> {
   type Item = u8;
-  type IntoIter = IntoIter<VecMut<u8, S>>;
+  type IntoIter = IntoIter<VecMut<u8, S, A>>;
 
   #[inline]
   fn into_iter(self) -> Self::IntoIter {
