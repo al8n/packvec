@@ -243,8 +243,9 @@ impl<A: Allocator + Send + Sync + 'static> From<BytesMut<A>> for bytes::Bytes {
   }
 }
 
-/// Freezes a zero-inline [`VecMut`] into `bytes::Bytes`, adopting heap windows without copying, as
-/// `From<BytesMut<A>>` does.
+/// Freezes a zero-inline [`VecMut`] into `bytes::Bytes`, adopting heap windows without copying,
+/// over an allocator that is `Send`, `Sync` and `'static`, as `From<BytesMut<A>>` does. The buffer
+/// freezes in its own allocator, whose refusal ends the process.
 ///
 /// Empty buffers produce `bytes::Bytes::new()` without allocating.
 #[cfg(packvec_atomic)]
@@ -280,7 +281,10 @@ impl<A: Allocator + Send + Sync + 'static> From<Utf8BytesMut<A>> for bytes::Byte
 }
 
 /// Freezes a zero-inline [`Utf8VecMut`] into `bytes::Bytes`, adopting heap storage without
-/// copying, as `From<Utf8BytesMut<A>>` does.
+/// copying, over an allocator that is `Send`, `Sync` and `'static`, as `From<Utf8BytesMut<A>>`
+/// does. The buffer freezes in its own allocator, whose refusal ends the process.
+///
+/// Empty buffers produce `bytes::Bytes::new()` without allocating.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
 impl<A: Allocator + Send + Sync + 'static> From<Utf8VecMut<typenum::U0, A>> for bytes::Bytes {
