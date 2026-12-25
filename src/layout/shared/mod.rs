@@ -949,9 +949,9 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
   /// The vector's allocator goes into the handle's heap block, and is dropped where there is none.
   /// Where the allocator has no size and no destructor, as the default one, a vector of exact
   /// capacity is kept without a block. **Its first clone, slice or split then allocates one, and
-  /// refused memory ends the process there.** Spare capacity for the block avoids that, and so does
-  /// [`Self::copy_from_slice_in`]. With any other allocator the block is made here, in the spare
-  /// capacity where it fits.
+  /// refused memory ends the process there.** Leaving at least [`Self::SHARED_HEADER_SPARE`]
+  /// elements of spare capacity avoids that, and so does [`Self::copy_from_slice_in`]. With any
+  /// other allocator the block is made here, in the spare capacity where it fits.
   ///
   /// # Errors
   ///
@@ -1015,6 +1015,28 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
       .map_err(|error| error.map(StdVec::into_boxed_slice))
   }
 
+  /// Spare element capacity beyond `len` with which a `std::vec::Vec<T, A>` passed to
+  /// [`Self::try_from_shared_vec`] or [`Self::try_from_vec`] needs no further allocation.
+  ///
+  /// When `values.capacity() >= values.len() + Self::SHARED_HEADER_SPARE`, adopting `values`
+  /// places the shared header inside the vector's existing buffer, so neither the conversion nor
+  /// any subsequent [`clone`](Clone::clone), [`slice`](Self::slice),
+  /// [`split_off`](Self::split_off), or [`split_to`](Self::split_to) asks the allocator for
+  /// memory.
+  ///
+  /// This value may change in any release and must not be persisted or hardcoded across versions.
+  /// It is `0` where a budget takes no vector over (one-word handles) and for zero-sized element
+  /// types (whose shared header is allocated separately).
+  #[cfg(packvec_atomic)]
+  #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
+  pub const SHARED_HEADER_SPARE: usize = if size_of::<T>() != 0
+    && (Layout::<T, S>::FITS_EXTERNAL || (Layout::<T, S>::TWO_WORD_VEC && vector::AVAILABLE))
+  {
+    vector::header_room::<T, A>()
+  } else {
+    0
+  };
+
   /// Keeps a vector's allocation in shared storage for any `Send + Sync`
   /// element type, including borrowed and non-`Clone` elements. This keeps
   /// the allocation even if the elements would fit inline. An empty vector
@@ -1036,9 +1058,9 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
   /// The vector's allocator goes into the handle's heap block, and is dropped where there is none.
   /// Where the allocator has no size and no destructor, as the default one, a vector of exact
   /// capacity is kept without a block. **Its first clone, slice or split then allocates one, and
-  /// refused memory ends the process there.** Spare capacity for the block avoids that, and so does
-  /// [`Self::copy_from_slice_in`]. With any other allocator the block is made here, in the spare
-  /// capacity where it fits.
+  /// refused memory ends the process there.** Leaving at least [`Self::SHARED_HEADER_SPARE`]
+  /// elements of spare capacity avoids that, and so does [`Self::copy_from_slice_in`]. With any
+  /// other allocator the block is made here, in the spare capacity where it fits.
   ///
   /// # Errors
   ///

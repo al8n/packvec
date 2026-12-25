@@ -57,6 +57,10 @@ bare generic calls to name the alias or budget:
   that refuses every allocation request in `core`-only builds.
 - Added `pub const fn blank()` on `Vec<T, S, A>` and `Utf8Vec<S, A>` for every budget `S` and
   allocator `A`, constructing an empty handle without requiring `A: Default` or an allocator value.
+- Added `Vec::<T, S, A>::SHARED_HEADER_SPARE` (under shared ownership): the spare element capacity
+  beyond `len` with which a `std::vec::Vec<T, A>` passed to `try_from_shared_vec` or `try_from_vec`
+  places its shared header in-place without allocating then or on subsequent `clone`, `slice`,
+  `split_off`, or `split_to` (`0` for zero-sized elements and one-word budgets).
 - With feature `bytes` and shared ownership, added `Vec::from_shared_bytes`,
   `Vec::from_shared_bytes_mut`, `Utf8Vec::try_from_shared_bytes`, and
   `Utf8Vec::try_from_shared_bytes_mut` for every `SharedSize` budget (`U0` included), adopting
