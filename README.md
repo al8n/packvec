@@ -57,7 +57,7 @@ Handles dereference to a slice, and compare, order and hash by their elements.
 ```rust
 use packvec::{VecMut, VecMutN, typenum::U24};
 
-let mut bytes: VecMut<u8, U24> = VecMutN::<u8, 24>::try_from_slice(b"key=value").unwrap();
+let mut bytes: VecMut<u8, U24> = VecMutN::<u8, 24>::try_inline_from_slice(b"key=value").unwrap();
 bytes.advance(4);
 bytes.as_mut_slice().make_ascii_uppercase();
 assert_eq!(bytes.as_slice(), b"VALUE");
@@ -121,7 +121,7 @@ unsupported size is a compile-time error, and `InlineSize` is sealed.
 | 132 (32-bit only) or 136 through 8192 | 4 | 128 or 132 through 8188 |
 
 `VecN<u8, 24>` holds 22 bytes and `VecN<u32, 24>` five elements;
-`INLINE_CAPACITY` gives the limit for a type and budget, and `try_from_slice`
+`INLINE_CAPACITY` gives the limit for a type and budget, and `try_inline_from_slice`
 returns `None` past it. Handles are word aligned, so an element needing more
 alignment has zero inline capacity. A zero-sized element counts as one payload
 byte. Generic code uses `S: InlineSize` (`S::USIZE`, `S::HANDLE_BYTES`),
@@ -158,19 +158,19 @@ supported::<U1>();
 ```compile_fail
 use core::mem::size_of;
 use packvec::VecN;
-let _ = VecN::<u8, { size_of::<usize>() / 2 }>::try_from_slice(b"a");
+let _ = VecN::<u8, { size_of::<usize>() / 2 }>::try_inline_from_slice(b"a");
 ```
 
 ```compile_fail
 use core::mem::size_of;
 use packvec::VecN;
-let _ = VecN::<u8, { 2 * size_of::<usize>() + size_of::<usize>() / 2 }>::try_from_slice(b"abc");
+let _ = VecN::<u8, { 2 * size_of::<usize>() + size_of::<usize>() / 2 }>::try_inline_from_slice(b"abc");
 ```
 
 ```compile_fail
 use core::mem::size_of;
 use packvec::VecMutN;
-let _ = VecMutN::<u8, { 8192 + size_of::<usize>() }>::try_from_slice(&[]);
+let _ = VecMutN::<u8, { 8192 + size_of::<usize>() }>::try_inline_from_slice(&[]);
 ```
 
 ```compile_fail
@@ -260,7 +260,7 @@ assert!(Rc::ptr_eq(&values, &tail.try_into_original_rc().ok().unwrap()));
 elements); `U0` accepts any element type and starts with none. `reserve` and
 `with_capacity` spill a handle of two words or more to a vector-backed window with
 `std` or `alloc`; a one-word handle, or any build without an allocator, stays
-bounded by its inline capacity, and `try_from_slice` never spills.
+bounded by its inline capacity, and `try_inline_from_slice` never spills.
 `From<std::vec::Vec<T>>` keeps the vector's allocation and spare capacity.
 
 - `advance` skips a prefix in constant time. `split_off(at)` divides elements and

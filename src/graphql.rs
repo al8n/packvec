@@ -45,7 +45,7 @@ impl<S: InlineSize> ScalarType for Vec<u8, S> {
   fn parse(value: Value) -> InputValueResult<Self> {
     match value {
       Value::Binary(data) => {
-        if let Some(inline) = Self::try_from_slice(&data) {
+        if let Some(inline) = Self::try_inline_from_slice(&data) {
           return Ok(inline);
         }
         #[cfg(packvec_atomic)]
@@ -94,7 +94,7 @@ where
         if data.is_empty() {
           return Ok(Self::new());
         }
-        if let Some(inline) = Self::try_from_slice(&data) {
+        if let Some(inline) = Self::try_inline_from_slice(&data) {
           return Ok(inline);
         }
         let requested = data.len();

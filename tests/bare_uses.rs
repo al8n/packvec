@@ -71,13 +71,17 @@ fn const_functions_stay_const() {
 
 #[test]
 fn bare_aliases_infer() {
-  let _ = black_box((Bytes::new(), Bytes::default(), Bytes::try_from_slice(b"ab")));
+  let _ = black_box((
+    Bytes::new(),
+    Bytes::default(),
+    Bytes::try_inline_from_slice(b"ab"),
+  ));
   let _ = black_box((
     BytesMut::new(),
     BytesMut::default(),
     BytesMut::with_capacity(8),
   ));
-  let _ = black_box((BytesMut::zeroed(8), BytesMut::try_from_slice(b"ab")));
+  let _ = black_box((BytesMut::zeroed(8), BytesMut::try_inline_from_slice(b"ab")));
   let _ = black_box((BytesN::<8>::new(), BytesMutN::<8>::new()));
   let _ = black_box((VecN::<u16, 32>::new(), VecMutN::<u16, 32>::INLINE_CAPACITY));
   let _ = black_box((

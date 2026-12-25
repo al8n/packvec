@@ -637,8 +637,14 @@ fn traits_nan_covariance_and_marker_bounds() {
   assert_eq!(std::vec![1u16, 2, 3], a);
   assert_eq!(a, crate::Vec::<u16>::from(std::vec![1u16, 2, 3]));
   assert_eq!(crate::Vec::<u16>::from(std::vec![1u16, 2, 3]), a);
-  assert_eq!(a, crate::VecMut::<u16>::try_from_slice(&[1, 2, 3]).unwrap());
-  assert_eq!(crate::VecMut::<u16>::try_from_slice(&[1, 2, 3]).unwrap(), a);
+  assert_eq!(
+    a,
+    crate::VecMut::<u16>::try_inline_from_slice(&[1, 2, 3]).unwrap()
+  );
+  assert_eq!(
+    crate::VecMut::<u16>::try_inline_from_slice(&[1, 2, 3]).unwrap(),
+    a
+  );
   assert_eq!(a.partial_cmp(&b), Some(Less));
   assert_eq!(b.cmp(&a), Greater);
   assert_eq!(a.partial_cmp(&[1u16, 2, 3][..]), Some(Equal));

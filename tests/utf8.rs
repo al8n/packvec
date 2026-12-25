@@ -595,7 +595,7 @@ fn assert_public_utf8_error_eq(got: core::str::Utf8Error, expected: core::str::U
 fn check_public_utf8_parity(bytes: &[u8]) {
   let expected = core::str::from_utf8(bytes);
 
-  if let Some(raw) = Bytes::try_from_slice(bytes) {
+  if let Some(raw) = Bytes::try_inline_from_slice(bytes) {
     match (Utf8Bytes::from_utf8(raw), expected) {
       (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
       (Err(got), Err(exp)) => {
@@ -605,7 +605,7 @@ fn check_public_utf8_parity(bytes: &[u8]) {
       _ => panic!("Utf8Bytes::from_utf8 inline mismatch"),
     }
   }
-  if let Some(raw) = BytesMut::try_from_slice(bytes) {
+  if let Some(raw) = BytesMut::try_inline_from_slice(bytes) {
     match (Utf8BytesMut::from_utf8(raw), expected) {
       (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
       (Err(got), Err(exp)) => {
@@ -616,7 +616,7 @@ fn check_public_utf8_parity(bytes: &[u8]) {
     }
   }
 
-  if let Some(raw) = BytesN::<256>::try_from_slice(bytes) {
+  if let Some(raw) = BytesN::<256>::try_inline_from_slice(bytes) {
     match (Utf8BytesN::<256>::from_utf8(raw), expected) {
       (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
       (Err(got), Err(exp)) => {
@@ -631,7 +631,7 @@ fn check_public_utf8_parity(bytes: &[u8]) {
       (got, exp) => panic!("Utf8BytesN::<256>::try_from mismatch: {got:?} vs {exp:?}"),
     }
   }
-  if let Some(raw) = BytesMutN::<256>::try_from_slice(bytes) {
+  if let Some(raw) = BytesMutN::<256>::try_inline_from_slice(bytes) {
     match (Utf8BytesMutN::<256>::from_utf8(raw), expected) {
       (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
       (Err(got), Err(exp)) => {

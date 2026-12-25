@@ -645,7 +645,7 @@ mod tests {
       reference: &'a u8,
     }
     let value = 53;
-    let handle = TwoWord::try_from_slice(&[Packed {
+    let handle = TwoWord::try_inline_from_slice(&[Packed {
       byte: 9,
       reference: &value,
     }])

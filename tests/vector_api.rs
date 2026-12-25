@@ -81,7 +81,7 @@ fn slice_ref_accepts_subsets_and_rejects_nonempty_out_of_range_slices() {
     assert!(catch_unwind(AssertUnwindSafe(|| data.slice_ref(b"other"))).is_err());
   }
 
-  check(Vec::<u8>::try_from_slice(b"abcde").unwrap());
+  check(Vec::<u8>::try_inline_from_slice(b"abcde").unwrap());
   static VALUES: &[u8] = b"abcdef";
   let shared = Vec::from_static(&VALUES[1..5]);
   let inside = &VALUES[2..4];
@@ -122,7 +122,7 @@ fn slice_ref_uses_a_checked_prefix_for_zero_sized_elements() {
     byte: u8,
   }
 
-  let data = Vec::<Aligned>::try_from_slice(&[Aligned; 4]).unwrap();
+  let data = Vec::<Aligned>::try_inline_from_slice(&[Aligned; 4]).unwrap();
   let view = data.as_slice();
   assert_eq!(data.slice_ref(&view[2..4]).len(), 2);
   let short = data.slice(..2);
@@ -153,7 +153,7 @@ fn splits_cover_all_boundaries_without_changing_a_rejected_request() {
       assert_eq!(tail.as_slice().as_ptr(), VALUES[at..].as_ptr());
     }
 
-    let mut tail = Vec::<u8>::try_from_slice(VALUES).unwrap();
+    let mut tail = Vec::<u8>::try_inline_from_slice(VALUES).unwrap();
     let head = tail.split_to(at);
     assert_eq!(head.as_slice(), &VALUES[..at]);
     assert_eq!(tail.as_slice(), &VALUES[at..]);
@@ -168,7 +168,7 @@ fn splits_cover_all_boundaries_without_changing_a_rejected_request() {
 
 #[test]
 fn truncate_and_clear_follow_the_current_window() {
-  let mut data = Vec::<u8>::try_from_slice(b"abcdef").unwrap();
+  let mut data = Vec::<u8>::try_inline_from_slice(b"abcdef").unwrap();
   data.advance(2);
   data.truncate(usize::MAX);
   assert_eq!(data.as_slice(), b"cdef");
@@ -186,7 +186,7 @@ fn inline_truncation_preserves_advanced_windows_in_each_cursor_encoding() {
     let values: StdVec<u8> = (0..Vec::<u8, S>::INLINE_CAPACITY)
       .map(|i| (i ^ (i >> 8)) as u8)
       .collect();
-    let mut vector = Vec::<u8, S>::try_from_slice(&values).unwrap();
+    let mut vector = Vec::<u8, S>::try_inline_from_slice(&values).unwrap();
     vector.advance(skip);
     let start = vector.as_slice().as_ptr();
     vector.truncate(keep);
@@ -225,7 +225,7 @@ fn copied_values_use_inline_capacity_and_report_unsupported_overflow() {
 fn two_word_borrowed_copy_spills_when_the_owned_vector_fits() {
   type TwoWords = VecN<u8, { 2 * size_of::<usize>() }>;
   let input = [17; 64];
-  assert!(TwoWords::try_from_slice(&input).is_none());
+  assert!(TwoWords::try_inline_from_slice(&input).is_none());
   let copied = TwoWords::try_copy_from_slice(&input);
   if TwoWords::try_from_vec(input.to_vec()).is_ok() {
     let copied = copied.unwrap();

@@ -353,7 +353,7 @@ fn widening_immutable_then_thawing_moves_replacements_into_shared_storage() {
   }
 
   let inputs = [Element::<fn(&())>(1, PhantomData), Element(2, PhantomData)];
-  let original = Vec::<_>::try_from_slice(&inputs).unwrap();
+  let original = Vec::<_>::try_inline_from_slice(&inputs).unwrap();
   let wider: Vec<Element<fn(&'static ())>> = original;
   let mut mutable = wider.try_into_mut().ok().unwrap();
   mutable.as_mut_slice()[0] = Element(9, PhantomData);

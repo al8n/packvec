@@ -1504,7 +1504,7 @@ fn wasm_js_boundary_rejects_wrapping_sizes_and_imports_resizable_buffers() {
 fn short_lossy_and_str_ext_inline_operations_do_not_allocate() {
   use packvec::StrExt;
 
-  let bad_inline = Bytes::try_from_slice(b"a\xffb").unwrap();
+  let bad_inline = Bytes::try_inline_from_slice(b"a\xffb").unwrap();
   let bad_inline_copy = bad_inline.clone();
   let info = allocation_counter::measure(|| {
     let try_lossy = Utf8Bytes::try_from_utf8_lossy(bad_inline).unwrap();

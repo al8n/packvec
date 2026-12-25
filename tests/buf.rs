@@ -459,7 +459,7 @@ mod bytes_n_static {
 // An inline window at a budget other than the default, which `copy_to_bytes` copies.
 mod bytes_inline {
   fn make_input(buf: &'static [u8]) -> impl Buf {
-    BytesN::<128>::try_from_slice(buf).unwrap()
+    BytesN::<128>::try_inline_from_slice(buf).unwrap()
   }
 
   buf_tests!(make_input);
@@ -476,7 +476,7 @@ mod bytes_mut {
 
 mod bytes_mut_inline {
   fn make_input(buf: &'static [u8]) -> impl Buf {
-    BytesMutN::<128>::try_from_slice(buf).unwrap()
+    BytesMutN::<128>::try_inline_from_slice(buf).unwrap()
   }
 
   buf_tests!(make_input);
@@ -866,8 +866,8 @@ fn getter_twins_on_slices() {
 fn getter_twins_on_handles() {
   check_fixed_twins(Bytes::from_static);
   check_variable_twins(Bytes::from_static);
-  check_fixed_twins(|input| BytesMutN::<64>::try_from_slice(input).unwrap());
-  check_variable_twins(|input| BytesMutN::<64>::try_from_slice(input).unwrap());
+  check_fixed_twins(|input| BytesMutN::<64>::try_inline_from_slice(input).unwrap());
+  check_variable_twins(|input| BytesMutN::<64>::try_inline_from_slice(input).unwrap());
 }
 
 // A chain of one-byte pieces reads each value across chunks, through `copy_to_slice`.
@@ -936,7 +936,10 @@ fn check_try_advance<B: Buf>(mut buf: B, len: usize) {
 fn try_advance_refuses_where_advance_panics() {
   check_try_advance(&INPUT[..8], 8);
   check_try_advance(Bytes::from_static(&INPUT[..8]), 8);
-  check_try_advance(BytesMutN::<24>::try_from_slice(&INPUT[..8]).unwrap(), 8);
+  check_try_advance(
+    BytesMutN::<24>::try_inline_from_slice(&INPUT[..8]).unwrap(),
+    8,
+  );
   check_try_advance((&INPUT[..10]).take(8), 8);
   check_try_advance((&INPUT[..3]).chain(&INPUT[3..8]), 8);
   check_try_advance(&mut &INPUT[..8], 8);
@@ -1565,7 +1568,7 @@ fn default_frames_keep_their_storage_and_allocations() {
 fn byte_handles_iterate_by_value() {
   let bytes = Bytes::from_static(b"abc");
   assert_eq!(bytes.into_iter().collect::<Vec<u8>>(), b"abc");
-  let mut buffer = BytesMutN::<24>::try_from_slice(b"xabc").unwrap();
+  let mut buffer = BytesMutN::<24>::try_inline_from_slice(b"xabc").unwrap();
   buffer.advance(1);
   let mut iter = buffer.into_iter();
   assert_eq!(iter.len(), 3);

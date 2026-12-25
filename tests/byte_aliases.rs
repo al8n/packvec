@@ -55,7 +55,7 @@ fn the_aliases_name_the_byte_handles() {
 #[test]
 fn byte_handles_compare_with_text() {
   let handle = Bytes::from_static(b"bcd");
-  let buffer = BytesMut::try_from_slice(b"bcd").unwrap();
+  let buffer = BytesMut::try_inline_from_slice(b"bcd").unwrap();
   for (text, order) in [
     ("bcd", Equal),
     ("bce", Less),
@@ -87,7 +87,7 @@ fn hex_formatting_matches_bytes() {
   const DATA: &[u8] = b"\x00\x0f\xa0\xff ok";
   let oracle = bytes::Bytes::from_static(DATA);
   let handle = Bytes::from_static(DATA);
-  let buffer = BytesMut::try_from_slice(DATA).unwrap();
+  let buffer = BytesMut::try_inline_from_slice(DATA).unwrap();
   assert_eq!(format!("{handle:x}"), "000fa0ff206f6b");
   for (ours, theirs) in [
     (format!("{handle:x}"), format!("{oracle:x}")),
@@ -163,7 +163,7 @@ fn without_an_allocator_buffers_try_to_copy_bytes_and_text() {
 fn one_word_buffers_freeze_into_handles() {
   // A one-word buffer never leaves its inline storage.
   const ONE_WORD: usize = size_of::<usize>();
-  let buffer = BytesMutN::<ONE_WORD>::try_from_slice(b"ab").unwrap();
+  let buffer = BytesMutN::<ONE_WORD>::try_inline_from_slice(b"ab").unwrap();
   assert_eq!(BytesN::<ONE_WORD>::from(buffer), *b"ab");
 }
 
@@ -172,9 +172,9 @@ fn one_word_buffers_freeze_into_handles() {
 #[cfg(any(packvec_atomic, not(any(feature = "std", feature = "alloc"))))]
 #[test]
 fn buffers_freeze_into_handles() {
-  let frozen = Bytes::from(BytesMut::try_from_slice(b"abc").unwrap());
+  let frozen = Bytes::from(BytesMut::try_inline_from_slice(b"abc").unwrap());
   assert_eq!(frozen, *b"abc");
-  let wide = BytesN::<24>::from(BytesMutN::<24>::try_from_slice(b"abc").unwrap());
+  let wide = BytesN::<24>::from(BytesMutN::<24>::try_inline_from_slice(b"abc").unwrap());
   assert_eq!(wide, *b"abc");
 }
 

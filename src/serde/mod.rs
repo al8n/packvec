@@ -158,7 +158,7 @@ impl<'de, S: WritableSize<u8>> Visitor<'de> for BytesMutVisitor<S> {
   fn visit_byte_buf<E: Error>(self, bytes: StdVec<u8>) -> Result<Self::Value, E> {
     // As smol-bytes' `From<Vec<u8>>`: bytes that fit inline are copied there, and a longer vector
     // becomes the heap window, which only a one-word buffer cannot hold.
-    if let Some(inline) = VecMut::<u8, S>::try_from_slice(&bytes) {
+    if let Some(inline) = VecMut::<u8, S>::try_inline_from_slice(&bytes) {
       return Ok(inline);
     }
     let requested = bytes.len();
@@ -219,7 +219,7 @@ impl<'de, S: InlineSize + class::External> Visitor<'de> for LocalBytesVisitor<S>
 // ownership is available and the budget holds its length.
 #[cfg(any(feature = "std", feature = "alloc"))]
 fn adopt<S: InlineSize>(bytes: StdVec<u8>) -> Result<Vec<u8, S>, TryPutError> {
-  if let Some(inline) = Vec::<u8, S>::try_from_slice(&bytes) {
+  if let Some(inline) = Vec::<u8, S>::try_inline_from_slice(&bytes) {
     return Ok(inline);
   }
   let requested = bytes.len();

@@ -209,7 +209,7 @@ mod writable {
 /// impl Copy for Element<fn(&())> {}
 /// impl Clone for Element<fn(&())> { fn clone(&self) -> Self { *self } }
 /// let value = Element::<fn(&())>(1, PhantomData);
-/// let original = VecMut::<_>::try_from_slice(&[value]).unwrap();
+/// let original = VecMut::<_>::try_inline_from_slice(&[value]).unwrap();
 /// let widened: VecMut<Element<fn(&'static ())>> = original;
 /// let _ = widened.freeze();
 /// ```
@@ -388,8 +388,11 @@ impl<T, S: InlineSize> VecMut<T, S> {
     Self::try_with_capacity_in(capacity, DEFAULT_ALLOC)
   }
 
-  /// Copies `values` inline, returning `None` when they exceed the inline capacity.
-  pub fn try_from_slice(values: &[T]) -> Option<Self>
+  /// Copies `values` inline, returning `None` for any slice that would need the heap.
+  ///
+  /// Returns `None` if `values.len()` exceeds [`Self::INLINE_CAPACITY`]. Use
+  /// [`Self::try_copy_from_slice`] to allocate on the heap when the buffer can grow.
+  pub fn try_inline_from_slice(values: &[T]) -> Option<Self>
   where
     T: Copy,
   {
@@ -399,7 +402,7 @@ impl<T, S: InlineSize> VecMut<T, S> {
   /// Copies `values` into a new buffer: inline when they fit, and otherwise
   /// into a heap window where the buffer can grow. It allocates as
   /// [`Self::try_with_capacity`] does and copies as
-  /// [`Self::try_extend_from_slice`] does. [`Self::try_from_slice`] copies
+  /// [`Self::try_extend_from_slice`] does. [`Self::try_inline_from_slice`] copies
   /// inline only.
   ///
   /// # Errors

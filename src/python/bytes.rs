@@ -189,7 +189,7 @@ impl PySharedBytes {
   #[staticmethod]
   #[pyo3(name = "from_utf8")]
   fn py_from_utf8(s: &str) -> PyResult<Self> {
-    if let Some(inline) = Bytes::try_from_slice(s.as_bytes()) {
+    if let Some(inline) = Bytes::try_inline_from_slice(s.as_bytes()) {
       return Ok(Self::new(inline));
     }
     #[cfg(packvec_atomic)]

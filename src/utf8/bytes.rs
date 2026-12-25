@@ -178,10 +178,13 @@ impl<S: InlineSize> Utf8Vec<S> {
     })
   }
 
-  /// Copies `s` inline if its byte length fits in [`Self::INLINE_CAPACITY`].
+  /// Copies `s` inline, returning `None` for any string that would need the heap.
+  ///
+  /// Returns `None` if `s.len()` exceeds [`Self::INLINE_CAPACITY`]. Use
+  /// [`Self::try_copy_from_str`] to spill larger strings into shared storage when available.
   #[inline]
-  pub fn try_from_str(s: &str) -> Option<Self> {
-    Vec::try_from_slice(s.as_bytes()).map(|inner| Self { inner })
+  pub fn try_inline_from_str(s: &str) -> Option<Self> {
+    Vec::try_inline_from_slice(s.as_bytes()).map(|inner| Self { inner })
   }
 
   /// Copies `s` into a new handle, using inline storage when it fits and
@@ -342,7 +345,7 @@ impl<S: InlineSize> Utf8Vec<S> {
   #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
   #[inline]
   pub fn try_from_string(s: String) -> Result<Self, String> {
-    if let Some(inline) = Self::try_from_str(&s) {
+    if let Some(inline) = Self::try_inline_from_str(&s) {
       return Ok(inline);
     }
     Vec::try_from_vec(s.into_bytes())
@@ -1033,7 +1036,7 @@ impl From<&'static str> for Utf8Vec<typenum::U0> {
 impl From<String> for Utf8Vec<DefaultSize> {
   #[inline]
   fn from(s: String) -> Self {
-    if let Some(inline) = Self::try_from_str(&s) {
+    if let Some(inline) = Self::try_inline_from_str(&s) {
       return inline;
     }
     Self {
@@ -1049,7 +1052,7 @@ impl From<String> for Utf8Vec<DefaultSize> {
 impl From<String> for Utf8Vec<typenum::U0> {
   #[inline]
   fn from(s: String) -> Self {
-    if let Some(inline) = Self::try_from_str(&s) {
+    if let Some(inline) = Self::try_inline_from_str(&s) {
       return inline;
     }
     Self {
@@ -1115,7 +1118,7 @@ impl TryFrom<StdVec<u8>> for Utf8Vec<DefaultSize> {
   fn try_from(bytes: StdVec<u8>) -> Result<Self, Self::Error> {
     match super::validate_utf8(&bytes) {
       Ok(text) => {
-        if let Some(inline) = Self::try_from_str(text) {
+        if let Some(inline) = Self::try_inline_from_str(text) {
           return Ok(inline);
         }
         Ok(Self {
@@ -1137,7 +1140,7 @@ impl TryFrom<StdVec<u8>> for Utf8Vec<typenum::U0> {
   fn try_from(bytes: StdVec<u8>) -> Result<Self, Self::Error> {
     match super::validate_utf8(&bytes) {
       Ok(text) => {
-        if let Some(inline) = Self::try_from_str(text) {
+        if let Some(inline) = Self::try_inline_from_str(text) {
           return Ok(inline);
         }
         Ok(Self {

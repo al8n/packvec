@@ -98,7 +98,7 @@ impl<S: SharedSize> Vec<u8, S> {
   #[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
   #[inline]
   pub fn from_shared_bytes(value: bytes::Bytes) -> Self {
-    match Self::try_from_slice(&value) {
+    match Self::try_inline_from_slice(&value) {
       Some(inline) => inline,
       None => Self::try_from_bytes_owner(value)
         .unwrap_or_else(|_| unreachable!("a SharedSize handle holds any bytes::Bytes")),
@@ -116,7 +116,7 @@ impl<S: SharedSize> Vec<u8, S> {
   #[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
   #[inline]
   pub fn from_shared_bytes_mut(value: bytes::BytesMut) -> Self {
-    match Self::try_from_slice(&value) {
+    match Self::try_inline_from_slice(&value) {
       Some(inline) => inline,
       None => Self::try_from_bytes_owner(value.freeze())
         .unwrap_or_else(|_| unreachable!("a SharedSize handle holds any bytes::Bytes")),

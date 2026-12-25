@@ -62,9 +62,9 @@ fn vector_split_twins_return_what_the_panicking_forms_return() {
   }
 
   static DATA: &[u8] = b"abcdef";
-  check(Vec::<u8>::try_from_slice(DATA).unwrap(), false);
+  check(Vec::<u8>::try_inline_from_slice(DATA).unwrap(), false);
   check(
-    VecN::<u8, { size_of::<usize>() }>::try_from_slice(&DATA[..3]).unwrap(),
+    VecN::<u8, { size_of::<usize>() }>::try_inline_from_slice(&DATA[..3]).unwrap(),
     false,
   );
   check(Vec::<u8>::from_static(DATA), true);
@@ -101,7 +101,7 @@ fn mutable_split_to_twin_returns_what_split_to_returns() {
     }
   }
 
-  let mut inline = VecMutN::<u8, 24>::try_from_slice(b"abcdef").unwrap();
+  let mut inline = VecMutN::<u8, 24>::try_inline_from_slice(b"abcdef").unwrap();
   inline.advance(1);
   check(&inline);
   #[cfg(any(feature = "std", feature = "alloc"))]
@@ -136,7 +136,7 @@ fn try_slice_ref_returns_none_exactly_where_slice_ref_panics() {
     }
   }
 
-  let inline = Vec::<u8>::try_from_slice(b"bcde").unwrap();
+  let inline = Vec::<u8>::try_inline_from_slice(b"bcde").unwrap();
   assert_eq!(
     inline.try_slice_ref(&inline[1..3]),
     Some(inline.slice(1..3))
@@ -144,7 +144,7 @@ fn try_slice_ref_returns_none_exactly_where_slice_ref_panics() {
   assert!(inline.try_slice_ref(&DATA[1..3]).is_none());
   assert_eq!(inline.try_slice_ref(&DATA[..0]), Some(Vec::new()));
 
-  let zero_sized = VecN::<(), 24>::try_from_slice(&[(); 4]).unwrap();
+  let zero_sized = VecN::<(), 24>::try_inline_from_slice(&[(); 4]).unwrap();
   let all = zero_sized.as_slice();
   assert_eq!(
     zero_sized.try_slice_ref(&all[..2]).map(|part| part.len()),
@@ -369,7 +369,7 @@ fn ranged_twins_err_exactly_where_the_ranged_methods_panic() {
       RangeOutOfBounds::new(0, usize::MAX, len)
     );
   }
-  check(VecN::<u8, 32>::try_from_slice(b"abcdef").unwrap());
+  check(VecN::<u8, 32>::try_inline_from_slice(b"abcdef").unwrap());
   check(Vec::<u8>::from_static(b"static window"));
 
   let mut buffer = VecMut::<u8>::new();
@@ -407,7 +407,7 @@ fn advance_twins_err_exactly_where_advance_panics() {
       }
     }
   }
-  check(VecN::<u8, 32>::try_from_slice(b"abcdef").unwrap());
+  check(VecN::<u8, 32>::try_inline_from_slice(b"abcdef").unwrap());
   check(Vec::<u8>::from_static(b"static window"));
 
   let mut buffer = VecMut::<u8>::new();

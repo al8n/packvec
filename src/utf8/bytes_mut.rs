@@ -109,11 +109,13 @@ impl<S: InlineSize> Utf8VecMut<S> {
     VecMut::try_with_capacity(capacity).map(|inner| Self { inner })
   }
 
-  /// Copies `s` inline, returning `None` if its byte length exceeds
-  /// [`Self::INLINE_CAPACITY`].
+  /// Copies `s` inline, returning `None` for any string that would need the heap.
+  ///
+  /// Returns `None` if `s.len()` exceeds [`Self::INLINE_CAPACITY`]. Use
+  /// [`Self::try_copy_from_str`] to allocate on the heap when the buffer can grow.
   #[inline]
-  pub fn try_from_str(s: &str) -> Option<Self> {
-    VecMut::try_from_slice(s.as_bytes()).map(|inner| Self { inner })
+  pub fn try_inline_from_str(s: &str) -> Option<Self> {
+    VecMut::try_inline_from_slice(s.as_bytes()).map(|inner| Self { inner })
   }
 
   /// Copies `s` into a new mutable UTF-8 buffer, using inline storage when it
@@ -212,7 +214,7 @@ impl<S: InlineSize> Utf8VecMut<S> {
   where
     S: WritableSize<u8>,
   {
-    if let Some(inline) = Self::try_from_str(&s) {
+    if let Some(inline) = Self::try_inline_from_str(&s) {
       return Ok(inline);
     }
     if VecMut::<u8, S>::GROWS {
@@ -1490,7 +1492,7 @@ impl<S: WritableSize<u8>> TryFrom<&str> for Utf8VecMut<S> {
 
   #[inline]
   fn try_from(s: &str) -> Result<Self, Self::Error> {
-    Self::try_from_str(s).ok_or(TryPutError {
+    Self::try_inline_from_str(s).ok_or(TryPutError {
       requested: s.len(),
       available: Self::INLINE_CAPACITY,
     })
@@ -1503,7 +1505,7 @@ impl<S: WritableSize<u8>> TryFrom<&str> for Utf8VecMut<S> {
 impl<S: WritableSize<u8> + class::Growable> From<String> for Utf8VecMut<S> {
   #[inline]
   fn from(s: String) -> Self {
-    if let Some(inline) = Self::try_from_str(&s) {
+    if let Some(inline) = Self::try_inline_from_str(&s) {
       return inline;
     }
     Self {

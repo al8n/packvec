@@ -876,7 +876,7 @@ mod driver {
         k,
       ),
       "clone_inline" => {
-        let source = Vec::<u8, S>::try_from_slice(&CONTENTS[..len]).expect("inline input");
+        let source = Vec::<u8, S>::try_inline_from_slice(&CONTENTS[..len]).expect("inline input");
         run_fresh::<_, FORGET>(|| black_box(&source).clone(), setup_only, k);
       }
       "first_share" => run_made::<_, _, FORGET>(

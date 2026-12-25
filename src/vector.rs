@@ -334,7 +334,7 @@ impl<T, S: InlineSize> Vec<T, S> {
   where
     T: Copy,
   {
-    match Self::try_from_slice(values) {
+    match Self::try_inline_from_slice(values) {
       Some(copy) => copy,
       None => slice_does_not_fit(),
     }
@@ -368,7 +368,7 @@ impl<T, S: InlineSize> Vec<T, S> {
   where
     T: Copy,
   {
-    Self::try_from_slice(values).ok_or_else(|| Self::copy_error(values.len()))
+    Self::try_inline_from_slice(values).ok_or_else(|| Self::copy_error(values.len()))
   }
 
   // The copy that both forms share. `None` where neither the inline payload
@@ -379,7 +379,7 @@ impl<T, S: InlineSize> Vec<T, S> {
   where
     T: Copy + Send + Sync,
   {
-    if let Some(inline) = Self::try_from_slice(values) {
+    if let Some(inline) = Self::try_inline_from_slice(values) {
       return Some(inline);
     }
     if values.len() > isize::MAX as usize

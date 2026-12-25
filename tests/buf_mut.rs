@@ -620,7 +620,7 @@ fn put_copies_an_inline_frame_through_the_carrier() {
     let bytes: Vec<u8> = (0..packvec::Bytes::INLINE_CAPACITY)
       .map(|i| i as u8)
       .collect();
-    let mut source = packvec::Bytes::try_from_slice(&bytes).unwrap();
+    let mut source = packvec::Bytes::try_inline_from_slice(&bytes).unwrap();
     let mut buffer = BytesMutN::<D>::new();
     assert!(BytesMutN::<D>::INLINE_CAPACITY < bytes.len());
     buffer.put(&mut source);
@@ -691,7 +691,7 @@ enum Hand {
 #[cfg(packvec_atomic)]
 fn carrier(bytes: &[u8], form: Form) -> BytesMut {
   match form {
-    Form::Inline => BytesMut::try_from_slice(bytes).unwrap(),
+    Form::Inline => BytesMut::try_inline_from_slice(bytes).unwrap(),
     Form::Heap => BytesMut::try_from_vec(bytes.to_vec()).unwrap(),
   }
 }

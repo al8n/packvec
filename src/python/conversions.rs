@@ -31,7 +31,7 @@ pub(crate) fn extract_vec_u8<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResult<
     let slice = py_bytes.as_bytes();
     // A short value is copied inline, as the crate copies a short frame: it allocates no owner and
     // keeps no Python object alive.
-    if let Some(inline) = Vec::<u8, S>::try_from_slice(slice) {
+    if let Some(inline) = Vec::<u8, S>::try_inline_from_slice(slice) {
       return Ok(inline);
     }
     #[cfg(packvec_atomic)]
@@ -155,7 +155,7 @@ pub(crate) fn extract_utf8_vec<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResul
   if let Ok(py_str) = obj.cast::<PyString>() {
     let s = py_str.to_str()?;
     // A short string is copied inline, as for `bytes`.
-    if let Some(inline) = Utf8Vec::<S>::try_from_str(s) {
+    if let Some(inline) = Utf8Vec::<S>::try_inline_from_str(s) {
       return Ok(inline);
     }
     #[cfg(packvec_atomic)]
@@ -222,7 +222,7 @@ pub(crate) fn extract_utf8_vec<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResul
   if let Ok(wrapper) = obj.cast::<PyUtf8BytesMut>() {
     let guard = wrapper.try_borrow()?;
     let s = guard.as_str();
-    if let Some(inline) = Utf8Vec::<S>::try_from_str(s) {
+    if let Some(inline) = Utf8Vec::<S>::try_inline_from_str(s) {
       return Ok(inline);
     }
     let limit = Utf8Vec::<S>::copy_limit();
@@ -441,7 +441,7 @@ impl From<Bound<'_, RawPyBytes>> for Bytes {
   #[inline]
   fn from(py_bytes: Bound<'_, RawPyBytes>) -> Self {
     let slice = py_bytes.as_bytes();
-    if let Some(inline) = Self::try_from_slice(slice) {
+    if let Some(inline) = Self::try_inline_from_slice(slice) {
       return inline;
     }
     if py_bytes.is_exact_instance_of::<RawPyBytes>() {
@@ -459,7 +459,7 @@ impl From<&Bound<'_, RawPyBytes>> for Bytes {
   #[inline]
   fn from(py_bytes: &Bound<'_, RawPyBytes>) -> Self {
     let slice = py_bytes.as_bytes();
-    if let Some(inline) = Self::try_from_slice(slice) {
+    if let Some(inline) = Self::try_inline_from_slice(slice) {
       return inline;
     }
     if py_bytes.is_exact_instance_of::<RawPyBytes>() {

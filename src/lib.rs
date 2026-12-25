@@ -228,8 +228,11 @@ impl<T, S: InlineSize> Vec<T, S> {
   /// the handle have capacity zero.
   pub const INLINE_CAPACITY: usize = Layout::<T, S>::INLINE_CAPACITY;
 
-  /// Copies `values` inline. Returns `None` if their length exceeds [`Self::INLINE_CAPACITY`].
-  pub fn try_from_slice(values: &[T]) -> Option<Self>
+  /// Copies `values` inline, returning `None` for any slice that would need the heap.
+  ///
+  /// Returns `None` if `values.len()` exceeds [`Self::INLINE_CAPACITY`]. Use
+  /// [`Self::try_copy_from_slice`] to spill larger inputs into shared storage when available.
+  pub fn try_inline_from_slice(values: &[T]) -> Option<Self>
   where
     T: Copy,
   {

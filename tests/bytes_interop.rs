@@ -159,7 +159,7 @@ fn direct_bytes_buf_on_inline_and_static_vec() {
   // Non-default inline budget past Bytes::INLINE_CAPACITY still converts via copy_to_bytes even
   // when `packvec_atomic` is disabled.
   let long_inline = [b'x'; 80];
-  let mut wide_inline = BytesN::<128>::try_from_slice(&long_inline).unwrap();
+  let mut wide_inline = BytesN::<128>::try_inline_from_slice(&long_inline).unwrap();
   let copied = bytes::Buf::copy_to_bytes(&mut wide_inline, 80);
   assert_eq!(&copied[..], &long_inline[..]);
   assert_eq!(bytes::Buf::remaining(&wide_inline), 0);
@@ -682,7 +682,7 @@ fn zero_copy_from_and_utf8_conversions() {
   let bb_from_utf8_mut = bytes::Bytes::from(pv_utf8_mut);
   assert_eq!(bb_from_utf8_mut.as_ptr(), pv_utf8_ptr);
 
-  let u_narrow = Utf8BytesN::<0>::try_from_str("").unwrap();
+  let u_narrow = Utf8BytesN::<0>::try_inline_from_str("").unwrap();
   assert!(bytes::Bytes::from(u_narrow).is_empty());
 }
 
@@ -1324,7 +1324,7 @@ fn cross_trait_put_transfers_and_accessors() {
   BufMut::put(&mut bytes_mut_dst, Bytes::from_static(b"abc"));
   BufMut::put(
     &mut bytes_mut_dst,
-    BytesMut::try_from_slice(b"def").unwrap(),
+    BytesMut::try_inline_from_slice(b"def").unwrap(),
   );
   assert_eq!(&bytes_mut_dst.into_inner()[..], b"abcdef");
 

@@ -128,7 +128,7 @@ fn one_word_recovery_moves_the_visible_inline_elements() {
   type Word<T> = VecN<T, { size_of::<usize>() }>;
   const BYTES: usize = size_of::<usize>() - 1;
   fn take<T: Copy>(input: &[T]) -> StdVec<T> {
-    Word::try_from_slice(input)
+    Word::try_inline_from_slice(input)
       .unwrap()
       .try_into_vec()
       .ok()
@@ -208,7 +208,7 @@ fn four_word_recovery_preserves_packed_references_and_inline_padding() {
     second: &second,
     unused: MaybeUninit::uninit(),
   };
-  let mut slot = Some(FourWords::try_from_slice(&[packed]).unwrap());
+  let mut slot = Some(FourWords::try_inline_from_slice(&[packed]).unwrap());
   let taken = slot.take().unwrap();
   assert!(slot.is_none());
   let values = taken.try_into_vec().ok().unwrap();
@@ -221,7 +221,7 @@ fn four_word_recovery_preserves_packed_references_and_inline_padding() {
     byte: 19,
     value: &second,
   };
-  let values = FourWords::try_from_slice(&[padded])
+  let values = FourWords::try_inline_from_slice(&[padded])
     .unwrap()
     .try_into_vec()
     .ok()
@@ -479,7 +479,7 @@ fn static_and_opaque_owners_keep_the_handle_and_copy_on_demand() {
 fn inline_and_empty_windows_convert_into_a_fresh_vector() {
   fn inline<S: InlineSize>() {
     for fallible in [false, true] {
-      let mut source = Vec::<u8, S>::try_from_slice(b"inline").unwrap();
+      let mut source = Vec::<u8, S>::try_inline_from_slice(b"inline").unwrap();
       assert!(source.layout.is_inline());
       source.advance(1);
       let mut slot = Some(source);
@@ -1497,7 +1497,7 @@ fn clone_from_preserves_windows_across_storage_kinds() {
   where
     [u8; BYTES]: crate::AssocInlineSize,
   {
-    let mut inline = VecN::<u8, BYTES>::try_from_slice(b"inline").unwrap();
+    let mut inline = VecN::<u8, BYTES>::try_inline_from_slice(b"inline").unwrap();
     inline.advance(1);
     let mut borrowed = VecN::<u8, BYTES>::try_from_static(DATA).unwrap();
     borrowed.advance(2);
@@ -1539,8 +1539,8 @@ fn clone_from_preserves_windows_across_storage_kinds() {
     assert_eq!(destination.as_slice().as_ptr(), DATA[2..].as_ptr());
   }
 
-  let mut tiny = VecN::<u8, 8>::try_from_slice(b"old").unwrap();
-  let tiny_source = VecN::<u8, 8>::try_from_slice(b"new").unwrap();
+  let mut tiny = VecN::<u8, 8>::try_inline_from_slice(b"old").unwrap();
+  let tiny_source = VecN::<u8, 8>::try_inline_from_slice(b"new").unwrap();
   tiny.clone_from(&tiny_source);
   assert_eq!(tiny.as_slice(), b"new");
 

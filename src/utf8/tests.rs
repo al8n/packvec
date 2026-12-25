@@ -241,7 +241,7 @@ fn immutable_constructors_conversions_and_borrow_hash_coherence() {
   assert_eq!(unchecked.as_str(), "café");
 
   // `from_utf8` preserves original Bytes untouched on failure.
-  let bad_raw = BytesMutN::<8>::try_from_slice(&[b'a', 0xff, b'b']).unwrap();
+  let bad_raw = BytesMutN::<8>::try_inline_from_slice(&[b'a', 0xff, b'b']).unwrap();
   let err = Utf8BytesMutN::<8>::from_utf8(bad_raw).unwrap_err();
   assert_eq!(err.as_bytes(), &[b'a', 0xff, b'b']);
   assert_eq!(err.utf8_error().valid_up_to(), 1);
@@ -396,7 +396,7 @@ fn assert_core_utf8_parity(bytes: &[u8]) {
     (got, exp) => panic!("validate_utf8 mismatch: got {got:?}, expected {exp:?}"),
   }
 
-  if let Some(raw) = Bytes::try_from_slice(bytes) {
+  if let Some(raw) = Bytes::try_inline_from_slice(bytes) {
     match (Utf8Bytes::from_utf8(raw), expected) {
       (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
       (Err(got), Err(exp)) => {
@@ -406,7 +406,7 @@ fn assert_core_utf8_parity(bytes: &[u8]) {
       _ => panic!("Utf8Bytes::from_utf8 parity mismatch"),
     }
   }
-  if let Some(raw) = BytesMut::try_from_slice(bytes) {
+  if let Some(raw) = BytesMut::try_inline_from_slice(bytes) {
     match (Utf8BytesMut::from_utf8(raw), expected) {
       (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
       (Err(got), Err(exp)) => {
@@ -417,7 +417,7 @@ fn assert_core_utf8_parity(bytes: &[u8]) {
     }
   }
 
-  if let Some(raw) = BytesN::<256>::try_from_slice(bytes) {
+  if let Some(raw) = BytesN::<256>::try_inline_from_slice(bytes) {
     match (Utf8BytesN::<256>::from_utf8(raw), expected) {
       (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
       (Err(got), Err(exp)) => {
@@ -432,7 +432,7 @@ fn assert_core_utf8_parity(bytes: &[u8]) {
       (got, exp) => panic!("Utf8BytesN::<256>::try_from mismatch: got {got:?}, expected {exp:?}"),
     }
   }
-  if let Some(raw) = BytesMutN::<256>::try_from_slice(bytes) {
+  if let Some(raw) = BytesMutN::<256>::try_inline_from_slice(bytes) {
     match (Utf8BytesMutN::<256>::from_utf8(raw), expected) {
       (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
       (Err(got), Err(exp)) => {
@@ -678,7 +678,7 @@ mod alloc_tests {
     const WORD: usize = core::mem::size_of::<usize>();
     assert!(
       Utf8BytesN::<WORD>::try_from_utf8_lossy(
-        BytesN::<WORD>::try_from_slice(&[0xff, 0xff, 0xff]).unwrap(),
+        BytesN::<WORD>::try_inline_from_slice(&[0xff, 0xff, 0xff]).unwrap(),
       )
       .is_err()
     );
@@ -913,7 +913,7 @@ mod alloc_tests {
     assert!(lives_inline(&short_ro, short_ro.as_bytes()));
 
     let short_ro_infallible =
-      Utf8Bytes::from_utf8_lossy(Bytes::try_from_slice(b"a\xff\xe2\x82z").unwrap());
+      Utf8Bytes::from_utf8_lossy(Bytes::try_inline_from_slice(b"a\xff\xe2\x82z").unwrap());
     assert_eq!(short_ro_infallible.as_str(), "a\u{FFFD}\u{FFFD}z");
     assert!(lives_inline(
       &short_ro_infallible,
@@ -921,7 +921,7 @@ mod alloc_tests {
     ));
 
     let short_word =
-      Utf8BytesN::<WORD>::from_utf8_lossy(BytesN::<WORD>::try_from_slice(b"\xff").unwrap());
+      Utf8BytesN::<WORD>::from_utf8_lossy(BytesN::<WORD>::try_inline_from_slice(b"\xff").unwrap());
     assert_eq!(short_word.as_str(), "\u{FFFD}");
     assert!(lives_inline(&short_word, short_word.as_bytes()));
 
@@ -932,7 +932,7 @@ mod alloc_tests {
     assert_eq!(returned_mut.len(), cap_word);
     assert!(returned_mut.as_slice().iter().all(|&b| b == 0xFF));
 
-    let bounded_ro = BytesN::<WORD>::try_from_slice(&[0xFF; 3]).unwrap();
+    let bounded_ro = BytesN::<WORD>::try_inline_from_slice(&[0xFF; 3]).unwrap();
     let returned_ro = Utf8BytesN::<WORD>::try_from_utf8_lossy(bounded_ro).unwrap_err();
     assert_eq!(returned_ro.as_slice(), &[0xFF; 3]);
   }

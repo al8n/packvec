@@ -48,7 +48,8 @@ fn a_heap_window_moves_between_budgets_as_the_same_block() {
     .unwrap();
   assert!(!source.is_inline());
   assert_eq!(source.as_slice(), b"bytes");
-  let inline = VecMut::<u8, Budget<{ 3 * size_of::<usize>() }>>::try_from_slice(b"inline").unwrap();
+  let inline =
+    VecMut::<u8, Budget<{ 3 * size_of::<usize>() }>>::try_inline_from_slice(b"inline").unwrap();
   let inline = inline
     .try_into_budget::<crate::DefaultSize>()
     .err()

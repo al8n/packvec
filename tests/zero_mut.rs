@@ -8,7 +8,7 @@ fn empty_mutable_zero_budget_matches_bytes_and_accepts_any_alignment() {
   assert_eq!(size_of::<VecMutN<Aligned, 0>>(), size_of::<bytes::Bytes>());
   assert_eq!(align_of::<VecMutN<Aligned, 0>>(), align_of::<usize>());
   assert_eq!(VecMutN::<Aligned, 0>::INLINE_CAPACITY, 0);
-  assert!(VecMutN::<(), 0>::try_from_slice(&[()]).is_none());
+  assert!(VecMutN::<(), 0>::try_inline_from_slice(&[()]).is_none());
   let mut empty = const { VecMutN::<Aligned, 0>::empty() };
   empty.advance(0);
   assert!(empty.is_empty());
@@ -37,7 +37,7 @@ fn mutable_reference_elements_are_covariant_for_each_budget() {
   }
 
   let local = String::from("local");
-  let inline = VecMut::<_, U24>::try_from_slice(&["static"]).unwrap();
+  let inline = VecMut::<_, U24>::try_inline_from_slice(&["static"]).unwrap();
   assert_eq!(shorten_inline(inline, &local).as_slice(), &["local"]);
   #[cfg(any(feature = "std", feature = "alloc"))]
   {
