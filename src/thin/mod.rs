@@ -667,8 +667,8 @@ impl<T, A: Allocator> ThinRaw<T, A> {
 /// size to each block, and nothing to the handle. An empty handle has no block, so it drops the
 /// allocator it is given, and [`Self::allocator`] is `None`.
 ///
-/// In a build with neither `std` nor `alloc` the default allocator shows as `NoGlobal`, which
-/// refuses every request.
+/// In a build with neither `std` nor `alloc` the default allocator is [`DefaultAlloc`](crate::DefaultAlloc),
+/// which refuses every request.
 ///
 /// ```compile_fail
 /// fn send<T: Send>() {}

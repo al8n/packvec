@@ -72,11 +72,13 @@ pub use error::{
 #[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "bytemuck", feature = "zerocopy"))))]
 pub use error::{ByteOwnerError, ByteOwnerErrorKind};
+use layout::Layout;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use layout::local::{LocalVec, LocalVecN};
 pub use layout::mutable::WritableSize;
-pub use layout::{AssocInlineSize, InlineSize, MAX_HANDLE_BYTES, SharedSize};
-use layout::{DefaultAlloc, Layout};
+pub use layout::{
+  AssocInlineSize, DEFAULT_ALLOC, DefaultAlloc, InlineSize, MAX_HANDLE_BYTES, SharedSize,
+};
 #[cfg(all(feature = "pyo3", feature = "std"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "pyo3", feature = "std"))))]
 pub use python::register_classes;

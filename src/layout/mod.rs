@@ -15,28 +15,44 @@ pub(super) mod local;
 pub(super) mod mutable;
 mod shared;
 
+/// The default allocator of every handle in builds with `std` or `alloc`: [`std::alloc::Global`].
+///
+/// In a `core`-only build (with neither `std` nor `alloc`), `DefaultAlloc` is a zero-sized unit
+/// struct of the same name whose [`Allocator`] implementation refuses every request with
+/// [`AllocError`](core::alloc::AllocError). Use [`DEFAULT_ALLOC`] to obtain a value of this type
+/// in a `const` or `const fn` across every feature tier.
 #[cfg(any(feature = "std", feature = "alloc"))]
-pub(crate) type DefaultAlloc = std::alloc::Global;
+pub type DefaultAlloc = std::alloc::Global;
 
-// The value of `DefaultAlloc`: an alias of a unit struct is none.
+/// The value of [`DefaultAlloc`] in every build tier, usable in `const` items and `const fn`s.
+///
+/// A type alias to a unit struct cannot be constructed by name in value position, so code that
+/// works across all feature tiers uses this constant.
 #[cfg(any(feature = "std", feature = "alloc"))]
-pub(crate) const DEFAULT_ALLOC: DefaultAlloc = std::alloc::Global;
+pub const DEFAULT_ALLOC: DefaultAlloc = std::alloc::Global;
 
-#[cfg(not(any(feature = "std", feature = "alloc")))]
-pub(crate) type DefaultAlloc = NoGlobal;
-
-#[cfg(not(any(feature = "std", feature = "alloc")))]
-pub(crate) const DEFAULT_ALLOC: DefaultAlloc = NoGlobal;
-
-/// Unexported placeholder default allocator for `core`-only builds where `Global` does not exist.
+/// The default allocator of every handle in `core`-only builds (with neither `std` nor `alloc`).
+///
+/// Without a heap this is a zero-sized placeholder whose [`Allocator`] implementation refuses
+/// every request with [`AllocError`](core::alloc::AllocError). In builds with `std` or `alloc`,
+/// `DefaultAlloc` is a type alias for `std::alloc::Global`. Use [`DEFAULT_ALLOC`] to obtain a
+/// value of this type in a `const` or `const fn` across every feature tier.
 #[cfg(not(any(feature = "std", feature = "alloc")))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct NoGlobal;
+pub struct DefaultAlloc;
+
+/// The value of [`DefaultAlloc`] in every build tier, usable in `const` items and `const fn`s.
+///
+/// In builds with `std` or `alloc`, [`DefaultAlloc`] is a type alias for `std::alloc::Global` and
+/// cannot be constructed by name in value position, so code that works across all feature tiers
+/// uses this constant.
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+pub const DEFAULT_ALLOC: DefaultAlloc = DefaultAlloc;
 
 #[cfg(not(any(feature = "std", feature = "alloc")))]
 // SAFETY: `allocate` always refuses with `AllocError` and never hands out a memory block, so
 // `deallocate` is unreachable under `Allocator`'s safety precondition.
-unsafe impl Allocator for NoGlobal {
+unsafe impl Allocator for DefaultAlloc {
   #[inline]
   fn allocate(
     &self,
@@ -47,7 +63,7 @@ unsafe impl Allocator for NoGlobal {
 
   #[inline]
   unsafe fn deallocate(&self, _ptr: core::ptr::NonNull<u8>, _layout: core::alloc::Layout) {
-    unreachable!("NoGlobal never allocates memory")
+    unreachable!("DefaultAlloc never allocates memory")
   }
 }
 
