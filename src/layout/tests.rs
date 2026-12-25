@@ -200,3 +200,50 @@ fn external_descriptors_cannot_be_cloned_as_inline_elements() {
   let repr = Layout::<u8, U24>::try_external(ptr::null(), ptr::null(), 1).unwrap();
   let _ = repr.clone_inline();
 }
+
+#[test]
+fn only_the_default_allocator_is_the_default() {
+  assert!(is_default::<DefaultAlloc>());
+  assert!(!is_default::<&DefaultAlloc>());
+
+  // Without a size and with the methods of the default one, and still another type.
+  struct Same(DefaultAlloc);
+  // SAFETY: The default allocator serves every call.
+  unsafe impl Allocator for Same {
+    fn allocate(
+      &self,
+      layout: core::alloc::Layout,
+    ) -> Result<NonNull<[u8]>, core::alloc::AllocError> {
+      self.0.allocate(layout)
+    }
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: core::alloc::Layout) {
+      // SAFETY: The caller's.
+      unsafe { self.0.deallocate(ptr, layout) };
+    }
+  }
+  assert!(!is_default::<Same>());
+
+  struct Borrowed<'a>(&'a Same);
+  // SAFETY: The allocator behind it serves every call.
+  unsafe impl Allocator for Borrowed<'_> {
+    fn allocate(
+      &self,
+      layout: core::alloc::Layout,
+    ) -> Result<NonNull<[u8]>, core::alloc::AllocError> {
+      self.0.allocate(layout)
+    }
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: core::alloc::Layout) {
+      // SAFETY: The caller's.
+      unsafe { self.0.deallocate(ptr, layout) };
+    }
+  }
+  // A lifetime that is not `'static`, which the question erases.
+  fn asked<A: Allocator>(_: &A) -> bool {
+    is_default::<A>()
+  }
+  let same = Same(DEFAULT_ALLOC);
+  assert!(!asked(&Borrowed(&same)));
+  assert!(asked(&same.0));
+  #[cfg(feature = "std")]
+  assert!(!is_default::<std::alloc::System>());
+}

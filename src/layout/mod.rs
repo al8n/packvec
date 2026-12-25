@@ -1,7 +1,9 @@
 use core::{
+  alloc::Allocator,
+  any::TypeId,
   fmt::Debug,
   marker::PhantomData,
-  mem::MaybeUninit,
+  mem::{self, MaybeUninit},
   num::NonZeroU8,
   ops::Range,
   ptr::{self, NonNull},
@@ -12,6 +14,85 @@ use typenum::Unsigned;
 pub(super) mod local;
 pub(super) mod mutable;
 mod shared;
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub(crate) type DefaultAlloc = std::alloc::Global;
+
+// The value of `DefaultAlloc`: an alias of a unit struct is none.
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub(crate) const DEFAULT_ALLOC: DefaultAlloc = std::alloc::Global;
+
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+pub(crate) type DefaultAlloc = NoGlobal;
+
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+pub(crate) const DEFAULT_ALLOC: DefaultAlloc = NoGlobal;
+
+/// Unexported placeholder default allocator for `core`-only builds where `Global` does not exist.
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NoGlobal;
+
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+// SAFETY: `allocate` always refuses with `AllocError` and never hands out a memory block, so
+// `deallocate` is unreachable under `Allocator`'s safety precondition.
+unsafe impl Allocator for NoGlobal {
+  #[inline]
+  fn allocate(
+    &self,
+    _layout: core::alloc::Layout,
+  ) -> Result<core::ptr::NonNull<[u8]>, core::alloc::AllocError> {
+    Err(core::alloc::AllocError)
+  }
+
+  #[inline]
+  unsafe fn deallocate(&self, _ptr: core::ptr::NonNull<u8>, _layout: core::alloc::Layout) {
+    unreachable!("NoGlobal never allocates memory")
+  }
+}
+
+/// Whether `A` is the default allocator.
+///
+/// `TypeId::of` asks for a `'static` type, and most arenas are borrowed, so the question is asked of
+/// `A` with its lifetimes erased. `DefaultAlloc` has no lifetime and no parameter, so no other type
+/// answers `true`.
+///
+/// Never compare two callers' allocators this way: `&'a Arena` and `&'b Arena` have one id, and a
+/// block of the arena that goes first must not pass for a block of the other.
+#[inline(always)]
+pub(crate) fn is_default<A: Allocator>() -> bool {
+  trait Erased {
+    fn id(&self) -> TypeId
+    where
+      Self: 'static;
+  }
+  impl<A> Erased for PhantomData<A> {
+    #[inline(always)]
+    fn id(&self) -> TypeId
+    where
+      Self: 'static,
+    {
+      TypeId::of::<A>()
+    }
+  }
+  let marker = PhantomData::<A>;
+  // SAFETY: Only the lifetime bound of the trait object changes. The one method behind it reads
+  // nothing that a lifetime guards: it answers a constant, in which lifetimes are erased anyway.
+  let erased = unsafe { mem::transmute::<&dyn Erased, &(dyn Erased + 'static)>(&marker) };
+  erased.id() == TypeId::of::<DefaultAlloc>()
+}
+
+/// The layout of a block that vector handles share, where it has memory of its own.
+#[cfg(packvec_atomic)]
+pub(crate) const fn header_layout<T, A: Allocator>() -> core::alloc::Layout {
+  shared::header_layout::<T, A>()
+}
+
+/// The spare elements in which a vector always holds that block. `T` has a size.
+#[cfg(packvec_atomic)]
+pub(crate) const fn header_room<T, A: Allocator>() -> usize {
+  shared::header_room::<T, A>()
+}
 
 /// The byte arrays used by the inline cursor and raw element storage.
 ///
@@ -38,11 +119,12 @@ unsafe trait Repr: Send + Sync + 'static {
   reason = "the backing arrays are private to the layout"
 )]
 pub trait InlineSize: Unsigned + Debug + Repr {
-  /// The size in bytes of the handle and its `Option`.
+  /// The size in bytes of the handle and its `Option`. A mutable handle holds its allocator beside
+  /// these bytes, so with one that has a size it is longer, rounded up to the alignment.
   const HANDLE_BYTES: usize = handle_bytes(Self::USIZE);
 
   #[doc(hidden)]
-  type Mutable<T>: mutable::Storage<T, Self>;
+  type Mutable<T, A: Allocator>: mutable::Storage<T, Self, A>;
 
   // The vector as a default-budget one when this budget is `DefaultSize`, and `None` for every
   // other budget. `size!` overrides it for `DefaultSize` alone, with the identity, which
@@ -242,29 +324,29 @@ macro_rules! class {
 // there does its impl of `InlineSize` override the `as_default_*` identities.
 macro_rules! size {
   (4, $size:ty, $cursor:literal) => {
-    size!(4, $size, $cursor, Layout<T, $size>);
+    size!(4, $size, $cursor, mutable::Inline<T, $size, A>);
     class!(one, $size);
   };
   (8, $size:ty, $cursor:literal) => {
-    size!(8, $size, $cursor, mutable::EightBytes<T, $size>);
+    size!(8, $size, $cursor, mutable::EightBytes<T, $size, A>);
     #[cfg(target_pointer_width = "64")]
     class!(one, $size);
     #[cfg(target_pointer_width = "32")]
     class!(two, $size);
   };
   (16, $size:ty, $cursor:literal) => {
-    size!(16, $size, $cursor, mutable::Spill<T, $size>, cfg(target_pointer_width = "32"));
+    size!(16, $size, $cursor, mutable::Spill<T, $size, A>, cfg(target_pointer_width = "32"));
     #[cfg(target_pointer_width = "64")]
     class!(two, $size);
     #[cfg(target_pointer_width = "32")]
     class!(wide, $size);
   };
   (32, $size:ty, $cursor:literal) => {
-    size!(32, $size, $cursor, mutable::Spill<T, $size>, cfg(target_pointer_width = "64"));
+    size!(32, $size, $cursor, mutable::Spill<T, $size, A>, cfg(target_pointer_width = "64"));
     class!(wide, $size);
   };
   ($bytes:literal, $size:ty, $cursor:literal) => {
-    size!($bytes, $size, $cursor, mutable::Spill<T, $size>);
+    size!($bytes, $size, $cursor, mutable::Spill<T, $size, A>);
     class!(wide, $size);
   };
   ($bytes:literal, $size:ty, $cursor:literal, $mutable:ty) => {
@@ -279,7 +361,7 @@ macro_rules! size {
       const ZERO_CURSOR: Self::Cursor = [0; $cursor];
     }
     impl InlineSize for $size {
-      type Mutable<T> = $mutable;
+      type Mutable<T, A: Allocator> = $mutable;
 
       #[$default]
       #[inline]
@@ -301,14 +383,11 @@ macro_rules! size {
     const _: () = verify_size::<<[u8; $bytes] as AssocInlineSize>::Size>($bytes);
   };
 }
-size!(0, typenum::U0, 1, mutable::Spill<T, typenum::U0>);
+size!(0, typenum::U0, 1, mutable::Spill<T, typenum::U0, A>);
 class!(wide, typenum::U0);
 include!(concat!(env!("OUT_DIR"), "/sizes.rs"));
 
-#[allow(
-  dead_code,
-  reason = "Rust 1.85 does not count calls from anonymous constants as use"
-)]
+#[allow(dead_code, reason = "called from anonymous constants alone")]
 const fn verify_size<S: InlineSize>(budget: usize) {
   use crate::{Vec, VecMut};
 
