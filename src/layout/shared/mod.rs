@@ -1680,6 +1680,18 @@ impl<T, S: InlineSize> Vec<T, S> {
   /// This constructor works with just `core`. The elements can be shared
   /// across threads and need only implement `Sync`.
   ///
+  /// Because `try_from_static` is `const`, constants for budgets other than
+  /// [`DefaultSize`](crate::DefaultSize) (such as [`typenum::U0`]) can be
+  /// unwrapped in a `const` item:
+  ///
+  /// ```
+  /// use packvec::BytesN;
+  ///
+  /// const HELLO: BytesN<0> =
+  ///   BytesN::<0>::try_from_static(b"hello").expect("U0 fits static storage");
+  /// assert_eq!(HELLO.as_slice(), b"hello");
+  /// ```
+  ///
   /// ```compile_fail
   /// use core::cell::Cell;
   /// use packvec::Vec;
