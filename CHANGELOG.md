@@ -9,6 +9,25 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+### What is new
+
+- Exported `DefaultAlloc` and `const DEFAULT_ALLOC: DefaultAlloc` at the crate root across every
+  build tier: `std::alloc::Global` when `std` or `alloc` is enabled, and a zero-sized unit struct
+  that refuses every allocation request in `core`-only builds.
+- Added `pub const fn blank()` on `Vec<T, S, A>` and `Utf8Vec<S, A>` for every budget `S` and
+  allocator `A`, constructing an empty handle without requiring `A: Default` or an allocator value.
+- With feature `bytes` and shared ownership, added `Vec::from_shared_bytes`,
+  `Vec::from_shared_bytes_mut`, `Utf8Vec::try_from_shared_bytes`, and
+  `Utf8Vec::try_from_shared_bytes_mut` for every `SharedSize` budget (`U0` included), adopting
+  `bytes::Bytes` and `bytes::BytesMut` without copying while preserving zero-copy round-trips back
+  to `bytes::Bytes`.
+
+### What is fixed
+
+- `Vec::try_from_shared_vec` and `Vec::try_from_boxed_slice` now return an empty handle holding no
+  storage or allocator when given an unallocated empty input (`capacity == 0`), for every allocator
+  including `Global`.
+
 ## 0.2.0 (2026-12-25)
 
 Every handle takes a caller's `core::alloc::Allocator`. With the default one nothing is different but
