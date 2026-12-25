@@ -28,6 +28,7 @@ bare generic calls to name the alias or budget:
 - `Utf8Vec::try_from(bytes_mut)` (feature `bytes`) -> `packvec::Utf8Bytes::try_from(bytes_mut)` or `packvec::Utf8BytesN::<0>::try_from(bytes_mut)`.
 - `Vec::from(thin)` -> `packvec::Vec::<T>::from(thin)` / `packvec::Bytes::from(thin)` or `packvec::VecN::<T, 0>::from(thin)` / `packvec::BytesN::<0>::from(thin)`.
 - `LocalVec::from(local_thin)` -> `packvec::LocalVec::<T>::from(local_thin)` or `packvec::LocalVecN::<T, 0>::from(local_thin)`.
+- Removed `Vec::from_slice`; use `Vec::copy_from_slice` (on `SharedSize` budgets) or `Vec::try_copy_from_slice`.
 
 ### What is new
 

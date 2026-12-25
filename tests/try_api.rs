@@ -160,7 +160,6 @@ fn try_copy_from_slice_errs_exactly_where_copy_from_slice_panics() {
     Bytes::try_copy_from_slice(short),
     Ok(Bytes::copy_from_slice(short))
   );
-  assert_eq!(Bytes::from_slice(short), Bytes::copy_from_slice(short));
 
   type Tiny = VecN<u8, { size_of::<usize>() }>;
   let long = [7u8; 64];
@@ -173,15 +172,11 @@ fn try_copy_from_slice_errs_exactly_where_copy_from_slice_panics() {
     let _ = Tiny::copy_from_slice(&long);
   });
   assert_eq!(message, "slice does not fit this handle");
-  let message = panic_message(|| {
-    let _ = Tiny::from_slice(&long);
-  });
-  assert_eq!(message, "slice does not fit this handle");
 
   // Shared storage takes what the inline payload cannot.
   let spilled = Bytes::try_copy_from_slice(&long);
   #[cfg(packvec_atomic)]
-  assert_eq!(spilled, Ok(Bytes::from_slice(&long)));
+  assert_eq!(spilled, Ok(Bytes::copy_from_slice(&long)));
   #[cfg(not(packvec_atomic))]
   assert_eq!(
     spilled.err(),

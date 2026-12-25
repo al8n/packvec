@@ -38,8 +38,6 @@ fn reads_back<S: SharedSize>() {
     assert_eq!(copied.as_slice(), source.as_slice());
     let tried = Vec::<u8, S>::try_copy_from_slice(&source).unwrap();
     assert_eq!(tried.as_slice(), source.as_slice());
-    let aliased = Vec::<u8, S>::from_slice(&source);
-    assert_eq!(aliased.as_slice(), source.as_slice());
   }
 
   let capacity = Vec::<u32, S>::INLINE_CAPACITY;

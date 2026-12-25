@@ -187,7 +187,7 @@ fn a_one_word_budget_holds_its_inline_bytes_alone() {
   refuses::<BytesN<WORD>>(text, error);
   refuses::<BytesMutN<WORD>>(text, error);
   round_trip(
-    &BytesN::<WORD>::from_slice(&text.as_bytes()[1..]),
+    &BytesN::<WORD>::try_copy_from_slice(&text.as_bytes()[1..]).unwrap(),
     &text[1..],
   );
 }

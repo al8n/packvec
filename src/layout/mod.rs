@@ -182,8 +182,7 @@ pub trait AssocInlineSize {
 /// A budget on which the copying constructors take shared storage at any length, so that none of
 /// them fails for lack of capacity. The trait is sealed.
 ///
-/// For `S: SharedSize`, [`Vec::copy_from_slice`](crate::Vec::copy_from_slice),
-/// [`Vec::from_slice`](crate::Vec::from_slice) and
+/// For `S: SharedSize`, [`Vec::copy_from_slice`](crate::Vec::copy_from_slice) and
 /// [`Utf8Vec::copy_from_str`](crate::Utf8Vec::copy_from_str) never panic, and
 /// [`Vec::try_copy_from_slice`](crate::Vec::try_copy_from_slice) and
 /// [`Utf8Vec::try_copy_from_str`](crate::Utf8Vec::try_copy_from_str) never return an error, for

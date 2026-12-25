@@ -419,40 +419,6 @@ impl<T, S: InlineSize> Vec<T, S> {
     }
     Self::INLINE_CAPACITY
   }
-
-  /// Copies elements into a new vector, as [`Self::copy_from_slice`] does.
-  /// [`Self::try_from_slice`] copies inline only.
-  ///
-  /// # Panics
-  ///
-  /// Panics where [`Self::copy_from_slice`] panics.
-  /// [`Self::try_copy_from_slice`] returns an error instead.
-  #[cfg(packvec_atomic)]
-  #[inline]
-  #[track_caller]
-  pub fn from_slice(values: &[T]) -> Self
-  where
-    T: Copy + Send + Sync,
-  {
-    Self::copy_from_slice(values)
-  }
-
-  /// Copies elements into a new inline vector, as [`Self::copy_from_slice`]
-  /// does.
-  ///
-  /// # Panics
-  ///
-  /// Panics where [`Self::copy_from_slice`] panics.
-  /// [`Self::try_copy_from_slice`] returns an error instead.
-  #[cfg(not(packvec_atomic))]
-  #[inline]
-  #[track_caller]
-  pub fn from_slice(values: &[T]) -> Self
-  where
-    T: Copy,
-  {
-    Self::copy_from_slice(values)
-  }
 }
 
 impl<T, A: Allocator> Vec<T, crate::DefaultSize, A> {
