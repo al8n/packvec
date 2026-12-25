@@ -2,8 +2,6 @@
 //!
 //! Comparison, ordering and hashing follow the visible elements, as `[T]` does.
 
-#[cfg(not(any(feature = "std", feature = "alloc")))]
-use crate::TryPutError;
 use crate::{InlineSize, Vec, VecMut, WritableSize, layout::class};
 use core::{
   alloc::Allocator,
@@ -459,11 +457,11 @@ impl<T, S: InlineSize, A: Allocator> From<VecMut<T, S, A>> for StdVec<T, A> {
 /// Copies the bytes into a new buffer, inline when they fit and into a heap window otherwise.
 ///
 /// With `alloc` or `std`, every budget whose buffer can grow has this conversion: all but the
-/// one-word budget, which cannot hold a heap window. That budget has neither this conversion nor
-/// `TryFrom<&[u8]>`, and `try_copy_from_slice` returns an error past its inline capacity. Without
-/// `alloc` and `std` no buffer grows, and every budget has `TryFrom<&[u8]>` in place of this
-/// conversion. Where the allocator refuses the memory, this conversion panics or aborts as the
-/// conversions of `std::vec::Vec` do, and `try_copy_from_slice` returns the refusal.
+/// one-word budget, which cannot hold a heap window. That budget and builds without `alloc` and
+/// `std` have neither `From<&[u8]>` nor `TryFrom<&[u8]>`; use `try_copy_from_slice` or
+/// `try_inline_from_slice` instead. Where the allocator refuses the memory, this conversion panics
+/// or aborts as the conversions of `std::vec::Vec` do, and `try_copy_from_slice` returns the
+/// refusal.
 ///
 /// ```
 /// use packvec::BytesMutN;
@@ -497,41 +495,6 @@ impl<S: WritableSize<u8> + class::Growable> From<&str> for VecMut<u8, S> {
   #[track_caller]
   fn from(text: &str) -> Self {
     Self::from(text.as_bytes())
-  }
-}
-
-/// Copies the bytes into a new buffer's inline storage, as `try_copy_from_slice` does, or returns
-/// a [`TryPutError`] when they exceed the inline capacity: its `requested` is their length and its
-/// `available` the inline capacity.
-///
-/// Without `alloc` and `std` no buffer can grow, so every budget has this conversion in place of
-/// `From<&[u8]>`, which only the budgets that can grow have, with either feature.
-#[cfg(not(any(feature = "std", feature = "alloc")))]
-impl<S: WritableSize<u8>> TryFrom<&[u8]> for VecMut<u8, S> {
-  type Error = TryPutError;
-
-  fn try_from(bytes: &[u8]) -> Result<Self, TryPutError> {
-    // Without an allocator a new buffer has only its inline storage, and the
-    // room there is the one error.
-    Self::try_copy_from_slice(bytes).map_err(|_| TryPutError {
-      requested: bytes.len(),
-      available: Self::INLINE_CAPACITY,
-    })
-  }
-}
-
-/// Copies the bytes of the text into a new buffer, as the conversion from `&[u8]` does.
-#[cfg(not(any(feature = "std", feature = "alloc")))]
-#[allow(
-  clippy::try_from_instead_of_from_str,
-  reason = "the text is copied, and not parsed"
-)]
-impl<S: WritableSize<u8>> TryFrom<&str> for VecMut<u8, S> {
-  type Error = TryPutError;
-
-  #[inline]
-  fn try_from(text: &str) -> Result<Self, TryPutError> {
-    Self::try_from(text.as_bytes())
   }
 }
 

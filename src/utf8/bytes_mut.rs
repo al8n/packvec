@@ -1462,20 +1462,6 @@ impl<S: WritableSize<u8> + class::Growable> From<&str> for Utf8VecMut<S> {
   }
 }
 
-/// Copies the string inline when it fits without an allocator.
-#[cfg(not(any(feature = "std", feature = "alloc")))]
-impl<S: WritableSize<u8>> TryFrom<&str> for Utf8VecMut<S> {
-  type Error = TryPutError;
-
-  #[inline]
-  fn try_from(s: &str) -> Result<Self, Self::Error> {
-    Self::try_inline_from_str(s).ok_or(TryPutError {
-      requested: s.len(),
-      available: Self::INLINE_CAPACITY,
-    })
-  }
-}
-
 /// Copies a string that fits inline, or adopts its allocation without copying on growable
 /// budgets.
 #[cfg(any(feature = "std", feature = "alloc"))]

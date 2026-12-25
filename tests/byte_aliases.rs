@@ -131,37 +131,6 @@ fn buffers_copy_bytes_and_text() {
   );
 }
 
-#[cfg(not(any(feature = "std", feature = "alloc")))]
-#[test]
-fn without_an_allocator_buffers_try_to_copy_bytes_and_text() {
-  use packvec::TryPutError;
-
-  let buffer = BytesMut::try_from(&b"abc"[..]).unwrap();
-  assert_eq!(buffer, *b"abc");
-  assert_eq!(BytesMut::try_from("abc"), Ok(buffer));
-  let full = [1u8; BytesMut::INLINE_CAPACITY];
-  assert_eq!(BytesMut::try_from(&full[..]).unwrap(), full);
-
-  // Past the inline capacity, every budget returns the error.
-  let long = [7u8; 64];
-  assert_eq!(
-    BytesMut::try_from(&long[..]),
-    Err(TryPutError {
-      requested: 64,
-      available: BytesMut::INLINE_CAPACITY,
-    })
-  );
-  type Tiny = BytesMutN<{ size_of::<usize>() }>;
-  assert_eq!(
-    Tiny::try_from(&long[..]),
-    Err(TryPutError {
-      requested: 64,
-      available: Tiny::INLINE_CAPACITY,
-    })
-  );
-  assert_eq!(Tiny::try_from("ab").unwrap(), *b"ab");
-}
-
 #[test]
 fn one_word_buffers_freeze_into_handles() {
   // A one-word buffer never leaves its inline storage.
