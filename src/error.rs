@@ -439,6 +439,7 @@ impl From<TryPutError> for TryPutIntegerCheckedError {
 /// The error of [`Buf::try_copy_to_bytes`](crate::Buf::try_copy_to_bytes): too few bytes remain,
 /// or a [`Bytes`](crate::Bytes) cannot hold the copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TryCopyToBytesError {
   /// Fewer bytes remain than the copy asks for.
   NotEnoughBytes(TryGetError),
@@ -500,6 +501,8 @@ pub enum ByteOwnerErrorKind {
   LengthNotMultiple,
   /// The target handle budget is smaller than three machine words and cannot hold an owner.
   HandleTooSmall,
+  /// The allocator could not provide the memory for the owner.
+  AllocError,
 }
 
 #[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
@@ -516,6 +519,7 @@ impl fmt::Display for ByteOwnerErrorKind {
       Self::HandleTooSmall => {
         f.write_str("handle budget is smaller than three words and cannot hold an owner")
       }
+      Self::AllocError => fmt::Display::fmt(&TryReserveError::AllocError, f),
     }
   }
 }
@@ -617,6 +621,191 @@ pub(crate) fn cast_zerocopy_bytes<T: zerocopy::FromBytes + zerocopy::Immutable>(
     Err(zerocopy::CastError::Validity(infallible)) => match infallible {},
   }
 }
+
+/// Why a conversion was not made.
+///
+/// Each conversion can give [`AllocError`](Self::AllocError), and beside it:
+///
+/// | Conversion | Kinds |
+/// | --- | --- |
+/// | `try_from_vec`, `try_from_shared_vec`, `try_from_boxed_slice` and `try_from_owner_in`, of every handle | [`Unrepresentable`](Self::Unrepresentable) |
+/// | `try_into_mut_in` and `try_into_vec_in`, of the immutable handles | [`Shared`](Self::Shared), [`ReadOnly`](Self::ReadOnly) |
+/// | `try_freeze` and `try_freeze_shared`, of the mutable handles | [`Unrepresentable`](Self::Unrepresentable), and [`Shared`](Self::Shared) for a handle of two words |
+/// | `try_unwrap_into_vec`, of the thin handles | [`Shared`](Self::Shared), and [`Unrepresentable`](Self::Unrepresentable) for an empty handle |
+///
+/// Where two reasons hold, the one that lasts is given: a conversion says
+/// [`Shared`](Self::Shared) only if it can be made once the other handles are gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ConversionErrorKind {
+  /// The target cannot hold the value: its budget is too small, the value is too long, or the target
+  /// has no place for something that the value needs.
+  Unrepresentable,
+  /// Other handles share the storage, which the conversion needs for itself.
+  Shared,
+  /// The storage can only be read: it is a static slice, an `Arc` or an owner of the caller's.
+  ReadOnly,
+  /// The allocator could not provide the memory.
+  AllocError,
+}
+
+impl fmt::Display for ConversionErrorKind {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Self::Unrepresentable => f.write_str("the target cannot hold the value"),
+      Self::Shared => f.write_str("other handles share the storage"),
+      Self::ReadOnly => f.write_str("the storage is read-only"),
+      Self::AllocError => fmt::Display::fmt(&TryReserveError::AllocError, f),
+    }
+  }
+}
+
+impl core::error::Error for ConversionErrorKind {}
+
+/// A conversion that was not made. It gives the value back as it was, and says why.
+///
+/// A conversion that works for every allocator returns it, since for an arena refused memory is an
+/// ordinary event.
+///
+/// ```
+/// # #[cfg(any(feature = "std", feature = "alloc"))]
+/// # fn run() {
+/// use packvec::{ConversionErrorKind, LocalThinVec};
+///
+/// let error = LocalThinVec::try_from_vec(vec![(); usize::MAX]).unwrap_err();
+/// assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
+/// assert_eq!(error.into_value().len(), usize::MAX);
+/// # }
+/// # #[cfg(any(feature = "std", feature = "alloc"))]
+/// # run();
+/// ```
+pub struct ConversionError<V> {
+  value: V,
+  refusal: Refusal,
+}
+
+// The kind, with the layout that `handle_alloc_error` asks for.
+#[cfg_attr(
+  not(any(feature = "std", feature = "alloc")),
+  allow(
+    dead_code,
+    reason = "without an allocator no conversion returns the error"
+  )
+)]
+#[derive(Clone, Copy)]
+pub(crate) enum Refusal {
+  Shape,
+  Shared,
+  ReadOnly,
+  Memory(core::alloc::Layout),
+}
+
+impl<V> ConversionError<V> {
+  /// Returns why the conversion was not made.
+  #[inline]
+  pub const fn kind(&self) -> ConversionErrorKind {
+    match self.refusal {
+      Refusal::Shape => ConversionErrorKind::Unrepresentable,
+      Refusal::Shared => ConversionErrorKind::Shared,
+      Refusal::ReadOnly => ConversionErrorKind::ReadOnly,
+      Refusal::Memory(_) => ConversionErrorKind::AllocError,
+    }
+  }
+
+  /// Borrows the value.
+  #[inline]
+  pub const fn value(&self) -> &V {
+    &self.value
+  }
+
+  /// Returns the value as it was before the conversion.
+  #[inline]
+  pub fn into_value(self) -> V {
+    self.value
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<V> ConversionError<V> {
+  #[inline]
+  pub(crate) const fn new(value: V, refusal: Refusal) -> Self {
+    Self { value, refusal }
+  }
+
+  /// The target cannot hold `value`.
+  #[inline]
+  pub(crate) const fn unrepresentable(value: V) -> Self {
+    Self {
+      value,
+      refusal: Refusal::Shape,
+    }
+  }
+
+  /// The allocator refused a request for `layout`.
+  #[inline]
+  pub(crate) const fn refused(value: V, layout: core::alloc::Layout) -> Self {
+    Self {
+      value,
+      refusal: Refusal::Memory(layout),
+    }
+  }
+}
+
+impl<V> ConversionError<V> {
+  #[inline]
+  pub(crate) fn map<W>(self, f: impl FnOnce(V) -> W) -> ConversionError<W> {
+    ConversionError {
+      value: f(self.value),
+      refusal: self.refusal,
+    }
+  }
+
+  /// The value, for code whose own error does not say why it comes back. Refused memory ends the
+  /// process here, by `handle_alloc_error`, as in std.
+  #[inline]
+  pub(crate) fn unfit(self) -> V {
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    if let Refusal::Memory(layout) = self.refusal {
+      std::alloc::handle_alloc_error(layout);
+    }
+    self.value
+  }
+}
+
+#[cfg(any(
+  all(feature = "pyo3", feature = "std"),
+  all(feature = "wasm", packvec_atomic)
+))]
+impl ConversionError<std::vec::Vec<u8>> {
+  /// Why a vector was not taken over, for Python and JavaScript, which have an error for refused
+  /// memory. `available` is the longest one that the handle takes.
+  pub(crate) fn into_reserve_error(self, available: usize) -> TryReserveError {
+    match self.kind() {
+      ConversionErrorKind::AllocError => TryReserveError::AllocError,
+      // A vector is its owner's alone, so nothing else keeps it out.
+      _ => TryReserveError::Bounded(TryPutError {
+        requested: self.value.len(),
+        available,
+      }),
+    }
+  }
+}
+
+impl<V> fmt::Debug for ConversionError<V> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("ConversionError")
+      .field("kind", &self.kind())
+      .finish_non_exhaustive()
+  }
+}
+
+impl<V> fmt::Display for ConversionError<V> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt::Display::fmt(&self.kind(), f)
+  }
+}
+
+impl<V> core::error::Error for ConversionError<V> {}
 
 /// A byte index that does not lie on a UTF-8 character boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
