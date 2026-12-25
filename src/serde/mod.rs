@@ -15,7 +15,7 @@ use crate::{
   LocalThinVec, LocalVec, TryReserveError,
   layout::{class, local::MAX_RC_BYTES},
 };
-use core::{fmt, marker::PhantomData};
+use core::{alloc::Allocator, fmt, marker::PhantomData};
 use serde_core::{
   Deserialize, Deserializer, Serialize, Serializer,
   de::{Error, SeqAccess, Unexpected, Visitor},
@@ -31,7 +31,7 @@ const PREALLOCATED: usize = 4096;
 const ALLOCATION_LIMIT: usize = isize::MAX as usize;
 
 /// Serializes the bytes with `serialize_bytes`, as smol-bytes does.
-impl<S: InlineSize> Serialize for Vec<u8, S> {
+impl<S: InlineSize, A: Allocator> Serialize for Vec<u8, S, A> {
   #[inline]
   fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
     serializer.serialize_bytes(self.as_slice())
@@ -39,7 +39,7 @@ impl<S: InlineSize> Serialize for Vec<u8, S> {
 }
 
 /// Serializes the bytes with `serialize_bytes`, as smol-bytes does.
-impl<S: InlineSize> Serialize for VecMut<u8, S> {
+impl<S: InlineSize, A: Allocator> Serialize for VecMut<u8, S, A> {
   #[inline]
   fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
     serializer.serialize_bytes(self.as_slice())
@@ -48,7 +48,7 @@ impl<S: InlineSize> Serialize for VecMut<u8, S> {
 
 /// Serializes the bytes with `serialize_bytes`, as smol-bytes does.
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<S: InlineSize> Serialize for LocalVec<u8, S> {
+impl<S: InlineSize, A: Allocator> Serialize for LocalVec<u8, S, A> {
   #[inline]
   fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
     serializer.serialize_bytes(self.as_slice())
@@ -128,9 +128,9 @@ impl<'de, S: WritableSize<u8>> Visitor<'de> for BytesVisitor<S> {
     let limit = Vec::<u8, S>::copy_limit();
     // A buffer within the limit freezes: from inline storage where it fits there, and otherwise,
     // where shared ownership makes the limit longer, from a heap window that it owns alone.
-    collect::<A, S>(seq, limit)?.try_freeze().map_err(|buffer| {
+    collect::<A, S>(seq, limit)?.try_freeze().map_err(|error| {
       A::Error::custom(TryPutError {
-        requested: buffer.len(),
+        requested: error.unfit().len(),
         available: limit,
       })
     })
@@ -162,7 +162,8 @@ impl<'de, S: WritableSize<u8>> Visitor<'de> for BytesMutVisitor<S> {
       return Ok(inline);
     }
     let requested = bytes.len();
-    VecMut::<u8, S>::try_from_vec(bytes).map_err(|_| {
+    VecMut::<u8, S>::try_from_vec(bytes).map_err(|error| {
+      drop(error.unfit());
       E::custom(TryPutError {
         requested,
         available: VecMut::<u8, S>::INLINE_CAPACITY,
@@ -223,8 +224,9 @@ fn adopt<S: InlineSize>(bytes: StdVec<u8>) -> Result<Vec<u8, S>, TryPutError> {
   }
   let requested = bytes.len();
   #[cfg(packvec_atomic)]
-  if let Ok(vector) = Vec::<u8, S>::try_from_vec(bytes) {
-    return Ok(vector);
+  match Vec::<u8, S>::try_from_vec(bytes) {
+    Ok(vector) => return Ok(vector),
+    Err(error) => drop(error.unfit()),
   }
   Err(TryPutError {
     requested,
@@ -303,7 +305,7 @@ fn buffer<S: WritableSize<u8>>(bytes: &[u8]) -> Result<VecMut<u8, S>, TryPutErro
 }
 
 /// Serializes the elements as a sequence, as `[T]` does.
-impl<T: Serialize> Serialize for ThinVec<T> {
+impl<T: Serialize, A: Allocator> Serialize for ThinVec<T, A> {
   #[inline]
   fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
     self.as_slice().serialize(serializer)
@@ -312,7 +314,7 @@ impl<T: Serialize> Serialize for ThinVec<T> {
 
 /// Serializes the elements as a sequence, as `[T]` does.
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<T: Serialize> Serialize for LocalThinVec<T> {
+impl<T: Serialize, A: Allocator> Serialize for LocalThinVec<T, A> {
   #[inline]
   fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
     self.as_slice().serialize(serializer)
@@ -359,7 +361,7 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for ThinVecVisitor<T> {
 
   #[cfg(packvec_atomic)]
   fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-    collect_thin_seq(seq, ThinVec::<T>::MAX_LEN).map(ThinVec::from)
+    collect_thin_seq(seq, <ThinVec<T>>::MAX_LEN).map(ThinVec::from)
   }
 
   #[cfg(not(packvec_atomic))]
@@ -386,7 +388,7 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for LocalThinVecVisitor<T> {
   }
 
   fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-    collect_thin_seq(seq, LocalThinVec::<T>::MAX_LEN).map(LocalThinVec::from)
+    collect_thin_seq(seq, <LocalThinVec<T>>::MAX_LEN).map(LocalThinVec::from)
   }
 }
 
@@ -425,7 +427,7 @@ where
 }
 
 /// Serializes the UTF-8 contents as a string with `serialize_str`.
-impl<S: InlineSize> Serialize for Utf8Vec<S> {
+impl<S: InlineSize, A: Allocator> Serialize for Utf8Vec<S, A> {
   #[inline]
   fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
     serializer.serialize_str(self.as_str())
@@ -433,7 +435,7 @@ impl<S: InlineSize> Serialize for Utf8Vec<S> {
 }
 
 /// Serializes the UTF-8 contents as a string with `serialize_str`.
-impl<S: InlineSize> Serialize for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> Serialize for Utf8VecMut<S, A> {
   #[inline]
   fn serialize<Ser: Serializer>(&self, serializer: Ser) -> Result<Ser::Ok, Ser::Error> {
     serializer.serialize_str(self.as_str())
@@ -526,10 +528,13 @@ impl<S: InlineSize> Visitor<'_> for Utf8BytesVisitor<S> {
       match Vec::<u8, S>::try_from_vec(bytes) {
         Ok(vec) => Utf8Vec::<S>::from_utf8(vec)
           .map_err(|err| E::invalid_value(Unexpected::Bytes(err.as_bytes()), &self)),
-        Err(_) => Err(E::custom(TryPutError {
-          requested,
-          available,
-        })),
+        Err(error) => {
+          drop(error.unfit());
+          Err(E::custom(TryPutError {
+            requested,
+            available,
+          }))
+        }
       }
     }
     #[cfg(not(packvec_atomic))]
@@ -604,10 +609,13 @@ impl<S: WritableSize<u8>> Visitor<'_> for Utf8BytesMutVisitor<S> {
     match VecMut::<u8, S>::try_from_vec(bytes) {
       Ok(vec) => Utf8VecMut::<S>::from_utf8(vec)
         .map_err(|err| E::invalid_value(Unexpected::Bytes(err.as_bytes()), &self)),
-      Err(_) => Err(E::custom(TryPutError {
-        requested,
-        available: limit,
-      })),
+      Err(error) => {
+        drop(error.unfit());
+        Err(E::custom(TryPutError {
+          requested,
+          available: limit,
+        }))
+      }
     }
   }
 }

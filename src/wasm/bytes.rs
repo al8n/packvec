@@ -7,7 +7,10 @@ use super::{
 use js_sys::{BigInt, JsString, Uint8Array};
 use wasm_bindgen::prelude::*;
 
-use crate::{Buf, BufMut, Bytes, BytesMut, TryPutError, TryReserveError, try_checked_range};
+use crate::{
+  Buf, BufMut, Bytes, BytesMut, ConversionErrorKind, TryPutError, TryReserveError,
+  try_checked_range,
+};
 
 /// Concrete `#[wasm_bindgen]` wrapper around [`Bytes`], exported to JavaScript
 /// under the class name `Bytes`.
@@ -1053,20 +1056,23 @@ impl WasmBytesMut {
   /// Freezes the current contents into an immutable [`WasmBytes`] and resets
   /// `self` to empty.
   ///
-  /// If freezing fails on targets without shared allocation ownership, `self`
-  /// is left intact.
+  /// If freezing fails, on targets without shared allocation ownership or because
+  /// memory is refused, `self` is left intact.
   #[wasm_bindgen(js_name = "freeze")]
   pub fn freeze(&mut self) -> Result<WasmBytes, JsError> {
     let current = core::mem::take(&mut self.inner);
     match current.try_freeze() {
       Ok(frozen) => Ok(WasmBytes::from_inner(frozen)),
-      Err(restored) => {
-        let requested = restored.len();
-        self.inner = restored;
-        Err(JsError::from(TryPutError {
-          requested,
-          available: Bytes::copy_limit(),
-        }))
+      Err(error) => {
+        let kind = error.kind();
+        self.inner = error.into_value();
+        Err(match kind {
+          ConversionErrorKind::AllocError => JsError::from(TryReserveError::AllocError),
+          _ => JsError::from(TryPutError {
+            requested: self.inner.len(),
+            available: Bytes::copy_limit(),
+          }),
+        })
       }
     }
   }

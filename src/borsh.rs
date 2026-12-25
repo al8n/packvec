@@ -7,6 +7,8 @@ use crate::{
   LocalVec,
   layout::{class, local::MAX_RC_BYTES},
 };
+use core::alloc::Allocator;
+
 use borsh::{
   BorshDeserialize, BorshSerialize,
   io::{Error, ErrorKind, Read, Result, Write},
@@ -22,7 +24,7 @@ const CHUNK: usize = 4096;
 const ALLOCATION_LIMIT: usize = isize::MAX as usize;
 
 /// Writes the bytes as borsh writes a `[u8]`: their length as a `u32`, then the bytes.
-impl<S: InlineSize> BorshSerialize for Vec<u8, S> {
+impl<S: InlineSize, A: Allocator> BorshSerialize for Vec<u8, S, A> {
   #[inline]
   fn serialize<W: Write>(&self, writer: &mut W) -> Result<()> {
     self.as_slice().serialize(writer)
@@ -30,7 +32,7 @@ impl<S: InlineSize> BorshSerialize for Vec<u8, S> {
 }
 
 /// Writes the bytes as borsh writes a `[u8]`: their length as a `u32`, then the bytes.
-impl<S: InlineSize> BorshSerialize for VecMut<u8, S> {
+impl<S: InlineSize, A: Allocator> BorshSerialize for VecMut<u8, S, A> {
   #[inline]
   fn serialize<W: Write>(&self, writer: &mut W) -> Result<()> {
     self.as_slice().serialize(writer)
@@ -39,7 +41,7 @@ impl<S: InlineSize> BorshSerialize for VecMut<u8, S> {
 
 /// Writes the bytes as borsh writes a `[u8]`: their length as a `u32`, then the bytes.
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<S: InlineSize> BorshSerialize for LocalVec<u8, S> {
+impl<S: InlineSize, A: Allocator> BorshSerialize for LocalVec<u8, S, A> {
   #[inline]
   fn serialize<W: Write>(&self, writer: &mut W) -> Result<()> {
     self.as_slice().serialize(writer)
@@ -58,9 +60,10 @@ impl<S: WritableSize<u8>> BorshDeserialize for Vec<u8, S> {
     let len = length(reader, Self::copy_limit())?;
     // A buffer within the limit freezes: from inline storage where it fits there, and otherwise,
     // where shared ownership makes the limit longer, from a heap window that it owns alone.
-    read::<R, S>(reader, len)?
-      .try_freeze()
-      .map_err(|_| too_long())
+    read::<R, S>(reader, len)?.try_freeze().map_err(|error| {
+      error.unfit();
+      too_long()
+    })
   }
 }
 
@@ -137,7 +140,7 @@ fn too_long() -> Error {
 }
 
 /// Writes the UTF-8 contents as borsh writes a `str`: a `u32` byte length, then the UTF-8 bytes.
-impl<S: InlineSize> BorshSerialize for Utf8Vec<S> {
+impl<S: InlineSize, A: Allocator> BorshSerialize for Utf8Vec<S, A> {
   #[inline]
   fn serialize<W: Write>(&self, writer: &mut W) -> Result<()> {
     self.as_str().serialize(writer)
@@ -145,7 +148,7 @@ impl<S: InlineSize> BorshSerialize for Utf8Vec<S> {
 }
 
 /// Writes the UTF-8 contents as borsh writes a `str`: a `u32` byte length, then the UTF-8 bytes.
-impl<S: InlineSize> BorshSerialize for Utf8VecMut<S> {
+impl<S: InlineSize, A: Allocator> BorshSerialize for Utf8VecMut<S, A> {
   #[inline]
   fn serialize<W: Write>(&self, writer: &mut W) -> Result<()> {
     self.as_str().serialize(writer)
@@ -162,7 +165,10 @@ impl<S: WritableSize<u8>> BorshDeserialize for Utf8Vec<S> {
     let len = length(reader, Self::copy_limit())?;
     let bytes = read::<R, S>(reader, len)?;
     let utf8 = Utf8VecMut::from_utf8(bytes).map_err(|_| too_long())?;
-    utf8.try_freeze().map_err(|_| too_long())
+    utf8.try_freeze().map_err(|error| {
+      error.unfit();
+      too_long()
+    })
   }
 }
 
