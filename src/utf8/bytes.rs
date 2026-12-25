@@ -421,6 +421,33 @@ impl<S: InlineSize, A: Allocator> Utf8Vec<S, A> {
     Self { inner: bytes }
   }
 
+  /// An empty handle that needs no allocator.
+  ///
+  /// Works in `const` contexts for every budget `S` and every allocator `A`, without requiring
+  /// `A: Default` or an allocator value. Unlike [`Utf8Vec::new`] (which fixes `A` to
+  /// [`DefaultAlloc`]), [`Utf8Vec::new_in`] (which takes and drops an `A` value), and
+  /// [`Utf8Vec::empty`] (which fixes both `S` to [`typenum::U0`] and `A` to [`DefaultAlloc`]),
+  /// `blank` leaves `S` and `A` unconstrained so generic code can construct an empty handle over
+  /// any allocator, including a borrowed arena.
+  ///
+  /// ```
+  /// use packvec::{Allocator, DefaultAlloc, DefaultSize, Utf8Vec};
+  ///
+  /// const fn empty_for<A: Allocator>() -> Utf8Vec<DefaultSize, A> {
+  ///   Utf8Vec::blank()
+  /// }
+  ///
+  /// let empty = empty_for::<DefaultAlloc>();
+  /// assert!(empty.is_empty());
+  /// assert!(empty.allocator().is_none());
+  /// ```
+  #[inline(always)]
+  pub const fn blank() -> Self {
+    Self {
+      inner: Vec::blank(),
+    }
+  }
+
   /// Creates an empty handle over `A` without allocating. It has no heap block, so `alloc` is dropped.
   ///
   /// Name the allocator's type, or let it be inferred. Explicit arguments apply the defaults, so

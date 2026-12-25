@@ -225,9 +225,28 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
     }
   }
 
-  // An empty handle, which has no block and no allocator.
+  /// An empty handle that needs no allocator.
+  ///
+  /// Works in `const` contexts for every budget `S` and every allocator `A`, without requiring
+  /// `A: Default` or an allocator value. Unlike [`Vec::new`] (which fixes `A` to
+  /// [`DefaultAlloc`]), [`Vec::new_in`] (which takes and drops an `A` value), and
+  /// [`Vec::empty`] (which fixes both `S` to [`typenum::U0`] and `A` to [`DefaultAlloc`]),
+  /// `blank` leaves `S` and `A` unconstrained so generic code can construct an empty handle over
+  /// any allocator, including a borrowed arena.
+  ///
+  /// ```
+  /// use packvec::{Allocator, DefaultAlloc, DefaultSize, Vec};
+  ///
+  /// const fn empty_for<A: Allocator>() -> Vec<u8, DefaultSize, A> {
+  ///   Vec::blank()
+  /// }
+  ///
+  /// let empty = empty_for::<DefaultAlloc>();
+  /// assert!(empty.is_empty());
+  /// assert!(empty.allocator().is_none());
+  /// ```
   #[inline(always)]
-  const fn blank() -> Self {
+  pub const fn blank() -> Self {
     Self::from_layout(Layout::empty_inline())
   }
 
@@ -404,7 +423,8 @@ impl<T, S: InlineSize, A: Allocator> Clone for Vec<T, S, A> {
 ///
 /// The buffer holds its allocator `A` beside those bytes, as `std::vec::Vec` does. The default
 /// allocator takes no room. One with a size makes the handle longer by it, rounded up to the
-/// alignment. Heap storage always goes back to the allocator that made it.
+/// alignment. Heap storage always goes back to the allocator that made it. Because `VecMut` keeps
+/// its allocator in the handle, it has no allocator-free [`Vec::blank`] counterpart.
 ///
 /// A buffer of the budget [`typenum::U0`] never holds elements in itself, whatever is done with it. With
 /// shared ownership they stay where they are while it is split, advanced, frozen or moved. `clone`

@@ -25,7 +25,8 @@ use std::{rc::Rc, vec::Vec as StdVec};
 ///
 /// The handle has this size for every allocator `A`, which lives in the heap block of the vector or
 /// the owner. No method asks for `A: Clone`. An `Rc<[T]>` is std's block, so a handle over one is on
-/// the default allocator, and [`Self::allocator`] is `None`.
+/// the default allocator, and [`Self::allocator`] is `None`. Every `LocalVec` holds an external
+/// owner, so it has no allocator-free [`Vec::blank`](crate::Vec::blank) constructor.
 ///
 /// ```compile_fail
 /// fn send<T: Send>() {}
