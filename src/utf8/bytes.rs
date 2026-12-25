@@ -1019,6 +1019,14 @@ impl From<&'static str> for Utf8Vec<DefaultSize> {
   }
 }
 
+/// Borrows a static string slice without copying in a zero-inline handle.
+impl From<&'static str> for Utf8Vec<typenum::U0> {
+  #[inline]
+  fn from(s: &'static str) -> Self {
+    Self::try_from_static(s).expect("static string fits zero-inline handle")
+  }
+}
+
 /// Copies a string that fits inline, or adopts its allocation without copying.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]

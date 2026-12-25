@@ -359,6 +359,20 @@ impl<T: Sync> From<&'static [T]> for Vec<T> {
   }
 }
 
+/// Borrows the static slice without copying in a zero-inline handle.
+///
+/// # Panics
+///
+/// Panics for a slice of zero-sized elements longer than `isize::MAX`, as `From<&'static [T]>`
+/// for [`Vec<T>`] does. [`Vec::try_from_static`] returns `None` instead.
+impl<T: Sync> From<&'static [T]> for Vec<T, typenum::U0> {
+  #[inline]
+  #[track_caller]
+  fn from(values: &'static [T]) -> Self {
+    Self::try_from_static(values).expect("static slice length exceeds isize::MAX")
+  }
+}
+
 /// Borrows the bytes of the static text without copying, as [`Vec::from_static`] does.
 impl From<&'static str> for Vec<u8> {
   #[inline]
@@ -367,9 +381,28 @@ impl From<&'static str> for Vec<u8> {
   }
 }
 
+/// Borrows the bytes of the static text without copying in a zero-inline handle.
+impl From<&'static str> for Vec<u8, typenum::U0> {
+  #[inline]
+  fn from(text: &'static str) -> Self {
+    Self::from(text.as_bytes())
+  }
+}
+
 /// Keeps the string's allocation, as the conversion from `std::vec::Vec<u8>` does.
 #[cfg(packvec_atomic)]
 impl From<String> for Vec<u8> {
+  #[inline]
+  fn from(text: String) -> Self {
+    Self::from(text.into_bytes())
+  }
+}
+
+/// Keeps the string's allocation in a zero-inline handle, or returns an empty handle for an
+/// unallocated empty string, as `From<std::vec::Vec<u8>>` does.
+#[cfg(packvec_atomic)]
+#[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
+impl From<String> for Vec<u8, typenum::U0> {
   #[inline]
   fn from(text: String) -> Self {
     Self::from(text.into_bytes())

@@ -2075,6 +2075,23 @@ impl<T: Send + Sync + 'static> From<ThinVec<T>> for crate::Vec<T> {
   }
 }
 
+/// Keeps the non-empty thin vector as the owner of a zero-inline [`Vec`](crate::Vec), or returns
+/// an empty handle when `thin` is empty.
+#[cfg(packvec_atomic)]
+#[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
+impl<T: Send + Sync + 'static> From<ThinVec<T>> for crate::Vec<T, typenum::U0> {
+  #[inline]
+  fn from(thin: ThinVec<T>) -> Self {
+    if thin.is_empty() {
+      Self::blank()
+    } else {
+      // A thin vector holds at most `isize::MAX` elements and `U0` is four words wide.
+      Self::try_from_owner(thin)
+        .unwrap_or_else(|_| unreachable!("a zero-inline handle holds any ThinVec"))
+    }
+  }
+}
+
 /// Keeps the thin vector as the owner of a [`LocalVec`](crate::LocalVec), whatever its length.
 ///
 /// The conversion allocates one owner block and copies no element. The result is backed by a
@@ -2086,6 +2103,22 @@ impl<T: 'static> From<LocalThinVec<T>> for crate::LocalVec<T> {
   fn from(thin: LocalThinVec<T>) -> Self {
     // A thin vector holds at most `isize::MAX` elements, so `from_owner` cannot panic.
     Self::from_owner(thin)
+  }
+}
+
+/// Keeps the thin vector as the owner of a zero-inline [`LocalVec`](crate::LocalVec), whatever
+/// its length.
+///
+/// The conversion allocates one owner block and copies no element, as `From<LocalThinVec<T>>`
+/// for [`LocalVec`](crate::LocalVec) at [`DefaultSize`](crate::DefaultSize) does.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+impl<T: 'static> From<LocalThinVec<T>> for crate::LocalVec<T, typenum::U0> {
+  #[inline]
+  fn from(thin: LocalThinVec<T>) -> Self {
+    // A thin vector holds at most `isize::MAX` elements and `U0` is four words wide.
+    Self::try_from_owner(thin)
+      .unwrap_or_else(|_| unreachable!("a zero-inline handle holds any LocalThinVec"))
   }
 }
 

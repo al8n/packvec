@@ -188,44 +188,64 @@ fn bare_conversions_infer_default_budget() {
   fn takes_bytes(value: impl Into<Bytes>) {
     let _ = black_box(value.into());
   }
+  fn takes_bytes_u0(value: impl Into<BytesN<0>>) {
+    let _ = black_box(value.into());
+  }
   fn takes_utf8(value: impl Into<Utf8Bytes>) {
     let _ = black_box(value.into());
   }
+  fn takes_utf8_u0(value: impl Into<Utf8BytesN<0>>) {
+    let _ = black_box(value.into());
+  }
 
-  let from_slice = Vec::from(&b"hello"[..]);
+  // Default-budget aliases compile without extra type annotations.
+  let from_slice = Bytes::from(&b"hello"[..]);
   assert_eq!(from_slice, *b"hello");
-  let into_slice: Vec<_> = (&b"hello"[..]).into();
+  let into_slice: Bytes = (&b"hello"[..]).into();
   assert_eq!(into_slice, *b"hello");
-  let into_slice_open: Vec<_, _> = (&b"hello"[..]).into();
-  assert_eq!(into_slice_open, *b"hello");
+  let into_vec_slice: Vec<_> = (&b"hello"[..]).into();
+  assert_eq!(into_vec_slice, *b"hello");
+  let from_slice_u0 = BytesN::<0>::from(&b"hello"[..]);
+  assert_eq!(from_slice_u0, *b"hello");
+  let from_typed_slice = Vec::<u16>::from(&[1u16, 2][..]);
+  assert_eq!(from_typed_slice, [1, 2]);
+  let from_typed_slice_u0 = VecN::<u16, 0>::from(&[1u16, 2][..]);
+  assert_eq!(from_typed_slice_u0, [1, 2]);
   takes_bytes(&b"hello"[..]);
-  let matched = match Vec::from(&b"hello"[..]).as_slice() {
+  takes_bytes_u0(&b"hello"[..]);
+  let matched = match Bytes::from(&b"hello"[..]).as_slice() {
     b"hello" => 1,
     b"world" => 2,
     _ => 0,
   };
   assert_eq!(matched, 1);
 
-  let from_str = Vec::from("hello");
+  let from_str = Bytes::from("hello");
   assert_eq!(from_str, *b"hello");
-  let into_str: Vec<_> = "hello".into();
+  let into_str: Bytes = "hello".into();
   assert_eq!(into_str, *b"hello");
-  let into_str_open: Vec<_, _> = "hello".into();
-  assert_eq!(into_str_open, *b"hello");
+  let into_vec_str: Vec<_> = "hello".into();
+  assert_eq!(into_vec_str, *b"hello");
+  let from_str_u0 = BytesN::<0>::from("hello");
+  assert_eq!(from_str_u0, *b"hello");
   takes_bytes("hello");
-  let matched = match Vec::from("hello").as_slice() {
+  takes_bytes_u0("hello");
+  let matched = match Bytes::from("hello").as_slice() {
     b"hello" => 1,
     b"world" => 2,
     _ => 0,
   };
   assert_eq!(matched, 1);
 
-  let utf8_from_str = Utf8Vec::from("hello");
+  let utf8_from_str = Utf8Bytes::from("hello");
   assert_eq!(utf8_from_str, "hello");
-  let utf8_into_str: Utf8Vec<_> = "hello".into();
+  let utf8_into_str: Utf8Bytes = "hello".into();
   assert_eq!(utf8_into_str, "hello");
+  let utf8_from_str_u0 = Utf8BytesN::<0>::from("hello");
+  assert_eq!(utf8_from_str_u0, "hello");
   takes_utf8("hello");
-  let matched = match Utf8Vec::from("hello").as_str() {
+  takes_utf8_u0("hello");
+  let matched = match Utf8Bytes::from("hello").as_str() {
     "hello" => 1,
     "world" => 2,
     _ => 0,
@@ -242,30 +262,42 @@ fn bare_conversions_infer_default_budget_with_shared_ownership() {
   fn takes_bytes(value: impl Into<Bytes>) {
     let _ = black_box(value.into());
   }
+  fn takes_bytes_u0(value: impl Into<BytesN<0>>) {
+    let _ = black_box(value.into());
+  }
 
-  let from_string = Vec::from(String::from("hello"));
+  let from_string = Bytes::from(String::from("hello"));
   assert_eq!(from_string, *b"hello");
-  let into_string: Vec<_> = String::from("hello").into();
+  let into_string: Bytes = String::from("hello").into();
   assert_eq!(into_string, *b"hello");
-  let into_string_open: Vec<_, _> = String::from("hello").into();
-  assert_eq!(into_string_open, *b"hello");
+  let into_vec_string: Vec<_> = String::from("hello").into();
+  assert_eq!(into_vec_string, *b"hello");
+  let from_string_u0 = BytesN::<0>::from(String::from("hello"));
+  assert_eq!(from_string_u0, *b"hello");
   takes_bytes(String::from("hello"));
+  takes_bytes_u0(String::from("hello"));
 
-  let from_thin = Vec::from(ThinVec::<u8>::empty());
+  let from_thin = Bytes::from(ThinVec::<u8>::empty());
   assert!(from_thin.is_empty());
-  let into_thin: Vec<_, _> = ThinVec::<u8>::empty().into();
-  assert!(into_thin.is_empty());
+  let from_thin_typed = Vec::<u16>::from(ThinVec::<u16>::empty());
+  assert!(from_thin_typed.is_empty());
+  let from_thin_u0 = BytesN::<0>::from(ThinVec::<u8>::empty());
+  assert!(from_thin_u0.is_empty());
+  let from_thin_typed_u0 = VecN::<u16, 0>::from(ThinVec::<u16>::empty());
+  assert!(from_thin_typed_u0.is_empty());
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[test]
 fn bare_local_thin_conversion_infers_default_budget() {
-  use packvec::{LocalThinVec, LocalVec};
+  use packvec::{LocalThinVec, LocalVec, LocalVecN};
 
-  let from_local = LocalVec::from(LocalThinVec::<u8>::empty());
+  let from_local = LocalVec::<u8>::from(LocalThinVec::<u8>::empty());
   assert!(from_local.is_empty());
-  let into_local: LocalVec<_, _> = LocalThinVec::<u8>::empty().into();
+  let into_local: LocalVec<_> = LocalThinVec::<u8>::empty().into();
   assert!(into_local.is_empty());
+  let from_local_u0 = LocalVecN::<u8, 0>::from(LocalThinVec::<u8>::empty());
+  assert!(from_local_u0.is_empty());
 }
 
 #[cfg(all(feature = "bytes", packvec_atomic))]
@@ -274,36 +306,56 @@ fn bare_bytes_conversions_infer_default_budget() {
   fn takes_bytes(value: impl Into<Bytes>) {
     let _ = black_box(value.into());
   }
+  fn takes_bytes_u0(value: impl Into<BytesN<0>>) {
+    let _ = black_box(value.into());
+  }
 
   let src = bytes::Bytes::from_static(b"hello");
-  let from_bytes = Vec::from(src.clone());
+  let from_bytes = Bytes::from(src.clone());
   assert_eq!(from_bytes, *b"hello");
-  let into_bytes: Vec<_> = src.clone().into();
+  let into_bytes: Bytes = src.clone().into();
   assert_eq!(into_bytes, *b"hello");
-  let into_bytes_open: Vec<_, _> = src.clone().into();
-  assert_eq!(into_bytes_open, *b"hello");
+  let into_vec_bytes: Vec<_> = src.clone().into();
+  assert_eq!(into_vec_bytes, *b"hello");
+  let from_bytes_u0 = BytesN::<0>::from(src.clone());
+  assert_eq!(from_bytes_u0, *b"hello");
   takes_bytes(src.clone());
+  takes_bytes_u0(src.clone());
 
-  let from_mut = Vec::from(bytes::BytesMut::from(&b"hello"[..]));
+  let from_mut = Bytes::from(bytes::BytesMut::from(&b"hello"[..]));
   assert_eq!(from_mut, *b"hello");
-  let into_mut_open: Vec<_, _> = bytes::BytesMut::from(&b"hello"[..]).into();
-  assert_eq!(into_mut_open, *b"hello");
+  let into_mut: Bytes = bytes::BytesMut::from(&b"hello"[..]).into();
+  assert_eq!(into_mut, *b"hello");
+  let from_mut_u0 = BytesN::<0>::from(bytes::BytesMut::from(&b"hello"[..]));
+  assert_eq!(from_mut_u0, *b"hello");
+  takes_bytes(bytes::BytesMut::from(&b"hello"[..]));
+  takes_bytes_u0(bytes::BytesMut::from(&b"hello"[..]));
 
-  let utf8_bytes = Utf8Vec::try_from(src.clone()).unwrap();
+  let utf8_bytes = Utf8Bytes::try_from(src.clone()).unwrap();
   assert_eq!(utf8_bytes, "hello");
-  let utf8_bytes_open: Utf8Vec<_> = src.try_into().unwrap();
-  assert_eq!(utf8_bytes_open, "hello");
-  let utf8_mut = Utf8Vec::try_from(bytes::BytesMut::from(&b"hello"[..])).unwrap();
-  assert_eq!(utf8_mut, "hello");
-  let utf8_mut_open: Utf8Vec<_> = bytes::BytesMut::from(&b"hello"[..]).try_into().unwrap();
-  assert_eq!(utf8_mut_open, "hello");
+  let utf8_bytes_into: Utf8Bytes = src.clone().try_into().unwrap();
+  assert_eq!(utf8_bytes_into, "hello");
+  let utf8_bytes_u0 = Utf8BytesN::<0>::try_from(src).unwrap();
+  assert_eq!(utf8_bytes_u0, "hello");
 
-  let from_vec_mut = bytes::Bytes::from(VecMut::new());
+  let utf8_mut = Utf8Bytes::try_from(bytes::BytesMut::from(&b"hello"[..])).unwrap();
+  assert_eq!(utf8_mut, "hello");
+  let utf8_mut_into: Utf8Bytes = bytes::BytesMut::from(&b"hello"[..]).try_into().unwrap();
+  assert_eq!(utf8_mut_into, "hello");
+  let utf8_mut_u0 = Utf8BytesN::<0>::try_from(bytes::BytesMut::from(&b"hello"[..])).unwrap();
+  assert_eq!(utf8_mut_u0, "hello");
+
+  let from_vec_mut = bytes::Bytes::from(BytesMut::new());
   assert!(from_vec_mut.is_empty());
-  let into_vec_mut: bytes::Bytes = VecMut::new().into();
+  let into_vec_mut: bytes::Bytes = BytesMut::new().into();
   assert!(into_vec_mut.is_empty());
-  let from_utf8_mut = bytes::Bytes::from(Utf8VecMut::new());
+  let from_vec_mut_u0 = bytes::Bytes::from(BytesMutN::<0>::new());
+  assert!(from_vec_mut_u0.is_empty());
+
+  let from_utf8_mut = bytes::Bytes::from(Utf8BytesMut::new());
   assert!(from_utf8_mut.is_empty());
-  let into_utf8_mut: bytes::Bytes = Utf8VecMut::new().into();
+  let into_utf8_mut: bytes::Bytes = Utf8BytesMut::new().into();
   assert!(into_utf8_mut.is_empty());
+  let from_utf8_mut_u0 = bytes::Bytes::from(Utf8BytesMutN::<0>::new());
+  assert!(from_utf8_mut_u0.is_empty());
 }

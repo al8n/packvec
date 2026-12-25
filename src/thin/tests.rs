@@ -771,7 +771,7 @@ fn converts_zero_copy_into_default_vec() {
   let before = DROPS.load(AtomicOrdering::SeqCst);
   let thin = ThinVec::from([DropCounter(&DROPS), DropCounter(&DROPS)]);
   let original_ptr = thin.as_slice().as_ptr();
-  let vec = crate::Vec::from(thin);
+  let vec = crate::Vec::<DropCounter<'_>>::from(thin);
   assert_eq!(vec.len(), 2);
   assert_eq!(vec.as_slice().as_ptr(), original_ptr);
   let sub = vec.slice(1..);
@@ -1134,7 +1134,7 @@ fn local_thin_vec_converts_zero_copy_into_local_vec() {
     NonCloneDrop(Rc::clone(&drops)),
   ]);
   let non_clone_ptr = non_clone.as_slice().as_ptr();
-  let local_non_clone = crate::LocalVec::from(non_clone);
+  let local_non_clone = crate::LocalVec::<NonCloneDrop>::from(non_clone);
   assert_eq!(local_non_clone.len(), 2);
   assert_eq!(local_non_clone.as_slice().as_ptr(), non_clone_ptr);
   let sub = local_non_clone.slice(1..);
