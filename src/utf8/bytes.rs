@@ -157,6 +157,18 @@ impl<S: InlineSize> Utf8Vec<S> {
   ///
   /// Returns `None` if `S` is smaller than three machine words or the byte
   /// length exceeds `isize::MAX`. Works in `core`-only environments.
+  ///
+  /// Because `try_from_static` is `const`, constants for budgets other than
+  /// [`DefaultSize`] (such as [`typenum::U0`]) can be unwrapped in a `const`
+  /// item:
+  ///
+  /// ```
+  /// use packvec::Utf8BytesN;
+  ///
+  /// const HELLO: Utf8BytesN<0> =
+  ///   Utf8BytesN::<0>::try_from_static("hello").expect("U0 fits static storage");
+  /// assert_eq!(HELLO.as_str(), "hello");
+  /// ```
   pub const fn try_from_static(s: &'static str) -> Option<Self> {
     if !Vec::<u8, S>::fits_static(s.len()) {
       return None;
