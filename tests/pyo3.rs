@@ -1162,18 +1162,9 @@ fn error_to_pyerr_mappings() {
     assert!(PyErr::from(OutOfBounds::new(5, 3)).is_instance_of::<PyIndexError>(py));
     assert!(PyErr::from(RangeOutOfBounds::new(1, 5, 3)).is_instance_of::<PyIndexError>(py));
     assert!(PyErr::from(RangeOutOfBounds::new(4, 2, 5)).is_instance_of::<PyValueError>(py));
-    assert!(
-      PyErr::from(LengthMismatch {
-        expected: 4,
-        found: 2,
-      })
-      .is_instance_of::<PyValueError>(py)
-    );
+    assert!(PyErr::from(LengthMismatch::new(4, 2)).is_instance_of::<PyValueError>(py));
 
-    let put_err = TryPutError {
-      requested: 10,
-      available: 4,
-    };
+    let put_err = TryPutError::new(10, 4);
     assert!(PyErr::from(put_err).is_instance_of::<PyBufferError>(py));
     assert!(PyErr::from(TryReserveError::Bounded(put_err)).is_instance_of::<PyBufferError>(py));
     assert!(PyErr::from(TryReserveError::AllocError).is_instance_of::<PyMemoryError>(py));
@@ -1193,20 +1184,24 @@ fn error_to_pyerr_mappings() {
       available: 1,
     };
     assert!(PyErr::from(get_err).is_instance_of::<PyBufferError>(py));
-    assert!(PyErr::from(InvalidIntegerLength(9)).is_instance_of::<PyValueError>(py));
+    assert!(PyErr::from(InvalidIntegerLength::new(9)).is_instance_of::<PyValueError>(py));
     assert!(
       PyErr::from(TryGetIntegerError::NotEnoughBytes(get_err)).is_instance_of::<PyBufferError>(py)
     );
     assert!(
-      PyErr::from(TryGetIntegerError::InvalidLength(InvalidIntegerLength(9)))
-        .is_instance_of::<PyValueError>(py)
+      PyErr::from(TryGetIntegerError::InvalidLength(
+        InvalidIntegerLength::new(9)
+      ))
+      .is_instance_of::<PyValueError>(py)
     );
     assert!(
       PyErr::from(TryPutIntegerError::NotEnoughSpace(put_err)).is_instance_of::<PyBufferError>(py)
     );
     assert!(
-      PyErr::from(TryPutIntegerError::InvalidLength(InvalidIntegerLength(9)))
-        .is_instance_of::<PyValueError>(py)
+      PyErr::from(TryPutIntegerError::InvalidLength(
+        InvalidIntegerLength::new(9)
+      ))
+      .is_instance_of::<PyValueError>(py)
     );
     assert!(
       PyErr::from(TryPutIntegerCheckedError::OutOfRange(

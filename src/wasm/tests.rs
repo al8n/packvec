@@ -164,10 +164,10 @@ fn utf16_to_utf8_handles_inline_heap_and_bounded_budgets() {
   assert!(imm_err.is_capacity());
   assert_eq!(
     imm_err.capacity_error(),
-    Some(TryReserveError::Bounded(TryPutError {
-      requested: one_word_cap + 1,
-      available: one_word_cap,
-    }))
+    Some(TryReserveError::Bounded(TryPutError::new(
+      one_word_cap + 1,
+      one_word_cap
+    )))
   );
 
   let mut_err = utf8_vec_mut_from_utf16_units::<<[u8; WORD] as AssocInlineSize>::Size>(
@@ -178,10 +178,10 @@ fn utf16_to_utf8_handles_inline_heap_and_bounded_budgets() {
   assert!(mut_err.is_capacity());
   assert_eq!(
     mut_err.capacity_error(),
-    Some(TryReserveError::Bounded(TryPutError {
-      requested: one_word_cap + 1,
-      available: one_word_cap,
-    }))
+    Some(TryReserveError::Bounded(TryPutError::new(
+      one_word_cap + 1,
+      one_word_cap
+    )))
   );
 
   // Surrogate errors take precedence even on a zero-inline handle.
@@ -271,10 +271,7 @@ fn error_types_display_source_and_predicates() {
   assert!(js_surrogate.source().is_some());
   assert_eq!(js_surrogate.to_string(), msg);
 
-  let put_err = TryPutError {
-    requested: 20,
-    available: 8,
-  };
+  let put_err = TryPutError::new(20, 8);
   let js_cap = FromJsStringError::from(put_err);
   assert!(js_cap.is_capacity());
   assert!(!js_cap.is_invalid_utf16());

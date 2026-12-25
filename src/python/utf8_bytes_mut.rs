@@ -197,11 +197,7 @@ impl PyUtf8BytesMut {
   fn py_with_capacity(capacity: usize) -> PyResult<Self> {
     if capacity > Utf8BytesMut::INLINE_CAPACITY && !BytesMut::GROWS {
       return Err(
-        TryReserveError::Bounded(TryPutError {
-          requested: capacity,
-          available: Utf8BytesMut::INLINE_CAPACITY,
-        })
-        .into(),
+        TryReserveError::Bounded(TryPutError::new(capacity, Utf8BytesMut::INLINE_CAPACITY)).into(),
       );
     }
     Utf8BytesMut::try_with_capacity(capacity)
@@ -263,13 +259,7 @@ impl PyUtf8BytesMut {
     if let Ok(raw_bytes) = data.cast::<RawPyBytes>() {
       let slice = raw_bytes.as_bytes();
       if slice.len() > max_len {
-        return Err(
-          TryReserveError::Bounded(TryPutError {
-            requested: slice.len(),
-            available: max_len,
-          })
-          .into(),
-        );
+        return Err(TryReserveError::Bounded(TryPutError::new(slice.len(), max_len)).into());
       }
       if let Ok(valid) = crate::utf8::validate_utf8(slice) {
         return Utf8BytesMut::try_copy_from_str(valid)

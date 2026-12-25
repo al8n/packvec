@@ -161,10 +161,7 @@ fn refuses_long_copies<S: InlineSize>() {
   let source = [(); FAR];
   assert_eq!(
     Vec::<(), S>::try_copy_from_slice(&source).err(),
-    Some(TryPutError {
-      requested: FAR,
-      available: capacity
-    })
+    Some(TryPutError::new(FAR, capacity))
   );
 }
 
@@ -182,10 +179,7 @@ fn a_one_word_budget_refuses_every_copy_past_its_inline_capacity() {
     let source = bytes(len);
     assert_eq!(
       Vec::<u8, One>::try_copy_from_slice(&source).err(),
-      Some(TryPutError {
-        requested: len,
-        available: capacity
-      })
+      Some(TryPutError::new(len, capacity))
     );
 
     let string = text(len);
@@ -209,6 +203,6 @@ fn a_two_word_budget_refuses_a_vector_past_its_length_limit() {
   type Two = Budget<{ 2 * WORD }>;
   let source = bytes(32_768);
   let error = Vec::<u8, Two>::try_copy_from_slice(&source).unwrap_err();
-  assert_eq!(error.requested, 32_768);
-  assert!(error.available <= 32_767);
+  assert_eq!(error.requested(), 32_768);
+  assert!(error.available() <= 32_767);
 }

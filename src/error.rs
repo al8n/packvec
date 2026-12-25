@@ -9,10 +9,8 @@ use core::fmt;
 /// An index or count that exceeds the length or capacity it was checked against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OutOfBounds {
-  /// The requested index or count.
-  pub requested: usize,
-  /// The length or capacity that bounds the request.
-  pub available: usize,
+  requested: usize,
+  available: usize,
 }
 
 impl OutOfBounds {
@@ -23,6 +21,18 @@ impl OutOfBounds {
       requested,
       available,
     }
+  }
+
+  /// Returns the requested index or count.
+  #[inline]
+  pub const fn requested(&self) -> usize {
+    self.requested
+  }
+
+  /// Returns the length or capacity that bounds the request.
+  #[inline]
+  pub const fn available(&self) -> usize {
+    self.available
   }
 }
 
@@ -48,13 +58,9 @@ impl From<OutOfBounds> for std::io::Error {
 /// A range that is reversed, overflows `usize`, or ends past the length it was checked against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RangeOutOfBounds {
-  /// The start of the requested range, or `usize::MAX` when it is past `usize::MAX`.
-  pub start: usize,
-  /// The end of the requested range, or `usize::MAX` when it is past `usize::MAX` or was not
-  /// read because the start already was.
-  pub end: usize,
-  /// The length that bounds the range.
-  pub available: usize,
+  start: usize,
+  end: usize,
+  available: usize,
 }
 
 impl RangeOutOfBounds {
@@ -66,6 +72,25 @@ impl RangeOutOfBounds {
       end,
       available,
     }
+  }
+
+  /// Returns the start of the requested range, or `usize::MAX` when it is past `usize::MAX`.
+  #[inline]
+  pub const fn start(&self) -> usize {
+    self.start
+  }
+
+  /// Returns the end of the requested range, or `usize::MAX` when it is past `usize::MAX` or was
+  /// not read because the start already was.
+  #[inline]
+  pub const fn end(&self) -> usize {
+    self.end
+  }
+
+  /// Returns the length that bounds the range.
+  #[inline]
+  pub const fn available(&self) -> usize {
+    self.available
   }
 }
 
@@ -91,10 +116,28 @@ impl From<RangeOutOfBounds> for std::io::Error {
 /// A source whose length differs from that of the destination it must fill exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LengthMismatch {
-  /// The length of the destination.
-  pub expected: usize,
-  /// The length of the source.
-  pub found: usize,
+  expected: usize,
+  found: usize,
+}
+
+impl LengthMismatch {
+  /// Creates the error for a destination of length `expected` and a source of length `found`.
+  #[inline]
+  pub const fn new(expected: usize, found: usize) -> Self {
+    Self { expected, found }
+  }
+
+  /// Returns the length of the destination.
+  #[inline]
+  pub const fn expected(&self) -> usize {
+    self.expected
+  }
+
+  /// Returns the length of the source.
+  #[inline]
+  pub const fn found(&self) -> usize {
+    self.found
+  }
 }
 
 impl fmt::Display for LengthMismatch {
@@ -118,14 +161,35 @@ impl From<LengthMismatch> for std::io::Error {
 
 /// A write of more elements than the storage can hold.
 ///
-/// `available` is the most that the storage holds for this write: the room left in a bounded
-/// buffer, or the longest input that a constructor accepts.
+/// [`available`](Self::available) is the most that the storage holds for this write: the room left
+/// in a bounded buffer, or the longest input that a constructor accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TryPutError {
-  /// The number of elements to write.
-  pub requested: usize,
-  /// The number of elements the storage can hold.
-  pub available: usize,
+  requested: usize,
+  available: usize,
+}
+
+impl TryPutError {
+  /// Creates the error for a write of `requested` elements against `available` room.
+  #[inline]
+  pub const fn new(requested: usize, available: usize) -> Self {
+    Self {
+      requested,
+      available,
+    }
+  }
+
+  /// Returns the number of elements to write.
+  #[inline]
+  pub const fn requested(&self) -> usize {
+    self.requested
+  }
+
+  /// Returns the number of elements the storage can hold.
+  #[inline]
+  pub const fn available(&self) -> usize {
+    self.available
+  }
 }
 
 impl fmt::Display for TryPutError {
@@ -263,14 +327,30 @@ impl From<TryGetError> for std::io::Error {
 /// A byte count past 8 for a variable-width integer, which is read into or written from a `u64`
 /// or an `i64`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct InvalidIntegerLength(pub usize);
+pub struct InvalidIntegerLength {
+  nbytes: usize,
+}
+
+impl InvalidIntegerLength {
+  /// Creates the error for an unsupported integer width of `nbytes` bytes.
+  #[inline]
+  pub const fn new(nbytes: usize) -> Self {
+    Self { nbytes }
+  }
+
+  /// Returns the requested width in bytes.
+  #[inline]
+  pub const fn nbytes(&self) -> usize {
+    self.nbytes
+  }
+}
 
 impl fmt::Display for InvalidIntegerLength {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     write!(
       f,
       "invalid integer length: {} (must be less or equal to 8)",
-      self.0
+      self.nbytes
     )
   }
 }
@@ -837,10 +917,7 @@ impl ConversionError<std::vec::Vec<u8>> {
     match self.kind() {
       ConversionErrorKind::AllocError => TryReserveError::AllocError,
       // A vector is its owner's alone, so nothing else keeps it out.
-      _ => TryReserveError::Bounded(TryPutError {
-        requested: self.value.len(),
-        available,
-      }),
+      _ => TryReserveError::Bounded(TryPutError::new(self.value.len(), available)),
     }
   }
 }

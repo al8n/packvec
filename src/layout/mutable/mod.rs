@@ -618,10 +618,10 @@ impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
         None => Err(window::exact_error::<T>(capacity)),
       };
     }
-    Err(TryReserveError::Bounded(TryPutError {
-      requested: capacity,
-      available: Layout::<T, S>::INLINE_CAPACITY,
-    }))
+    Err(TryReserveError::Bounded(TryPutError::new(
+      capacity,
+      Layout::<T, S>::INLINE_CAPACITY,
+    )))
   }
 
   /// Copies `values` into a new buffer in `alloc`, as [`Self::try_copy_from_slice`] does with the
@@ -947,10 +947,10 @@ impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
       return self.spill(additional).map_err(TryReserveError::from);
     }
     let layout = self.layout_mut();
-    Err(TryReserveError::Bounded(TryPutError {
-      requested: additional,
-      available: layout.inline_limit() - layout.writable_range().len(),
-    }))
+    Err(TryReserveError::Bounded(TryPutError::new(
+      additional,
+      layout.inline_limit() - layout.writable_range().len(),
+    )))
   }
 
   // Moves the inline elements into a new window with room for `additional` more. A refusal leaves the
@@ -1812,10 +1812,10 @@ impl<S: InlineSize, A: Allocator> VecMut<u8, S, A> {
         None => Err(window::exact_error::<u8>(len)),
       };
     }
-    Err(TryReserveError::Bounded(TryPutError {
-      requested: len,
-      available: Layout::<u8, S>::INLINE_CAPACITY,
-    }))
+    Err(TryReserveError::Bounded(TryPutError::new(
+      len,
+      Layout::<u8, S>::INLINE_CAPACITY,
+    )))
   }
 
   /// Formats `args` into this buffer without changing its visible bytes on failure.

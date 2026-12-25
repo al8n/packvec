@@ -20,7 +20,7 @@ use std::{boxed::Box, vec::Vec as StdVec};
 // check them: `0..=2^(8 * nbytes) - 1`, and only zero for zero bytes.
 fn checked_unsigned_range(n: u64, nbytes: usize) -> Result<(), TryPutIntegerCheckedError> {
   if nbytes > 8 {
-    return Err(InvalidIntegerLength(nbytes).into());
+    return Err(InvalidIntegerLength::new(nbytes).into());
   }
 
   let max = if nbytes == 8 {
@@ -40,7 +40,7 @@ fn checked_unsigned_range(n: u64, nbytes: usize) -> Result<(), TryPutIntegerChec
 // `-2^(8 * nbytes - 1)..=2^(8 * nbytes - 1) - 1`, and only zero for zero bytes.
 fn checked_signed_range(n: i64, nbytes: usize) -> Result<(), TryPutIntegerCheckedError> {
   if nbytes > 8 {
-    return Err(InvalidIntegerLength(nbytes).into());
+    return Err(InvalidIntegerLength::new(nbytes).into());
   }
 
   let (min, max) = if nbytes == 0 {
@@ -87,10 +87,7 @@ macro_rules! put {
     fn $try_put(&mut self, n: $typ) -> Result<(), TryPutError> {
       let available = self.remaining_mut();
       if available < $size {
-        return Err(TryPutError {
-          requested: $size,
-          available,
-        });
+        return Err(TryPutError::new($size, available));
       }
       self.$put(n);
       Ok(())
@@ -130,10 +127,7 @@ macro_rules! put_float {
     fn $try_put(&mut self, n: $typ) -> Result<(), TryPutError> {
       let available = self.remaining_mut();
       if available < $size {
-        return Err(TryPutError {
-          requested: $size,
-          available,
-        });
+        return Err(TryPutError::new($size, available));
       }
       self.$put(n);
       Ok(())
@@ -228,14 +222,11 @@ macro_rules! put_n {
     #[inline]
     fn $try_put(&mut self, n: $typ, nbytes: usize) -> Result<(), TryPutIntegerError> {
       if nbytes > 8 {
-        return Err(InvalidIntegerLength(nbytes).into());
+        return Err(InvalidIntegerLength::new(nbytes).into());
       }
       let available = self.remaining_mut();
       if available < nbytes {
-        return Err(TryPutIntegerError::NotEnoughSpace(TryPutError {
-          requested: nbytes,
-          available,
-        }));
+        return Err(TryPutIntegerError::NotEnoughSpace(TryPutError::new(nbytes, available)));
       }
       self.$put(n, nbytes);
       Ok(())
@@ -430,10 +421,7 @@ pub unsafe trait BufMut {
   unsafe fn try_advance_mut(&mut self, cnt: usize) -> Result<(), TryPutError> {
     let available = self.remaining_mut();
     if cnt > available {
-      return Err(TryPutError {
-        requested: cnt,
-        available,
-      });
+      return Err(TryPutError::new(cnt, available));
     }
     // SAFETY: The caller initialized the next `cnt` bytes of the chunk, as `advance_mut`
     // requires.
@@ -629,10 +617,7 @@ pub unsafe trait BufMut {
   fn try_put_slice(&mut self, src: &[u8]) -> Result<(), TryPutError> {
     let available = self.remaining_mut();
     if available < src.len() {
-      return Err(TryPutError {
-        requested: src.len(),
-        available,
-      });
+      return Err(TryPutError::new(src.len(), available));
     }
     self.put_slice(src);
     Ok(())
@@ -692,10 +677,7 @@ pub unsafe trait BufMut {
   fn try_put_bytes(&mut self, val: u8, cnt: usize) -> Result<(), TryPutError> {
     let available = self.remaining_mut();
     if available < cnt {
-      return Err(TryPutError {
-        requested: cnt,
-        available,
-      });
+      return Err(TryPutError::new(cnt, available));
     }
     self.put_bytes(val, cnt);
     Ok(())
@@ -734,10 +716,7 @@ pub unsafe trait BufMut {
   fn try_put_u8(&mut self, n: u8) -> Result<(), TryPutError> {
     let available = self.remaining_mut();
     if available < 1 {
-      return Err(TryPutError {
-        requested: 1,
-        available,
-      });
+      return Err(TryPutError::new(1, available));
     }
     self.put_u8(n);
     Ok(())
@@ -776,10 +755,7 @@ pub unsafe trait BufMut {
   fn try_put_i8(&mut self, n: i8) -> Result<(), TryPutError> {
     let available = self.remaining_mut();
     if available < 1 {
-      return Err(TryPutError {
-        requested: 1,
-        available,
-      });
+      return Err(TryPutError::new(1, available));
     }
     self.put_i8(n);
     Ok(())
@@ -1399,10 +1375,7 @@ unsafe impl<A: Allocator> BufMut for StdVec<u8, A> {
   unsafe fn try_advance_mut(&mut self, cnt: usize) -> Result<(), TryPutError> {
     let available = self.capacity() - self.len();
     if cnt > available {
-      return Err(TryPutError {
-        requested: cnt,
-        available,
-      });
+      return Err(TryPutError::new(cnt, available));
     }
     // SAFETY: The caller initialized the next `cnt` bytes of the chunk, and `cnt` is within the
     // spare capacity that `advance_mut` checks it against.
@@ -1486,10 +1459,7 @@ fn put_std_vec<T: Buf, A: Allocator>(
   // An empty first chunk while the source reports bytes is refused here as well, before the
   // reservation.
   if requested > available || (requested != 0 && src.chunk().is_empty()) {
-    return Err(TryPutError {
-      requested,
-      available,
-    });
+    return Err(TryPutError::new(requested, available));
   }
 
   // In case the src isn't contiguous, reserve upfront, as `bytes` does, so a source that
@@ -1501,19 +1471,13 @@ fn put_std_vec<T: Buf, A: Allocator>(
     let s = src.chunk();
     let cnt = usize::min(s.len(), left);
     if cnt == 0 {
-      return Err(TryPutError {
-        requested: src.remaining(),
-        available: vec.remaining_mut(),
-      });
+      return Err(TryPutError::new(src.remaining(), vec.remaining_mut()));
     }
     vec.put_slice(&s[..cnt]);
     src.advance(cnt);
     left -= cnt;
     if src.remaining() != left {
-      return Err(TryPutError {
-        requested: src.remaining(),
-        available: vec.remaining_mut(),
-      });
+      return Err(TryPutError::new(src.remaining(), vec.remaining_mut()));
     }
   }
   Ok(())
@@ -1529,10 +1493,7 @@ pub(crate) fn copy_buf_checked<D: BufMut + ?Sized, S: Buf>(
   let requested = src.remaining();
   let available = dst.remaining_mut();
   if requested > available || requested == usize::MAX {
-    return Err(TryPutError {
-      requested,
-      available,
-    });
+    return Err(TryPutError::new(requested, available));
   }
 
   let mut left = requested;
@@ -1549,10 +1510,7 @@ pub(crate) fn copy_buf_checked<D: BufMut + ?Sized, S: Buf>(
       cnt
     };
     if cnt == 0 {
-      return Err(TryPutError {
-        requested: src.remaining(),
-        available: dst.remaining_mut(),
-      });
+      return Err(TryPutError::new(src.remaining(), dst.remaining_mut()));
     }
 
     // SAFETY: We just initialized `cnt` bytes in `dst`.
@@ -1560,10 +1518,7 @@ pub(crate) fn copy_buf_checked<D: BufMut + ?Sized, S: Buf>(
     src.advance(cnt);
     left -= cnt;
     if src.remaining() != left {
-      return Err(TryPutError {
-        requested: src.remaining(),
-        available: dst.remaining_mut(),
-      });
+      return Err(TryPutError::new(src.remaining(), dst.remaining_mut()));
     }
   }
   Ok(())

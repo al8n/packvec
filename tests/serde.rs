@@ -113,7 +113,7 @@ where
   T: for<'de> Deserialize<'de>,
 {
   let bytes = text.as_bytes();
-  assert_eq!(error.requested, bytes.len());
+  assert_eq!(error.requested(), bytes.len());
   let message = error.to_string();
   assert_de_tokens_error::<T>(&[Token::Bytes(bytes)], &message);
   assert_de_tokens_error::<T>(&[Token::BorrowedBytes(bytes)], &message);
@@ -128,12 +128,8 @@ where
     &message,
   );
 
-  let past = &bytes[..=error.available];
-  let message = TryPutError {
-    requested: past.len(),
-    available: error.available,
-  }
-  .to_string();
+  let past = &bytes[..=error.available()];
+  let message = TryPutError::new(past.len(), error.available()).to_string();
   assert_de_tokens_error::<T>(&seq(past, false), &message);
 
   #[cfg(not(miri))]
@@ -180,10 +176,7 @@ budget!(wide, 64);
 #[test]
 fn a_one_word_budget_holds_its_inline_bytes_alone() {
   let text = &"aaaaaaaa"[..WORD];
-  let error = TryPutError {
-    requested: WORD,
-    available: WORD - 1,
-  };
+  let error = TryPutError::new(WORD, WORD - 1);
   refuses::<BytesN<WORD>>(text, error);
   refuses::<BytesMutN<WORD>>(text, error);
   round_trip(

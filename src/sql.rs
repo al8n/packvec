@@ -189,21 +189,9 @@ where
   fn decode(value: DB::ValueRef<'r>) -> Result<Self, BoxDynError> {
     let bytes = <&'r [u8] as Decode<'r, DB>>::decode(value)?;
     if bytes.len() > MAX_RC_BYTES {
-      return Err(
-        TryPutError {
-          requested: bytes.len(),
-          available: MAX_RC_BYTES,
-        }
-        .into(),
-      );
+      return Err(TryPutError::new(bytes.len(), MAX_RC_BYTES).into());
     }
-    Self::try_from_rc(Rc::from(bytes)).map_err(|rc| {
-      TryPutError {
-        requested: rc.len(),
-        available: MAX_RC_BYTES,
-      }
-      .into()
-    })
+    Self::try_from_rc(Rc::from(bytes)).map_err(|rc| TryPutError::new(rc.len(), MAX_RC_BYTES).into())
   }
 }
 

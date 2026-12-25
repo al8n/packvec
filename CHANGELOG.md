@@ -38,6 +38,7 @@ bare generic calls to name the alias or budget:
 - Removed `core`-only `TryFrom<&[u8]>` and `TryFrom<&str>` on `VecMut<u8, S>` and `TryFrom<&str>` on `Utf8VecMut<S>` (which disappeared when enabling `alloc` or `std`); use `try_copy_from_slice` / `try_copy_from_str` or `try_inline_from_slice` / `try_inline_from_str` without an allocator.
 - Made `From<VecMut<u8, S, A>> for Vec<u8, S, A>` and `From<Utf8VecMut<S, A>> for Utf8Vec<S, A>` strictly feature-additive on targets without pointer-width atomics: wider budgets (`>= 3` words and `U0`) no longer implement them in `core`-only builds unless `extra-platforms` is enabled; use `try_freeze` or `freeze`.
 - Replaced the struct variant `TryPutIntegerCheckedError::OutOfRange { value, min, max, nbytes }` with the newtype variant `TryPutIntegerCheckedError::OutOfRange(IntegerOutOfRange)`; read `err.value()`, `err.min()`, `err.max()`, and `err.nbytes()`.
+- Encapsulated the fields of `OutOfBounds`, `RangeOutOfBounds`, `LengthMismatch`, `TryPutError`, and `InvalidIntegerLength` behind `const fn new(...)` constructors and `const fn` accessors (`requested()`, `available()`, `start()`, `end()`, `expected()`, `found()`, `nbytes()`); `TryGetError` keeps its public fields to match `bytes::TryGetError`.
 
 ### What is new
 

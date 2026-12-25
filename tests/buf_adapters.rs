@@ -806,10 +806,7 @@ fn limit_twins_err_past_the_limit() {
   let mut limit = (&mut inner[..]).limit(3);
   assert_eq!(
     limit.try_put_u32(0x0102_0304),
-    Err(packvec::TryPutError {
-      requested: 4,
-      available: 3,
-    })
+    Err(packvec::TryPutError::new(4, 3))
   );
   limit.chunk_mut()[..2].copy_from_slice(b"ab");
   // SAFETY: The first two bytes of the chunk were just initialized.

@@ -474,10 +474,7 @@ unsafe impl<S: InlineSize, A: Allocator> BufMut for VecMut<u8, S, A> {
   unsafe fn try_advance_mut(&mut self, cnt: usize) -> Result<(), TryPutError> {
     let available = self.capacity() - self.len();
     if cnt > available {
-      return Err(TryPutError {
-        requested: cnt,
-        available,
-      });
+      return Err(TryPutError::new(cnt, available));
     }
     // SAFETY: The caller initialized the next `cnt` bytes of the chunk, and `cnt` is within the
     // spare capacity that `advance_mut` checks it against.
@@ -602,10 +599,7 @@ fn put_buf<S: InlineSize, A: Allocator, T: Buf>(
   let requested = src.remaining();
   let available = buffer.remaining_mut();
   if requested > available {
-    return Err(TryPutError {
-      requested,
-      available,
-    });
+    return Err(TryPutError::new(requested, available));
   }
 
   // With shared ownership, an empty buffer whose storage is its own inline payload takes over the
@@ -630,10 +624,7 @@ fn put_buf<S: InlineSize, A: Allocator, T: Buf>(
   // which then moves nothing.
   let first = src.chunk().len();
   if first == 0 && requested != 0 {
-    return Err(TryPutError {
-      requested,
-      available,
-    });
+    return Err(TryPutError::new(requested, available));
   }
   if first < requested {
     // In case the src isn't contiguous, reserve upfront, as `bytes` does, so a source that
@@ -647,19 +638,13 @@ fn put_buf<S: InlineSize, A: Allocator, T: Buf>(
     let s = src.chunk();
     let cnt = usize::min(s.len(), left);
     if cnt == 0 {
-      return Err(TryPutError {
-        requested: src.remaining(),
-        available: buffer.remaining_mut(),
-      });
+      return Err(TryPutError::new(src.remaining(), buffer.remaining_mut()));
     }
     buffer.extend_from_slice(&s[..cnt]);
     src.advance(cnt);
     left -= cnt;
     if src.remaining() != left {
-      return Err(TryPutError {
-        requested: src.remaining(),
-        available: buffer.remaining_mut(),
-      });
+      return Err(TryPutError::new(src.remaining(), buffer.remaining_mut()));
     }
   }
   Ok(())
@@ -716,10 +701,7 @@ fn take_frame<S: InlineSize, T: Buf>(
     return Ok(false);
   }
   if !handed || frame.len() != requested || left != 0 {
-    return Err(TryPutError {
-      requested: left,
-      available: buffer.remaining_mut(),
-    });
+    return Err(TryPutError::new(left, buffer.remaining_mut()));
   }
   if let Some(buffer) = S::as_default_vec_mut(buffer) {
     *buffer = frame;

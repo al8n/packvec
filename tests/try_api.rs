@@ -166,10 +166,7 @@ fn try_copy_from_slice_reports_bounded_overflow_and_matches_copy_from_slice() {
 
   type Tiny = VecN<u8, { size_of::<usize>() }>;
   let long = [7u8; 64];
-  let overflow = TryPutError {
-    requested: 64,
-    available: Tiny::INLINE_CAPACITY,
-  };
+  let overflow = TryPutError::new(64, Tiny::INLINE_CAPACITY);
   assert_eq!(Tiny::try_copy_from_slice(&long).err(), Some(overflow));
 
   // Shared storage takes what the inline payload cannot.
@@ -179,10 +176,7 @@ fn try_copy_from_slice_reports_bounded_overflow_and_matches_copy_from_slice() {
   #[cfg(not(packvec_atomic))]
   assert_eq!(
     spilled.err(),
-    Some(TryPutError {
-      requested: 64,
-      available: Bytes::INLINE_CAPACITY,
-    })
+    Some(TryPutError::new(64, Bytes::INLINE_CAPACITY))
   );
 }
 
@@ -200,10 +194,10 @@ fn mutable_try_copy_from_slice_errs_where_the_buffer_cannot_grow() {
   let long = [7u8; 64];
   assert_eq!(
     Tiny::try_copy_from_slice(&long).err(),
-    Some(TryReserveError::Bounded(TryPutError {
-      requested: 64,
-      available: Tiny::INLINE_CAPACITY,
-    }))
+    Some(TryReserveError::Bounded(TryPutError::new(
+      64,
+      Tiny::INLINE_CAPACITY
+    )))
   );
   let copied = VecMut::<u8>::try_copy_from_slice(&long);
   if cfg!(any(feature = "std", feature = "alloc")) {
@@ -213,10 +207,10 @@ fn mutable_try_copy_from_slice_errs_where_the_buffer_cannot_grow() {
   } else {
     assert_eq!(
       copied.err(),
-      Some(TryReserveError::Bounded(TryPutError {
-        requested: 64,
-        available: VecMut::<u8>::INLINE_CAPACITY,
-      }))
+      Some(TryReserveError::Bounded(TryPutError::new(
+        64,
+        VecMut::<u8>::INLINE_CAPACITY
+      )))
     );
   }
 }
@@ -233,10 +227,7 @@ fn two_word_copies_report_the_two_word_vector_limit() {
   let input = vec![1u8; limit + 1];
   assert_eq!(
     TwoWords::try_copy_from_slice(&input).err(),
-    Some(TryPutError {
-      requested: limit + 1,
-      available: limit,
-    })
+    Some(TryPutError::new(limit + 1, limit))
   );
 }
 
@@ -245,21 +236,19 @@ fn errors_print_their_numbers_and_chain_their_sources() {
   use core::error::Error;
 
   let index = OutOfBounds::new(5, 3);
-  assert_eq!((index.requested, index.available), (5, 3));
+  assert_eq!((index.requested(), index.available()), (5, 3));
   assert_eq!(
     index.to_string(),
     "index out of bounds: requested 5 but only 3 available"
   );
   let range = RangeOutOfBounds::new(2, 9, 4);
-  assert_eq!((range.start, range.end, range.available), (2, 9, 4));
+  assert_eq!((range.start(), range.end(), range.available()), (2, 9, 4));
   assert_eq!(
     range.to_string(),
     "range out of bounds: requested 2..9 but only 4 available"
   );
-  let put = TryPutError {
-    requested: 8,
-    available: 2,
-  };
+  let put = TryPutError::new(8, 2);
+  assert_eq!((put.requested(), put.available()), (8, 2));
   assert_eq!(
     put.to_string(),
     "Not enough capacity remaining in buffer to write value (requested 8 but only 2 available)"
@@ -327,10 +316,7 @@ fn errors_convert_into_io_errors() {
     Error::from(RangeOutOfBounds::new(1, 0, 0)).kind(),
     ErrorKind::InvalidInput
   );
-  let put = Error::from(TryPutError {
-    requested: 1,
-    available: 0,
-  });
+  let put = Error::from(TryPutError::new(1, 0));
   assert_eq!(put.kind(), ErrorKind::Other);
   assert!(put.get_ref().is_some_and(|inner| inner.is::<TryPutError>()));
 }
@@ -480,7 +466,7 @@ fn try_reserve_errs_exactly_where_reserve_panics() {
       assert_eq!(fallible.as_slice(), buffer.as_slice());
       match result {
         Ok(()) => assert!(fallible.capacity() - fallible.len() >= additional),
-        Err(TryReserveError::Bounded(error)) => assert_eq!(error.requested, additional),
+        Err(TryReserveError::Bounded(error)) => assert_eq!(error.requested(), additional),
         Err(error) => assert_eq!(error, TryReserveError::CapacityOverflow),
       }
     }
@@ -542,7 +528,7 @@ fn try_resize_errs_exactly_where_resize_panics() {
       match result {
         Ok(()) => assert_eq!(fallible, panicking),
         Err(TryReserveError::Bounded(error)) => {
-          assert_eq!(error.requested, new_len - len);
+          assert_eq!(error.requested(), new_len - len);
           assert_eq!(fallible, buffer);
         }
         Err(error) => {
@@ -589,7 +575,7 @@ fn a_start_past_usize_max_is_refused_before_the_end_is_read() {
   }
   let vector = Vec::<u8>::from_static(b"bytes");
   let error = vector.try_slice(StartOverflows).unwrap_err();
-  assert_eq!((error.start, error.end), (usize::MAX, usize::MAX));
+  assert_eq!((error.start(), error.end()), (usize::MAX, usize::MAX));
 }
 
 // try_extend errs exactly where extend panics. Its elements are then unchanged, where extend keeps
@@ -620,7 +606,7 @@ fn try_extend_errs_exactly_where_extend_panics() {
     for count in [0, 1, 3, 7, 16, 64, 4096] {
       // An exact size hint reserves every element at once.
       if let Err(error) = compare(&buffer, || repeat_n(7, count)) {
-        assert!(matches!(error, TryReserveError::Bounded(put) if put.requested == count));
+        assert!(matches!(error, TryReserveError::Bounded(put) if put.requested() == count));
       }
       // Without one, each element reserves its own slot, and the first that finds none fails.
       let unhinted = || {
@@ -628,10 +614,7 @@ fn try_extend_errs_exactly_where_extend_panics() {
         from_fn(move || items.next())
       };
       if let Err(error) = compare(&buffer, unhinted) {
-        let full = TryPutError {
-          requested: 1,
-          available: 0,
-        };
+        let full = TryPutError::new(1, 0);
         assert_eq!(error, TryReserveError::Bounded(full));
       }
     }

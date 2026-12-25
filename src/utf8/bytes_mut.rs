@@ -1535,13 +1535,7 @@ impl<S: WritableSize<u8>> TryFrom<&[u8]> for Utf8VecMut<S> {
   #[inline]
   fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
     if !VecMut::<u8, S>::GROWS && bytes.len() > Self::INLINE_CAPACITY {
-      return Err(
-        TryPutError {
-          requested: bytes.len(),
-          available: Self::INLINE_CAPACITY,
-        }
-        .into(),
-      );
+      return Err(TryPutError::new(bytes.len(), Self::INLINE_CAPACITY).into());
     }
     if bytes.len() > isize::MAX as usize {
       return Err(TryReserveError::CapacityOverflow.into());

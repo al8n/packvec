@@ -102,16 +102,13 @@ where
         if Self::GROWS {
           return Self::try_from_vec(StdVec::from(data)).map_err(|error| {
             drop(error.unfit());
-            InputValueError::custom(TryPutError {
-              requested,
-              available: Self::INLINE_CAPACITY,
-            })
+            InputValueError::custom(TryPutError::new(requested, Self::INLINE_CAPACITY))
           });
         }
-        Err(InputValueError::custom(TryPutError {
+        Err(InputValueError::custom(TryPutError::new(
           requested,
-          available: Self::INLINE_CAPACITY,
-        }))
+          Self::INLINE_CAPACITY,
+        )))
       }
       _ => Err(InputValueError::expected_type(value)),
     }
@@ -143,10 +140,10 @@ impl<S: InlineSize> ScalarType for Utf8Vec<S> {
         if let Ok(shared) = Self::try_from_string(text) {
           return Ok(shared);
         }
-        Err(InputValueError::custom(TryPutError {
+        Err(InputValueError::custom(TryPutError::new(
           requested,
-          available: Self::copy_limit(),
-        }))
+          Self::copy_limit(),
+        )))
       }
       _ => Err(InputValueError::expected_type(value)),
     }
@@ -179,10 +176,10 @@ where
         if let Ok(heap) = Self::try_from_string(text) {
           return Ok(heap);
         }
-        Err(InputValueError::custom(TryPutError {
+        Err(InputValueError::custom(TryPutError::new(
           requested,
-          available: Self::INLINE_CAPACITY,
-        }))
+          Self::INLINE_CAPACITY,
+        )))
       }
       _ => Err(InputValueError::expected_type(value)),
     }

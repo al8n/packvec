@@ -284,19 +284,13 @@ mod wasm32_js_tests {
     assert_eq!(
       BytesN::<WORD>::try_from_uint8_array(&js_over),
       Err(FromUint8ArrayError::Capacity(TryReserveError::Bounded(
-        TryPutError {
-          requested: one_word_cap + 1,
-          available: one_word_cap,
-        }
+        TryPutError::new(one_word_cap + 1, one_word_cap)
       )))
     );
     assert_eq!(
       BytesMutN::<WORD>::try_from_uint8_array(&js_over),
       Err(FromUint8ArrayError::Capacity(TryReserveError::Bounded(
-        TryPutError {
-          requested: one_word_cap + 1,
-          available: one_word_cap,
-        }
+        TryPutError::new(one_word_cap + 1, one_word_cap)
       )))
     );
 
@@ -439,10 +433,7 @@ mod wasm32_js_tests {
       assert_eq!(
         Bytes::try_from(&js_over),
         Err(FromUint8ArrayError::Capacity(TryReserveError::Bounded(
-          TryPutError {
-            requested: cap + 1,
-            available: cap,
-          }
+          TryPutError::new(cap + 1, cap)
         )))
       );
     }
@@ -1161,10 +1152,7 @@ fn four_gib_uint8_array_is_rejected_without_u32_wraparound() {
   let err_b = Bytes::try_from_uint8_array(&four_gib).unwrap_err();
   assert!(matches!(
     err_b,
-    FromUint8ArrayError::Capacity(TryReserveError::Bounded(TryPutError {
-      requested: usize::MAX,
-      ..
-    }))
+    FromUint8ArrayError::Capacity(TryReserveError::Bounded(error)) if error.requested() == usize::MAX
   ));
 
   let err_bm = BytesMut::try_from_uint8_array(&four_gib).unwrap_err();
@@ -1176,10 +1164,10 @@ fn four_gib_uint8_array_is_rejected_without_u32_wraparound() {
   let err_bm_word = BytesMutN::<WORD>::try_from_uint8_array(&four_gib).unwrap_err();
   assert_eq!(
     err_bm_word,
-    FromUint8ArrayError::Capacity(TryReserveError::Bounded(TryPutError {
-      requested: usize::MAX,
-      available: BytesMutN::<WORD>::INLINE_CAPACITY,
-    }))
+    FromUint8ArrayError::Capacity(TryReserveError::Bounded(TryPutError::new(
+      usize::MAX,
+      BytesMutN::<WORD>::INLINE_CAPACITY
+    )))
   );
 
   #[cfg(any(feature = "std", feature = "alloc"))]
@@ -1187,10 +1175,7 @@ fn four_gib_uint8_array_is_rejected_without_u32_wraparound() {
     let err_local = LocalVec::<u8>::try_from(&four_gib).unwrap_err();
     assert!(matches!(
       err_local,
-      FromUint8ArrayError::Capacity(TryReserveError::Bounded(TryPutError {
-        requested: usize::MAX,
-        ..
-      }))
+      FromUint8ArrayError::Capacity(TryReserveError::Bounded(error)) if error.requested() == usize::MAX
     ));
   }
 

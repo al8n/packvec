@@ -3,7 +3,7 @@ use super::{
 };
 use crate::{
   Bytes, BytesMut, BytesMutN, BytesN, FromBytesError, InvalidCharBoundary, OutOfBounds,
-  RangeOutOfBounds, TryPutError, TryReserveError, Utf8EditError, Utf8FormatError, Utf8IndexError,
+  RangeOutOfBounds, TryReserveError, Utf8EditError, Utf8FormatError, Utf8IndexError,
 };
 use core::{
   borrow::Borrow,
@@ -92,10 +92,8 @@ fn all_or_nothing_bounded_edits_and_split_off_len_bound() {
 
   assert!(matches!(
     buf.try_push_str("12345"),
-    Err(TryReserveError::Bounded(TryPutError {
-      requested: 5,
-      available,
-    })) if available == Tiny::INLINE_CAPACITY - 3
+    Err(TryReserveError::Bounded(error))
+      if error.requested() == 5 && error.available() == Tiny::INLINE_CAPACITY - 3
   ));
   assert_eq!(buf.as_str(), "aé");
 
@@ -305,9 +303,9 @@ fn error_values_expose_details_cleanly() {
   let idx_err: Utf8IndexError = e1.into();
   assert!(matches!(idx_err, Utf8IndexError::InvalidCharBoundary(x) if x.index() == 3));
   let idx_oob: Utf8IndexError = OutOfBounds::new(9, 4).into();
-  assert!(matches!(idx_oob, Utf8IndexError::IndexOutOfBounds(x) if x.requested == 9));
+  assert!(matches!(idx_oob, Utf8IndexError::IndexOutOfBounds(x) if x.requested() == 9));
   let range_oob: Utf8IndexError = RangeOutOfBounds::new(2, 5, 3).into();
-  assert!(matches!(range_oob, Utf8IndexError::RangeOutOfBounds(x) if x.end == 5));
+  assert!(matches!(range_oob, Utf8IndexError::RangeOutOfBounds(x) if x.end() == 5));
   let edit_idx: Utf8EditError = e1.into();
   assert!(matches!(edit_idx, Utf8EditError::Index(_)));
   let edit_cap: Utf8EditError = TryReserveError::AllocError.into();
@@ -987,18 +985,15 @@ mod alloc_tests {
       let err = "aa".try_replace_utf8bytes("a", &big_rep).unwrap_err();
       assert_eq!(
         err,
-        TryPutError {
-          requested: 2 * Utf8Bytes::INLINE_CAPACITY,
-          available: Utf8Bytes::INLINE_CAPACITY,
-        }
+        crate::TryPutError::new(2 * Utf8Bytes::INLINE_CAPACITY, Utf8Bytes::INLINE_CAPACITY)
       );
       let err_n = "aaa".try_replacen_utf8bytes("a", &big_rep, 2).unwrap_err();
       assert_eq!(
         err_n,
-        TryPutError {
-          requested: 2 * Utf8Bytes::INLINE_CAPACITY + 1,
-          available: Utf8Bytes::INLINE_CAPACITY,
-        }
+        crate::TryPutError::new(
+          2 * Utf8Bytes::INLINE_CAPACITY + 1,
+          Utf8Bytes::INLINE_CAPACITY
+        )
       );
     }
   }

@@ -746,7 +746,7 @@ pub trait Buf {
   ///   buf.try_get_uint(4)
   /// );
   /// assert_eq!(
-  ///   Err(TryGetIntegerError::InvalidLength(InvalidIntegerLength(9))),
+  ///   Err(TryGetIntegerError::InvalidLength(InvalidIntegerLength::new(9))),
   ///   buf.try_get_uint(9)
   /// );
   /// assert_eq!(3, buf.remaining());
@@ -754,7 +754,7 @@ pub trait Buf {
   fn try_get_uint(&mut self, nbytes: usize) -> Result<u64, TryGetIntegerError> {
     let slice_at = 8_usize
       .checked_sub(nbytes)
-      .ok_or(InvalidIntegerLength(nbytes))?;
+      .ok_or(InvalidIntegerLength::new(nbytes))?;
     let mut buf = [0; 8];
     self.try_copy_to_slice(&mut buf[slice_at..])?;
     Ok(u64::from_be_bytes(buf))
@@ -796,7 +796,9 @@ pub trait Buf {
   /// [`Buf::try_get_uint`].
   fn try_get_uint_le(&mut self, nbytes: usize) -> Result<u64, TryGetIntegerError> {
     let mut buf = [0; 8];
-    let subslice = buf.get_mut(..nbytes).ok_or(InvalidIntegerLength(nbytes))?;
+    let subslice = buf
+      .get_mut(..nbytes)
+      .ok_or(InvalidIntegerLength::new(nbytes))?;
     self.try_copy_to_slice(subslice)?;
     Ok(u64::from_le_bytes(buf))
   }

@@ -212,10 +212,7 @@ fn copied_values_use_inline_capacity_and_report_unsupported_overflow() {
   type OneWord = VecN<u8, { size_of::<usize>() }>;
   assert_eq!(
     OneWord::try_copy_from_slice(&[9; 64]).err(),
-    Some(TryPutError {
-      requested: 64,
-      available: OneWord::INLINE_CAPACITY,
-    })
+    Some(TryPutError::new(64, OneWord::INLINE_CAPACITY))
   );
 }
 
@@ -255,10 +252,10 @@ fn copied_values_spill_and_reject_unrepresentable_zst_lengths() {
   let too_long = &[(); isize::MAX as usize + 1];
   assert_eq!(
     VecN::<(), 0>::try_copy_from_slice(too_long).err(),
-    Some(TryPutError {
-      requested: isize::MAX as usize + 1,
-      available: isize::MAX as usize,
-    })
+    Some(TryPutError::new(
+      isize::MAX as usize + 1,
+      isize::MAX as usize
+    ))
   );
 }
 

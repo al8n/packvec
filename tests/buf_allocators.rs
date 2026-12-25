@@ -429,13 +429,7 @@ fn what_was_reserved_is_written_without_asking() {
     book.refuse(Some(0));
     let mut out = (&mut buffer).limit(100);
     write(&mut out);
-    assert_eq!(
-      out.try_put_u8(1),
-      Err(TryPutError {
-        requested: 1,
-        available: 0
-      })
-    );
+    assert_eq!(out.try_put_u8(1), Err(TryPutError::new(1, 0)));
     assert_eq!((buffer.len(), book.requests()), (100, asked));
     drop(buffer);
     book.check();

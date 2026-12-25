@@ -380,20 +380,17 @@ fn bounded_budgets_and_mismatched_column_types_return_errors_without_panicking()
     <BytesN<WORD> as Decode<'_, Any>>::decode(blob_value(&over_one).0.as_ref()).unwrap_err();
   assert_eq!(
     err.downcast_ref::<TryPutError>(),
-    Some(&TryPutError {
-      requested: cap_one + 1,
-      available: cap_one,
-    })
+    Some(&TryPutError::new(cap_one + 1, cap_one))
   );
 
   let err_mut_one =
     <BytesMutN<WORD> as Decode<'_, Any>>::decode(blob_value(&over_one).0.as_ref()).unwrap_err();
   assert_eq!(
     err_mut_one.downcast_ref::<TryReserveError>(),
-    Some(&TryReserveError::Bounded(TryPutError {
-      requested: cap_one + 1,
-      available: cap_one,
-    }))
+    Some(&TryReserveError::Bounded(TryPutError::new(
+      cap_one + 1,
+      cap_one
+    )))
   );
 
   let str_fits = "x".repeat(Utf8BytesN::<WORD>::INLINE_CAPACITY);
@@ -405,20 +402,20 @@ fn bounded_budgets_and_mismatched_column_types_return_errors_without_panicking()
     <Utf8BytesN<WORD> as Decode<'_, Any>>::decode(text_value(&str_over).0.as_ref()).unwrap_err();
   assert_eq!(
     err_utf8.downcast_ref::<TryPutError>(),
-    Some(&TryPutError {
-      requested: str_over.len(),
-      available: Utf8BytesN::<WORD>::INLINE_CAPACITY,
-    })
+    Some(&TryPutError::new(
+      str_over.len(),
+      Utf8BytesN::<WORD>::INLINE_CAPACITY
+    ))
   );
 
   let err_utf8_mut =
     <Utf8BytesMutN<WORD> as Decode<'_, Any>>::decode(text_value(&str_over).0.as_ref()).unwrap_err();
   assert_eq!(
     err_utf8_mut.downcast_ref::<TryReserveError>(),
-    Some(&TryReserveError::Bounded(TryPutError {
-      requested: str_over.len(),
-      available: Utf8BytesMutN::<WORD>::INLINE_CAPACITY,
-    }))
+    Some(&TryReserveError::Bounded(TryPutError::new(
+      str_over.len(),
+      Utf8BytesMutN::<WORD>::INLINE_CAPACITY
+    )))
   );
 
   #[cfg(not(packvec_atomic))]
@@ -429,10 +426,7 @@ fn bounded_budgets_and_mismatched_column_types_return_errors_without_panicking()
       <BytesN<TWO_WORDS> as Decode<'_, Any>>::decode(blob_value(&over_two).0.as_ref()).unwrap_err();
     assert_eq!(
       err_two.downcast_ref::<TryPutError>(),
-      Some(&TryPutError {
-        requested: cap_two + 1,
-        available: cap_two,
-      })
+      Some(&TryPutError::new(cap_two + 1, cap_two))
     );
 
     let over_default = vec![b'z'; Bytes::INLINE_CAPACITY + 1];
@@ -440,10 +434,10 @@ fn bounded_budgets_and_mismatched_column_types_return_errors_without_panicking()
       <Bytes as Decode<'_, Any>>::decode(blob_value(&over_default).0.as_ref()).unwrap_err();
     assert_eq!(
       err_default.downcast_ref::<TryPutError>(),
-      Some(&TryPutError {
-        requested: Bytes::INLINE_CAPACITY + 1,
-        available: Bytes::INLINE_CAPACITY,
-      })
+      Some(&TryPutError::new(
+        Bytes::INLINE_CAPACITY + 1,
+        Bytes::INLINE_CAPACITY
+      ))
     );
     assert!(blob_value(b"x").0.try_decode::<BytesN<0>>().is_err());
 

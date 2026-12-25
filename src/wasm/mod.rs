@@ -859,13 +859,7 @@ fn utf8_vec_from_utf16_units<S: WritableSize<u8>>(
   }
   let available = Utf8Vec::<S>::copy_limit();
   if utf8_len > available {
-    return Err(
-      TryPutError {
-        requested: utf8_len,
-        available,
-      }
-      .into(),
-    );
+    return Err(TryPutError::new(utf8_len, available).into());
   }
   #[cfg(packvec_atomic)]
   {
@@ -875,13 +869,8 @@ fn utf8_vec_from_utf16_units<S: WritableSize<u8>>(
       .map_err(|_| TryReserveError::AllocError)?;
     decode_validated_utf16_units(len, code_unit, |ch| text.push(ch));
     debug_assert_eq!(text.len(), utf8_len);
-    Utf8Vec::<S>::try_from_string(text).map_err(|left| {
-      TryPutError {
-        requested: left.len(),
-        available,
-      }
-      .into()
-    })
+    Utf8Vec::<S>::try_from_string(text)
+      .map_err(|left| TryPutError::new(left.len(), available).into())
   }
   #[cfg(not(packvec_atomic))]
   {
@@ -1132,10 +1121,7 @@ fn vec_from_uint8_span<S: WritableSize<u8>>(
   }
   let available = Vec::<u8, S>::copy_limit();
   if len > available {
-    return Err(TryReserveError::Bounded(TryPutError {
-      requested: len,
-      available,
-    }));
+    return Err(TryReserveError::Bounded(TryPutError::new(len, available)));
   }
   #[cfg(packvec_atomic)]
   {
@@ -1176,10 +1162,10 @@ fn vec_mut_from_uint8_span<S: WritableSize<u8>>(
     source.copy_to(buf.as_mut_slice());
     return Ok(buf);
   }
-  Err(TryReserveError::Bounded(TryPutError {
-    requested: len,
-    available: VecMut::<u8, S>::INLINE_CAPACITY,
-  }))
+  Err(TryReserveError::Bounded(TryPutError::new(
+    len,
+    VecMut::<u8, S>::INLINE_CAPACITY,
+  )))
 }
 
 pub(super) fn try_vec_from_uint8_array<S: WritableSize<u8>>(
@@ -1304,13 +1290,7 @@ pub(super) fn append_uint8_array<S: WritableSize<u8>>(
   let len = span.len();
   let available = crate::BufMut::remaining_mut(dst);
   if len > available {
-    return Err(
-      TryPutError {
-        requested: len,
-        available,
-      }
-      .into(),
-    );
+    return Err(TryPutError::new(len, available).into());
   }
   if len == 0 {
     return Ok(());
@@ -1909,33 +1889,16 @@ impl<S: InlineSize + class::External> TryFrom<&Uint8Array> for LocalVec<u8, S> {
     let span = Uint8Span::try_inspect(array).map_err(|_| FromUint8ArrayError::InvalidUint8Array)?;
     let len = span.len();
     if len > MAX_RC_BYTES {
-      return Err(
-        TryPutError {
-          requested: len,
-          available: MAX_RC_BYTES,
-        }
-        .into(),
-      );
+      return Err(TryPutError::new(len, MAX_RC_BYTES).into());
     }
     if len == 0 {
-      return Self::try_from_rc(Rc::from(&[][..])).map_err(|_| {
-        TryPutError {
-          requested: 0,
-          available: MAX_RC_BYTES,
-        }
-        .into()
-      });
+      return Self::try_from_rc(Rc::from(&[][..]))
+        .map_err(|_| TryPutError::new(0, MAX_RC_BYTES).into());
     }
     let source = span.into_source();
     let mut rc: Rc<[u8]> = core::iter::repeat_n(0_u8, len).collect();
     source.copy_to(Rc::get_mut(&mut rc).expect("fresh Rc allocation is unique"));
-    Self::try_from_rc(rc).map_err(|bytes| {
-      TryPutError {
-        requested: bytes.len(),
-        available: MAX_RC_BYTES,
-      }
-      .into()
-    })
+    Self::try_from_rc(rc).map_err(|bytes| TryPutError::new(bytes.len(), MAX_RC_BYTES).into())
   }
 }
 

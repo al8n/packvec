@@ -209,13 +209,7 @@ impl PySharedUtf8Bytes {
         .ok_or_else(|| PyMemoryError::new_err("allocation failed"))?;
       let limit = Utf8Bytes::copy_limit();
       if out_len > limit {
-        return Err(
-          TryPutError {
-            requested: out_len,
-            available: limit,
-          }
-          .into(),
-        );
+        return Err(TryPutError::new(out_len, limit).into());
       }
       if out_len <= Utf8Bytes::INLINE_CAPACITY {
         let mut inline = Utf8BytesMut::new();
@@ -233,13 +227,7 @@ impl PySharedUtf8Bytes {
         debug_assert_eq!(replaced.len(), out_len);
         Utf8Bytes::try_from_string(replaced)
           .map(Self::new)
-          .map_err(|left| {
-            TryPutError {
-              requested: left.len(),
-              available: limit,
-            }
-            .into()
-          })
+          .map_err(|left| TryPutError::new(left.len(), limit).into())
       }
       #[cfg(not(packvec_atomic))]
       {
@@ -251,13 +239,7 @@ impl PySharedUtf8Bytes {
     if let Ok(raw_bytes) = data.cast::<RawPyBytes>() {
       let slice = raw_bytes.as_bytes();
       if slice.len() > limit {
-        return Err(
-          TryPutError {
-            requested: slice.len(),
-            available: limit,
-          }
-          .into(),
-        );
+        return Err(TryPutError::new(slice.len(), limit).into());
       }
       if crate::utf8::validate_utf8(slice).is_ok() {
         let raw = extract_vec_u8(data)?;

@@ -518,13 +518,7 @@ impl WasmBytesMut {
   fn reserve_put(&mut self, count: usize) -> Result<(), JsError> {
     let available = BufMut::remaining_mut(&self.inner);
     if count > available {
-      return Err(
-        TryPutError {
-          requested: count,
-          available,
-        }
-        .into(),
-      );
+      return Err(TryPutError::new(count, available).into());
     }
     self.inner.try_reserve(count).map_err(JsError::from)
   }
@@ -1068,10 +1062,7 @@ impl WasmBytesMut {
         self.inner = error.into_value();
         Err(match kind {
           ConversionErrorKind::AllocError => JsError::from(TryReserveError::AllocError),
-          _ => JsError::from(TryPutError {
-            requested: self.inner.len(),
-            available: Bytes::copy_limit(),
-          }),
+          _ => JsError::from(TryPutError::new(self.inner.len(), Bytes::copy_limit())),
         })
       }
     }

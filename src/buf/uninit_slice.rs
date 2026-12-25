@@ -245,7 +245,7 @@ impl UninitSlice {
   ///
   /// assert_eq!(
   ///     slice.try_copy_from_slice(b"ba"),
-  ///     Err(LengthMismatch { expected: 3, found: 2 })
+  ///     Err(LengthMismatch::new(3, 2))
   /// );
   /// assert_eq!(slice.try_copy_from_slice(b"bar"), Ok(()));
   ///
@@ -255,10 +255,7 @@ impl UninitSlice {
   pub fn try_copy_from_slice(&mut self, src: &[u8]) -> Result<(), LengthMismatch> {
     let expected = self.len();
     if src.len() != expected {
-      return Err(LengthMismatch {
-        expected,
-        found: src.len(),
-      });
+      return Err(LengthMismatch::new(expected, src.len()));
     }
     self.copy_from_slice(src);
     Ok(())

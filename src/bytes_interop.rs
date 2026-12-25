@@ -777,10 +777,7 @@ unsafe impl BufMut for bytes::BytesMut {
     // may be smaller than `remaining_mut()`, so check the current spare capacity first.
     let available = self.spare_capacity_mut().len();
     if cnt > available {
-      return Err(TryPutError {
-        requested: cnt,
-        available,
-      });
+      return Err(TryPutError::new(cnt, available));
     }
     // SAFETY: The caller initialized the next `cnt` bytes of `chunk_mut()`, and `cnt <= available`
     // matches `bytes::BytesMut::advance_mut`'s bound.
@@ -818,10 +815,7 @@ unsafe impl BufMut for bytes::BytesMut {
       || requested == usize::MAX
       || (requested != 0 && src.chunk().is_empty())
     {
-      return Err(TryPutError {
-        requested,
-        available,
-      });
+      return Err(TryPutError::new(requested, available));
     }
     if src.chunk().len() < requested {
       reserve_bytes_mut(self, requested);
@@ -831,20 +825,20 @@ unsafe impl BufMut for bytes::BytesMut {
       let s = src.chunk();
       let cnt = usize::min(s.len(), left);
       if cnt == 0 {
-        return Err(TryPutError {
-          requested: src.remaining(),
-          available: <Self as BufMut>::remaining_mut(self),
-        });
+        return Err(TryPutError::new(
+          src.remaining(),
+          <Self as BufMut>::remaining_mut(self),
+        ));
       }
       reserve_bytes_mut(self, cnt);
       self.extend_from_slice(&s[..cnt]);
       src.advance(cnt);
       left -= cnt;
       if src.remaining() != left {
-        return Err(TryPutError {
-          requested: src.remaining(),
-          available: <Self as BufMut>::remaining_mut(self),
-        });
+        return Err(TryPutError::new(
+          src.remaining(),
+          <Self as BufMut>::remaining_mut(self),
+        ));
       }
     }
     Ok(())

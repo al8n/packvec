@@ -1158,22 +1158,10 @@ fn try_advance_mut_refuses_where_advance_mut_panics() {
   // SAFETY: Every byte of a `&mut [u8]` is initialized, and a call that passes the chunk is
   // refused before it exposes a byte.
   unsafe {
-    assert_eq!(
-      slice.try_advance_mut(5),
-      Err(TryPutError {
-        requested: 5,
-        available: 4,
-      })
-    );
+    assert_eq!(slice.try_advance_mut(5), Err(TryPutError::new(5, 4)));
     assert_eq!(slice.try_advance_mut(3), Ok(()));
     let forwarded: &mut dyn BufMut = &mut slice;
-    assert_eq!(
-      forwarded.try_advance_mut(2),
-      Err(TryPutError {
-        requested: 2,
-        available: 1,
-      })
-    );
+    assert_eq!(forwarded.try_advance_mut(2), Err(TryPutError::new(2, 1)));
   }
   assert_eq!(slice.remaining_mut(), 1);
   assert_eq!(&dst[..3], b"abc");
@@ -1188,10 +1176,7 @@ fn try_advance_mut_refuses_where_advance_mut_panics() {
   unsafe {
     assert_eq!(
       buffer.try_advance_mut(len + 1),
-      Err(TryPutError {
-        requested: len + 1,
-        available: len,
-      })
+      Err(TryPutError::new(len + 1, len))
     );
     assert_eq!(buffer.try_advance_mut(len), Ok(()));
   }
@@ -1207,10 +1192,7 @@ fn try_advance_mut_refuses_where_advance_mut_panics() {
     unsafe {
       assert_eq!(
         std_vec.try_advance_mut(len + 1),
-        Err(TryPutError {
-          requested: len + 1,
-          available: len,
-        })
+        Err(TryPutError::new(len + 1, len))
       );
       assert_eq!(std_vec.try_advance_mut(len), Ok(()));
     }
@@ -1223,21 +1205,9 @@ fn try_advance_mut_refuses_where_advance_mut_panics() {
   // SAFETY: Every byte of a `&mut [u8]` is initialized, and a call that passes the chunk is
   // refused before it exposes a byte.
   unsafe {
-    assert_eq!(
-      limit.try_advance_mut(4),
-      Err(TryPutError {
-        requested: 4,
-        available: 3,
-      })
-    );
+    assert_eq!(limit.try_advance_mut(4), Err(TryPutError::new(4, 3)));
     assert_eq!(limit.try_advance_mut(3), Ok(()));
-    assert_eq!(
-      limit.try_advance_mut(1),
-      Err(TryPutError {
-        requested: 1,
-        available: 0,
-      })
-    );
+    assert_eq!(limit.try_advance_mut(1), Err(TryPutError::new(1, 0)));
   }
   assert_eq!(limit.remaining_mut(), 0);
   assert_eq!(&dst[..3], b"xyz");
@@ -1248,23 +1218,11 @@ fn try_advance_mut_refuses_where_advance_mut_panics() {
   // SAFETY: Every byte of a `&mut [u8]` is initialized, and a call that passes the chunk is
   // refused before it exposes a byte.
   unsafe {
-    assert_eq!(
-      chain.try_advance_mut(6),
-      Err(TryPutError {
-        requested: 6,
-        available: 5,
-      })
-    );
+    assert_eq!(chain.try_advance_mut(6), Err(TryPutError::new(6, 5)));
     assert_eq!(chain.try_advance_mut(1), Ok(()));
     // Across both parts: the last byte of the first, and two of the last.
     assert_eq!(chain.try_advance_mut(3), Ok(()));
-    assert_eq!(
-      chain.try_advance_mut(2),
-      Err(TryPutError {
-        requested: 2,
-        available: 1,
-      })
-    );
+    assert_eq!(chain.try_advance_mut(2), Err(TryPutError::new(2, 1)));
     assert_eq!(chain.try_advance_mut(1), Ok(()));
   }
   assert_eq!(chain.remaining_mut(), 0);
@@ -1349,10 +1307,7 @@ fn put_refuses_a_saturated_source_before_it_writes() {
   };
   assert_eq!(
     sink.try_put(saturated()),
-    Err(TryPutError {
-      requested: usize::MAX,
-      available: usize::MAX,
-    })
+    Err(TryPutError::new(usize::MAX, usize::MAX))
   );
   assert_eq!(
     panic_message(|| sink.put(saturated())),
@@ -1374,13 +1329,7 @@ fn put_refuses_a_saturated_source_before_it_writes() {
 #[test]
 fn put_stops_where_the_copy_makes_no_progress() {
   let mut dst = [0_u8; 8];
-  assert_eq!(
-    (&mut dst[..]).try_put(Stuck),
-    Err(TryPutError {
-      requested: 3,
-      available: 8,
-    })
-  );
+  assert_eq!((&mut dst[..]).try_put(Stuck), Err(TryPutError::new(3, 8)));
   assert_eq!(
     panic_message(|| (&mut dst[..]).put(Stuck)),
     "advance out of bounds: the len is 8 but advancing by 3"
@@ -1388,13 +1337,7 @@ fn put_stops_where_the_copy_makes_no_progress() {
 
   let mut buffer = BytesMutN::<24>::new();
   let available = buffer.remaining_mut();
-  assert_eq!(
-    buffer.try_put(Stuck),
-    Err(TryPutError {
-      requested: 3,
-      available,
-    })
-  );
+  assert_eq!(buffer.try_put(Stuck), Err(TryPutError::new(3, available)));
   assert_eq!(
     panic_message(|| buffer.put(Stuck)),
     format!("advance out of bounds: the len is {available} but advancing by 3")
@@ -1405,13 +1348,7 @@ fn put_stops_where_the_copy_makes_no_progress() {
   {
     let mut vec: Vec<u8> = Vec::new();
     let available = vec.remaining_mut();
-    assert_eq!(
-      vec.try_put(Stuck),
-      Err(TryPutError {
-        requested: 3,
-        available,
-      })
-    );
+    assert_eq!(vec.try_put(Stuck), Err(TryPutError::new(3, available)));
     assert_eq!(
       panic_message(|| vec.put(Stuck)),
       format!("advance out of bounds: the len is {available} but advancing by 3")
@@ -1442,13 +1379,7 @@ impl Buf for Stall {
 // `try_put`.
 fn check_stall<S: InlineSize>(mut buffer: VecMut<u8, S>) {
   let room = buffer.remaining_mut();
-  assert_eq!(
-    buffer.try_put(Stall),
-    Err(TryPutError {
-      requested: 1,
-      available: room - 1,
-    })
-  );
+  assert_eq!(buffer.try_put(Stall), Err(TryPutError::new(1, room - 1)));
   assert_eq!(buffer, *b"x");
   buffer.clear();
   assert_eq!(
@@ -1466,13 +1397,7 @@ fn put_stops_on_a_stalled_source() {
   // The default copy.
   let mut dst = [0_u8; 4];
   let mut slice = &mut dst[..];
-  assert_eq!(
-    slice.try_put(Stall),
-    Err(TryPutError {
-      requested: 1,
-      available: 3,
-    })
-  );
+  assert_eq!(slice.try_put(Stall), Err(TryPutError::new(1, 3)));
   assert_eq!(slice.remaining_mut(), 3);
   assert_eq!(dst[0], b'x');
   let mut dst = [0_u8; 4];
@@ -1492,13 +1417,7 @@ fn put_stops_on_a_stalled_source() {
 
     let mut vec: Vec<u8> = Vec::new();
     let room = isize::MAX as usize;
-    assert_eq!(
-      vec.try_put(Stall),
-      Err(TryPutError {
-        requested: 1,
-        available: room - 1,
-      })
-    );
+    assert_eq!(vec.try_put(Stall), Err(TryPutError::new(1, room - 1)));
     assert_eq!(vec, b"x");
     let mut vec: Vec<u8> = Vec::new();
     assert_eq!(
@@ -1536,10 +1455,7 @@ impl Buf for Silent {
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[test]
 fn put_refuses_an_empty_first_chunk_before_it_reserves() {
-  let refused = Err(TryPutError {
-    requested: 1000,
-    available: isize::MAX as usize,
-  });
+  let refused = Err(TryPutError::new(1000, isize::MAX as usize));
 
   let mut vec: Vec<u8> = Vec::new();
   assert_eq!(vec.try_put(Silent), refused);
@@ -1617,34 +1533,10 @@ fn check_bounded<S: InlineSize>(mut buffer: VecMut<u8, S>) {
   assert_eq!(buffer.chunk_mut().len(), 0);
 
   let before = buffer.clone();
-  assert_eq!(
-    buffer.try_put_u8(b'y'),
-    Err(TryPutError {
-      requested: 1,
-      available: 0,
-    })
-  );
-  assert_eq!(
-    buffer.try_put_slice(b"yz"),
-    Err(TryPutError {
-      requested: 2,
-      available: 0,
-    })
-  );
-  assert_eq!(
-    buffer.try_put_bytes(b'y', 1),
-    Err(TryPutError {
-      requested: 1,
-      available: 0,
-    })
-  );
-  assert_eq!(
-    buffer.try_put(&b"y"[..]),
-    Err(TryPutError {
-      requested: 1,
-      available: 0,
-    })
-  );
+  assert_eq!(buffer.try_put_u8(b'y'), Err(TryPutError::new(1, 0)));
+  assert_eq!(buffer.try_put_slice(b"yz"), Err(TryPutError::new(2, 0)));
+  assert_eq!(buffer.try_put_bytes(b'y', 1), Err(TryPutError::new(1, 0)));
+  assert_eq!(buffer.try_put(&b"y"[..]), Err(TryPutError::new(1, 0)));
   assert_eq!(buffer, before);
   assert_eq!(
     panic_message(|| buffer.put_u8(b'y')),
@@ -1741,13 +1633,7 @@ fn check_bounded_split<S: InlineSize>(make: impl Fn() -> VecMut<u8, S>) {
   front.put_bytes(b'f', storage - 3);
   assert_eq!(&front[..3], &source[..3]);
   assert!(front[3..].iter().all(|&byte| byte == b'f'));
-  assert_eq!(
-    front.try_put_u8(0),
-    Err(TryPutError {
-      requested: 1,
-      available: 0,
-    })
-  );
+  assert_eq!(front.try_put_u8(0), Err(TryPutError::new(1, 0)));
 }
 
 #[test]
@@ -1932,13 +1818,7 @@ fn putter_twins_err_exactly_where_the_putters_panic() {
           assert_eq!(fallible.remaining_mut(), room - size);
           assert_eq!(got, expected);
         } else {
-          assert_eq!(
-            fallible.$try_put($value),
-            Err(TryPutError {
-              requested: size,
-              available: room,
-            })
-          );
+          assert_eq!(fallible.$try_put($value), Err(TryPutError::new(size, room)));
           assert_eq!(fallible.remaining_mut(), room);
           let message = panic_message(|| panicking.$put($value));
           assert_eq!(
@@ -2001,10 +1881,7 @@ fn put_bytes_twin_errs_exactly_where_put_bytes_panics() {
       } else {
         assert_eq!(
           fallible.try_put_bytes(b'z', cnt),
-          Err(TryPutError {
-            requested: cnt,
-            available: room,
-          })
+          Err(TryPutError::new(cnt, room))
         );
         let message = panic_message(|| panicking.put_bytes(b'z', cnt));
         assert_eq!(
@@ -2038,9 +1915,9 @@ fn variable_width_putter_twins() {
           if nbytes > 8 {
             assert_eq!(
               fallible.$try_put($value, nbytes),
-              Err(TryPutIntegerError::InvalidLength(InvalidIntegerLength(
-                nbytes
-              )))
+              Err(TryPutIntegerError::InvalidLength(
+                InvalidIntegerLength::new(nbytes)
+              ))
             );
             let message = panic_message(|| panicking.$put($value, nbytes));
             assert_eq!(
@@ -2051,10 +1928,9 @@ fn variable_width_putter_twins() {
           } else if room < nbytes {
             assert_eq!(
               fallible.$try_put($value, nbytes),
-              Err(TryPutIntegerError::NotEnoughSpace(TryPutError {
-                requested: nbytes,
-                available: room,
-              }))
+              Err(TryPutIntegerError::NotEnoughSpace(TryPutError::new(
+                nbytes, room
+              )))
             );
             let message = panic_message(|| panicking.$put($value, nbytes));
             assert_eq!(
@@ -2110,7 +1986,7 @@ fn checked_putters_refuse_values_the_width_cannot_hold() {
   assert_eq!(
     buf.try_put_uint_checked(1, 9),
     Err(TryPutIntegerCheckedError::InvalidLength(
-      InvalidIntegerLength(9)
+      InvalidIntegerLength::new(9)
     ))
   );
   assert_eq!(buf.remaining_mut(), 9);
@@ -2120,10 +1996,9 @@ fn checked_putters_refuse_values_the_width_cannot_hold() {
   assert_eq!(buf.try_put_int_checked_ne(0, 0), Ok(()));
   assert_eq!(
     buf.try_put_uint_checked(u64::MAX, 8),
-    Err(TryPutIntegerCheckedError::NotEnoughSpace(TryPutError {
-      requested: 8,
-      available: 6,
-    }))
+    Err(TryPutIntegerCheckedError::NotEnoughSpace(TryPutError::new(
+      8, 6
+    )))
   );
   assert_eq!(
     buf.try_put_int_checked(i64::MIN, 6),

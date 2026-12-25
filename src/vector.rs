@@ -397,10 +397,7 @@ impl<T, S: InlineSize> Vec<T, S> {
   // The error for a copy of `requested` elements that does not fit.
   #[cold]
   fn copy_error(requested: usize) -> TryPutError {
-    TryPutError {
-      requested,
-      available: Self::copy_limit(),
-    }
+    TryPutError::new(requested, Self::copy_limit())
   }
 
   // The longest input that `copy_from_slice` accepts for this handle.

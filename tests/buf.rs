@@ -256,10 +256,7 @@ macro_rules! buf_tests {
 
       assert_eq!(
         buf.try_copy_to_bytes(len).unwrap_err(),
-        TryCopyToBytesError::Capacity(TryPutError {
-          requested: len,
-          available: Bytes::INLINE_CAPACITY,
-        })
+        TryCopyToBytesError::Capacity(TryPutError::new(len, Bytes::INLINE_CAPACITY))
       );
       assert_eq!(buf.remaining(), 64);
       let message = panic_message(|| {
@@ -811,9 +808,9 @@ fn check_variable_twins<B: Buf>(make: impl Fn(&'static [u8]) -> B) {
           if nbytes > 8 {
             assert_eq!(
               fallible.$try_get(nbytes),
-              Err(TryGetIntegerError::InvalidLength(InvalidIntegerLength(
-                nbytes
-              )))
+              Err(TryGetIntegerError::InvalidLength(
+                InvalidIntegerLength::new(nbytes)
+              ))
             );
             assert_eq!(fallible.remaining(), len);
             let message = panic_message(|| {

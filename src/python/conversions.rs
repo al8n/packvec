@@ -81,13 +81,7 @@ pub(crate) fn extract_vec_u8<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResult<
     }
     #[cfg(not(packvec_atomic))]
     {
-      return Err(
-        TryPutError {
-          requested: inner.len(),
-          available: limit,
-        }
-        .into(),
-      );
+      return Err(TryPutError::new(inner.len(), limit).into());
     }
   }
 
@@ -123,13 +117,7 @@ pub(crate) fn extract_vec_mut_u8<S: WritableSize<u8>>(
   if let Ok(py_bytes) = obj.cast::<RawPyBytes>() {
     let slice = py_bytes.as_bytes();
     if slice.len() > max_len {
-      return Err(
-        TryReserveError::Bounded(TryPutError {
-          requested: slice.len(),
-          available: max_len,
-        })
-        .into(),
-      );
+      return Err(TryReserveError::Bounded(TryPutError::new(slice.len(), max_len)).into());
     }
     return VecMut::<u8, S>::try_copy_from_slice(slice).map_err(Into::into);
   }
@@ -168,13 +156,8 @@ pub(crate) fn extract_utf8_vec<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResul
       }
       let limit = Utf8Vec::<S>::copy_limit();
       let copy = super::bounded_copy_str(s, limit)?;
-      return Utf8Vec::<S>::try_from_string(copy).map_err(|left| {
-        TryPutError {
-          requested: left.len(),
-          available: limit,
-        }
-        .into()
-      });
+      return Utf8Vec::<S>::try_from_string(copy)
+        .map_err(|left| TryPutError::new(left.len(), limit).into());
     }
     #[cfg(not(packvec_atomic))]
     {
@@ -199,23 +182,12 @@ pub(crate) fn extract_utf8_vec<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResul
     #[cfg(packvec_atomic)]
     {
       let copy = super::bounded_copy_str(inner.as_str(), limit)?;
-      return Utf8Vec::<S>::try_from_string(copy).map_err(|left| {
-        TryPutError {
-          requested: left.len(),
-          available: limit,
-        }
-        .into()
-      });
+      return Utf8Vec::<S>::try_from_string(copy)
+        .map_err(|left| TryPutError::new(left.len(), limit).into());
     }
     #[cfg(not(packvec_atomic))]
     {
-      return Err(
-        TryPutError {
-          requested: inner.len(),
-          available: limit,
-        }
-        .into(),
-      );
+      return Err(TryPutError::new(inner.len(), limit).into());
     }
   }
 
@@ -229,23 +201,12 @@ pub(crate) fn extract_utf8_vec<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResul
     #[cfg(packvec_atomic)]
     {
       let copy = super::bounded_copy_str(s, limit)?;
-      return Utf8Vec::<S>::try_from_string(copy).map_err(|left| {
-        TryPutError {
-          requested: left.len(),
-          available: limit,
-        }
-        .into()
-      });
+      return Utf8Vec::<S>::try_from_string(copy)
+        .map_err(|left| TryPutError::new(left.len(), limit).into());
     }
     #[cfg(not(packvec_atomic))]
     {
-      return Err(
-        TryPutError {
-          requested: s.len(),
-          available: limit,
-        }
-        .into(),
-      );
+      return Err(TryPutError::new(s.len(), limit).into());
     }
   }
 
@@ -265,13 +226,7 @@ pub(crate) fn extract_utf8_vec_mut<S: WritableSize<u8>>(
 
   let copy_checked = |s: &str| -> PyResult<Utf8VecMut<S>> {
     if s.len() > max_len {
-      return Err(
-        TryReserveError::Bounded(TryPutError {
-          requested: s.len(),
-          available: max_len,
-        })
-        .into(),
-      );
+      return Err(TryReserveError::Bounded(TryPutError::new(s.len(), max_len)).into());
     }
     Utf8VecMut::<S>::try_copy_from_str(s).map_err(Into::into)
   };
@@ -564,13 +519,7 @@ impl<S: WritableSize<u8>> TryFrom<&Bound<'_, RawPyBytes>> for Utf8VecMut<S> {
       Utf8VecMut::<S>::INLINE_CAPACITY
     };
     if slice.len() > max_len {
-      return Err(
-        TryReserveError::Bounded(TryPutError {
-          requested: slice.len(),
-          available: max_len,
-        })
-        .into(),
-      );
+      return Err(TryReserveError::Bounded(TryPutError::new(slice.len(), max_len)).into());
     }
     let text = crate::utf8::validate_utf8(slice)
       .map_err(|err| PyUnicodeDecodeError::new_err_from_utf8(py, slice, err))?;

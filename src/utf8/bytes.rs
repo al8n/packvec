@@ -1245,13 +1245,7 @@ impl<S: InlineSize> TryFrom<&[u8]> for Utf8Vec<S> {
   fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
     let available = Self::copy_limit();
     if bytes.len() > available {
-      return Err(
-        TryPutError {
-          requested: bytes.len(),
-          available,
-        }
-        .into(),
-      );
+      return Err(TryPutError::new(bytes.len(), available).into());
     }
     let s = super::validate_utf8(bytes)?;
     Ok(Self::try_copy_from_str(s)?)
