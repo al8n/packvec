@@ -631,7 +631,7 @@ pub(crate) fn cast_zerocopy_bytes<T: zerocopy::FromBytes + zerocopy::Immutable>(
 /// | `try_from_vec`, `try_from_shared_vec`, `try_from_boxed_slice` and `try_from_owner_in`, of every handle | [`Unrepresentable`](Self::Unrepresentable) |
 /// | `try_into_mut_in` and `try_into_vec_in`, of the immutable handles | [`Shared`](Self::Shared), [`ReadOnly`](Self::ReadOnly) |
 /// | `try_freeze` and `try_freeze_shared`, of the mutable handles | [`Unrepresentable`](Self::Unrepresentable), and [`Shared`](Self::Shared) for a handle of two words |
-/// | `try_unwrap_into_vec`, of the thin handles | [`Shared`](Self::Shared), and [`Unrepresentable`](Self::Unrepresentable) for an empty handle |
+/// | `try_into_vec`, of the thin handles | [`Shared`](Self::Shared), and [`Unrepresentable`](Self::Unrepresentable) for an empty handle |
 ///
 /// Where two reasons hold, the one that lasts is given: a conversion says
 /// [`Shared`](Self::Shared) only if it can be made once the other handles are gone.

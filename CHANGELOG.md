@@ -33,6 +33,7 @@ bare generic calls to name the alias or budget:
 - Bounded `Vec::copy_from_slice`, `Vec::copy_from_slice_in`, `Utf8Vec::copy_from_str`, and `Utf8Vec::copy_from_str_in` on `S: SharedSize`; smaller budgets (one or two words) and builds without shared ownership now use `try_copy_from_slice` / `try_copy_from_slice_in` / `try_copy_from_str` / `try_copy_from_str_in` (or `try_inline_from_slice` / `try_inline_from_str`).
 - Removed `Utf8VecMut::copy_from_str` and `Utf8VecMut::copy_from_str_in`; use `Utf8VecMut::from(s)` on growable budgets or `Utf8VecMut::try_copy_from_str` / `Utf8VecMut::try_copy_from_str_in`.
 - Removed `ThinVec::empty` and `LocalThinVec::empty`; use `ThinVec::new` and `LocalThinVec::new`.
+- Renamed `ThinVec::try_unwrap_into_vec` and `LocalThinVec::try_unwrap_into_vec` to `try_into_vec`.
 
 ### What is new
 

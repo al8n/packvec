@@ -297,13 +297,13 @@ macro_rules! a_thin_handle {
 
       let handle = $handle::try_from_boxed_slice(values).unwrap();
       let peer = handle.clone();
-      let handle = refused(handle.try_unwrap_into_vec(), Shared);
+      let handle = refused(handle.try_into_vec(), Shared);
       drop(peer);
-      let handle = starved(&book, || handle.try_unwrap_into_vec());
-      assert_eq!(handle.try_unwrap_into_vec().unwrap(), [7; LEN]);
+      let handle = starved(&book, || handle.try_into_vec());
+      assert_eq!(handle.try_into_vec().unwrap(), [7; LEN]);
 
       let empty = $handle::<u8, Ledger>::new_in(book.ledger());
-      let empty = refused(empty.try_unwrap_into_vec(), Unrepresentable);
+      let empty = refused(empty.try_into_vec(), Unrepresentable);
       assert!(empty.is_empty());
 
       book.check();

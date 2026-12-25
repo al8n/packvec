@@ -1233,7 +1233,7 @@ impl<T, A: Allocator> ThinVec<T, A> {
   /// [`Unrepresentable`](crate::ConversionErrorKind::Unrepresentable) if the handle is empty and so has
   /// no allocator to give, and [`AllocError`](crate::ConversionErrorKind::AllocError) if the allocator
   /// refuses the buffer.
-  pub fn try_unwrap_into_vec(self) -> Result<StdVec<T, A>, ConversionError<Self>> {
+  pub fn try_into_vec(self) -> Result<StdVec<T, A>, ConversionError<Self>> {
     let this = ManuallyDrop::new(self);
     // SAFETY: `ThinVec` initializes heap blocks with `Header<AtomicUsize, A>`, and `this` owns one
     // strong reference. It was passed by value, so nothing else refers to it or borrows from it.
@@ -1251,7 +1251,7 @@ impl<T, A: Allocator> ThinVec<T, A> {
   /// allocators need not be of one type.
   ///
   /// Every element is cloned, also when this handle is the only one:
-  /// [`Self::try_unwrap_into_vec`] moves them instead. An empty handle allocates nothing.
+  /// [`Self::try_into_vec`] moves them instead. An empty handle allocates nothing.
   ///
   /// # Panics
   ///
@@ -1708,7 +1708,7 @@ impl<T, A: Allocator> LocalThinVec<T, A> {
   /// [`Unrepresentable`](crate::ConversionErrorKind::Unrepresentable) if the handle is empty and so has
   /// no allocator to give, and [`AllocError`](crate::ConversionErrorKind::AllocError) if the allocator
   /// refuses the buffer.
-  pub fn try_unwrap_into_vec(self) -> Result<StdVec<T, A>, ConversionError<Self>> {
+  pub fn try_into_vec(self) -> Result<StdVec<T, A>, ConversionError<Self>> {
     let this = ManuallyDrop::new(self);
     // SAFETY: `LocalThinVec` initializes heap blocks with `Header<Cell<usize>, A>`, and `this` owns
     // one strong reference. It was passed by value, so nothing else refers to it or borrows from
@@ -1726,7 +1726,7 @@ impl<T, A: Allocator> LocalThinVec<T, A> {
   /// allocators need not be of one type.
   ///
   /// Every element is cloned, also when this handle is the only one:
-  /// [`Self::try_unwrap_into_vec`] moves them instead. An empty handle allocates nothing.
+  /// [`Self::try_into_vec`] moves them instead. An empty handle allocates nothing.
   ///
   /// # Panics
   ///

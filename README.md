@@ -294,10 +294,10 @@ non-empty handle keeps its count, length and elements in one allocation, for any
 element type. `ThinVec` needs shared ownership; `LocalThinVec` needs only `alloc`
 or `std` and uses a non-atomic count.
 
-Two methods lead back into a `std::vec::Vec`. `try_unwrap_into_vec` moves the elements of a handle that
+Two methods lead back into a `std::vec::Vec`. `try_into_vec` moves the elements of a handle that
 is the only one into a new buffer from its own allocator. `into_vec_in(alloc)` clones them into a
 buffer from `alloc`, an allocator of any type. Each is one allocation, since the elements share their
-block with the count. An empty handle has no allocator to give, so `try_unwrap_into_vec` returns it
+block with the count. An empty handle has no allocator to give, so `try_into_vec` returns it
 unchanged: `into_vec_in` is the form for a handle that may be empty.
 
 ```rust,ignore

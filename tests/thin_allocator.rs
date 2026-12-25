@@ -1931,7 +1931,7 @@ mod atomic_tests {
         });
       }
       loop {
-        match handle.try_unwrap_into_vec() {
+        match handle.try_into_vec() {
           Ok(values) => break values,
           Err(shared) => {
             handle = shared.into_value();
@@ -1976,7 +1976,7 @@ macro_rules! into_vectors {
         assert_zero_global_allocs(|| {
           let thin = $handle::from_exact_iter_in([Counted(&drops, 1), Counted(&drops, 2)], alloc);
           let peer = thin.clone();
-          let error = thin.try_unwrap_into_vec().unwrap_err();
+          let error = thin.try_into_vec().unwrap_err();
           assert_eq!(error.kind(), ConversionErrorKind::Shared);
           let thin = error.into_value();
           assert_eq!(thin.strong_count(), 2);
@@ -1985,7 +1985,7 @@ macro_rules! into_vectors {
           drop(peer);
           assert_eq!(stats.total_allocs(), 1);
 
-          let values = thin.try_unwrap_into_vec().unwrap();
+          let values = thin.try_into_vec().unwrap();
           assert_eq!(stats.total_allocs(), 2);
           assert_eq!(values.allocator().id(), 42);
           assert!(values.iter().map(|value| value.1).eq([1, 2]));
@@ -1998,7 +1998,7 @@ macro_rules! into_vectors {
         stats.assert_clean();
 
         let empty = $handle::<u32, _>::new_in(CountingAlloc::with_stats(&stats, 43));
-        let error = empty.try_unwrap_into_vec().unwrap_err();
+        let error = empty.try_into_vec().unwrap_err();
         assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
         assert!(error.into_value().is_empty());
         stats.assert_clean();
@@ -2014,7 +2014,7 @@ macro_rules! into_vectors {
           FailAfterNAlloc::with_state(&state),
         );
         let data = thin.as_slice().as_ptr();
-        let error = thin.try_unwrap_into_vec().unwrap_err();
+        let error = thin.try_into_vec().unwrap_err();
         assert_eq!(error.kind(), ConversionErrorKind::AllocError);
         let thin = error.into_value();
         assert_eq!(thin.strong_count(), 1);
@@ -2022,7 +2022,7 @@ macro_rules! into_vectors {
         assert!(thin.iter().map(|value| value.1).eq(0..3));
         assert_eq!(drops.load(Ordering::SeqCst), 0);
 
-        let values = thin.try_unwrap_into_vec().unwrap();
+        let values = thin.try_into_vec().unwrap();
         assert!(values.iter().map(|value| value.1).eq(0..3));
         drop(values);
         assert_eq!(drops.load(Ordering::SeqCst), 3);
@@ -2043,7 +2043,7 @@ macro_rules! into_vectors {
           }
         }
         let units = $handle::from_exact_iter_in((0..4).map(|_| Unit), alloc(1));
-        let units = units.try_unwrap_into_vec().unwrap();
+        let units = units.try_into_vec().unwrap();
         assert_eq!((units.len(), units.allocator().tag), (4, 1));
         assert_eq!(stats.total_allocs(), 1);
         assert_eq!(UNIT_DROPS.load(Ordering::SeqCst), 0);
@@ -2052,16 +2052,16 @@ macro_rules! into_vectors {
         stats.assert_clean();
 
         let wide = $handle::from_slice_in(&[Aligned128(11), Aligned128(22)], alloc(2));
-        let wide = wide.try_unwrap_into_vec().unwrap();
+        let wide = wide.try_into_vec().unwrap();
         assert!(wide.as_ptr().addr().is_multiple_of(128));
         assert_eq!(wide.as_slice(), &[Aligned128(11), Aligned128(22)]);
         drop(wide);
 
         let aligned_units = $handle::from_slice_in(&[AlignedZst; 5], alloc(3));
-        assert_eq!(aligned_units.try_unwrap_into_vec().unwrap().len(), 5);
+        assert_eq!(aligned_units.try_into_vec().unwrap().len(), 5);
 
         let of_unit_allocator = $handle::from_slice_in(&[7u8, 8], AlignedZstAlloc);
-        assert_eq!(of_unit_allocator.try_unwrap_into_vec().unwrap(), [7, 8]);
+        assert_eq!(of_unit_allocator.try_into_vec().unwrap(), [7, 8]);
         stats.assert_clean();
       }
 
@@ -2071,7 +2071,7 @@ macro_rules! into_vectors {
         let stats = CountingStats::new();
         let mut arena = NoCloneAlloc::with_stats(&stats, 0x5);
         let thin = $handle::from_slice_in(&[1u32, 2, 3], &mut arena);
-        let values = thin.try_unwrap_into_vec().unwrap();
+        let values = thin.try_into_vec().unwrap();
         assert_eq!(values, [1, 2, 3]);
         assert_eq!(values.allocator().tag(), 0x5);
         drop(values);
@@ -2079,7 +2079,7 @@ macro_rules! into_vectors {
 
         let boxed = Box::new(NoCloneAlloc::with_stats(&stats, 0x6));
         let thin = $handle::from_slice_in(&[4u32, 5, 6], boxed);
-        let values = thin.try_unwrap_into_vec().unwrap();
+        let values = thin.try_into_vec().unwrap();
         assert_eq!(values, [4, 5, 6]);
         assert_eq!(values.allocator().tag(), 0x6);
         drop(values);
