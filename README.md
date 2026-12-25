@@ -28,9 +28,14 @@ can also borrow static data or share owned data (a `std::vec::Vec`, `Box<[T]>`,
 `alloc` a `VecMut` can hold a growable vector-backed window.
 
 For a positive [`typenum`](https://docs.rs/typenum) size `S`, the handle is exactly `S` bytes, cursor
-included, and so is its `Option`. The default is four machine words, the size
+included, and so is its `Option`. A `VecMut` holds its allocator beside them, which takes no room
+unless it has a size; a `Vec` leaves it in its heap block. The default is four machine words, the size
 of `bytes::Bytes` (16 bytes on 32-bit targets, 32 on 64-bit). `U0` keeps that
 size and disables inline elements. The inline operations need only `core`.
+
+Every handle takes a caller's allocator as its last parameter, `A`. With the default one, `Global`,
+nothing is different, and no code has to name it. [Allocators](#allocators) says what to know with
+any other.
 
 This is a good fit when most sequences are small and cloned or sliced often —
 tokens, keys, field names, protocol headers — and allocation pressure matters.
@@ -39,7 +44,7 @@ tokens, keys, field names, protocol headers — and allocation pressure matters.
 
 ```toml
 [dependencies]
-packvec = "0.1"
+packvec = "0.2"
 ```
 
 ## Quick start
@@ -71,7 +76,9 @@ assert_eq!(Bytes::from("hello"), frozen);
 
 `Buf` and `BufMut` (root and `buf` module) are the traits of `bytes`, with a
 `try_*` twin for each method that can panic. `Vec<u8>` reads from its cursor
-and `VecMut<u8>` writes after its elements.
+and `VecMut<u8>` writes after its elements, over every allocator. `copy_to_bytes`
+and `put` move storage without a copy only between handles of the default
+allocator; `split_to`, `freeze` and `unsplit` do it over any.
 
 ```rust
 use packvec::{Buf, BufMut, BytesMut};
@@ -90,12 +97,12 @@ assert_eq!(frame.remaining(), 4);
 
 | Type | Storage | Mutable | Purpose |
 | --- | --- | :---: | --- |
-| `Vec<T, S>` / `VecN<T, N>` | Inline, static, or shared heap | No | Immutable shared view |
-| `VecMut<T, S>` / `VecMutN<T, N>` | Inline, then a growable vector window | Yes | Mutable buffer |
-| `Bytes` / `BytesMut` (`BytesN`, `BytesMutN`) | The `u8` aliases at the default budget | No / Yes | `bytes` look-alikes |
-| `Utf8Vec<S>` / `Utf8VecMut<S>` | UTF-8 wrappers over the byte handles | No / Yes | `Utf8Bytes`, `Utf8BytesMut` (`Utf8BytesN`, `Utf8BytesMutN`) |
-| `LocalVec<T, S>` / `LocalVecN<T, N>` | `Rc`-backed or single-threaded owner | No | Thread-local shared view (`alloc`/`std`) |
-| `ThinVec<T>` / `LocalThinVec<T>` | One word, reference-counted | No | Thin shared slice |
+| `Vec<T, S, A>` / `VecN<T, N, A>` | Inline, static, or shared heap | No | Immutable shared view |
+| `VecMut<T, S, A>` / `VecMutN<T, N, A>` | Inline, then a growable vector window | Yes | Mutable buffer |
+| `Bytes<A>` / `BytesMut<A>` (`BytesN`, `BytesMutN`) | The `u8` aliases at the default budget | No / Yes | `bytes` look-alikes |
+| `Utf8Vec<S, A>` / `Utf8VecMut<S, A>` | UTF-8 wrappers over the byte handles | No / Yes | `Utf8Bytes`, `Utf8BytesMut` (`Utf8BytesN`, `Utf8BytesMutN`) |
+| `LocalVec<T, S, A>` / `LocalVecN<T, N, A>` | `Rc`, vector or single-threaded owner | No | Thread-local shared view (`alloc`/`std`) |
+| `ThinVec<T, A>` / `LocalThinVec<T, A>` | One word, reference-counted | No | Thin shared slice |
 
 `error` holds the errors of the `try_*` operations. Static constructors, `len`
 and `is_empty` are `const`.
@@ -121,6 +128,11 @@ byte. Generic code uses `S: InlineSize` (`S::USIZE`, `S::HANDLE_BYTES`),
 `S: WritableSize<T>` for mutable constructors (positive sizes need `T: Copy`,
 `U0` accepts any `T`), or `AssocInlineSize` to go from a `const N: usize` to its
 type-level size.
+
+A handle of budget `U0`, `Vec`, `Utf8Vec` and `VecMut` alike, never holds elements in itself, whatever
+is done with it. With shared ownership, heap elements stay where they are under `clone` of an immutable
+handle, `slice`, `split_off`, `split_to` and `freeze`. That is the budget for code that gives their
+address away, such as a driver of `io_uring` or of a device.
 
 `S: SharedSize` bounds code to the budgets on which `copy_from_slice` and `copy_from_str` never
 run out of capacity: `U0` and every budget of three words or more, where shared ownership is
@@ -188,13 +200,14 @@ impl InlineSize for CustomSize {}
   convert back; the first clone or range allocates a reference-counted owner.
   `try_from_shared_vec` always shares, for any `T: Send + Sync`.
 - `try_from_boxed_slice` and `try_from_arc` (also `TryFrom`) adopt a `Box<[T]>` or
-  an `Arc<[T]>`; a failed conversion returns the original owner. `from_owner` and
+  an `Arc<[T]>`; a failed conversion returns the original owner, that of a vector or a box in a
+  `ConversionError` that says why. `from_owner` and
   `try_from_owner` keep an `AsRef<[T]> + Send + 'static` owner such as
   `memmap2::Mmap` alive. With `bytemuck` or `zerocopy`, `try_from_bytemuck_owner`
   and `try_from_zerocopy_owner` reinterpret a byte owner and return a
   `ByteOwnerError` that hands it back.
-- `LocalVec<T>` is the single-threaded form: it adopts an `Rc<[T]>` or any
-  `AsRef<[T]> + 'static` owner with no `Send` or `Sync` bound, needs only
+- `LocalVec<T>` is the single-threaded form: it adopts an `Rc<[T]>`, a
+  `std::vec::Vec<T>` or any `AsRef<[T]> + 'static` owner with no `Send` or `Sync` bound, needs only
   `alloc` or `std` (no atomics), and `try_into_original_rc` recovers the `Rc`.
 - `is_unique` reports whether the window can become mutable without copying;
   `try_into_mut` returns the handle when it is shared, static or custom-owned;
@@ -253,7 +266,7 @@ bounded by its inline capacity, and `try_from_slice` never spills.
 - `try_unsplit` rejoins adjacent shared windows without moving elements and
   returns the other window on failure; `unsplit` may move elements and grow.
 - `try_freeze` turns a window into a `Vec` without copying and returns the
-  original on failure; `freeze` panics instead. `try_freeze_shared` accepts any
+  original in a `ConversionError`; `freeze` panics instead. `try_freeze_shared` accepts any
   `Send + Sync` element at any budget. `into_vec` reuses a unique allocation.
 
 ```rust,ignore
@@ -275,6 +288,12 @@ non-empty handle keeps its count, length and elements in one allocation, for any
 element type. `ThinVec` needs shared ownership; `LocalThinVec` needs only `alloc`
 or `std` and uses a non-atomic count.
 
+Two methods lead back into a `std::vec::Vec`. `try_unwrap_into_vec` moves the elements of a handle that
+is the only one into a new buffer from its own allocator. `into_vec_in(alloc)` clones them into a
+buffer from `alloc`, an allocator of any type. Each is one allocation, since the elements share their
+block with the count. An empty handle has no allocator to give, so `try_unwrap_into_vec` returns it
+unchanged: `into_vec_in` is the form for a handle that may be empty.
+
 ```rust,ignore
 use packvec::ThinVec;
 
@@ -287,6 +306,78 @@ let peer = values.clone();
 assert_eq!(values.strong_count(), 2);
 assert_eq!(peer.as_slice(), ["one", "two"]);
 ```
+
+## Allocators
+
+An allocator is a `core::alloc::Allocator`, which the crate re-exports with `AllocError` and, with
+`alloc` or `std`, `Global`. Most often it is a reference to an arena.
+
+| Handle | Size, for any `A` | Where the allocator is |
+| --- | --- | --- |
+| `ThinVec`, `LocalThinVec` | one word | in the heap block |
+| `Vec`, `Utf8Vec`, `LocalVec` | `S` bytes | in the heap block |
+| `VecMut`, `Utf8VecMut` | `S` bytes and `A` | in the handle |
+
+```rust,ignore
+use packvec::{Buf, BufMut, Bytes, BytesMut};
+
+// `arena` is any allocator: `&arena` is one too.
+let mut buffer = BytesMut::new_in(&arena);
+buffer.put_slice(&message);
+
+// A frame in the arena, which `split_to` and `freeze` move and do not copy.
+let mut head = buffer.split_to(64).freeze();
+let name = head.slice(4..20);
+
+// A frame that outlives the arena: a copy, in a `Bytes` of the default allocator.
+let kept: Bytes = head.copy_to_bytes(40);
+```
+
+What to know with an allocator of your own:
+
+- An immutable handle that is inline, static or empty has no block, and so no allocator: `allocator()`
+  is an `Option`. A conversion of such a handle takes one, as `try_into_mut_in(alloc)` does.
+- A `try_*_in` that fails drops the allocator it was given. Pass `&arena` to keep the arena.
+- Freezing a short buffer, whose elements are inline, drops the arena that the buffer owns.
+- `Vec::try_from_vec` keeps an exact-capacity vector without a block if its allocator has no size and
+  no destructor. Its first clone, slice or split allocates one, and ends the process if that is
+  refused. A handle that `copy_from_slice_in` or `from_owner_in` made has its block already, and so has
+  one of three words or more that a buffer froze into.
+- Splitting a buffer clones its allocator. The memory that the halves share stays with the original.
+- An immutable handle over an allocator that is not both `Send` and `Sync` stays on its thread, and
+  works there from `new_in` to `freeze` and back. A buffer goes where its allocator may go.
+- `ThinVec::into_vec_in(alloc)` always clones into `alloc`. `Vec::into_vec_in(alloc)` takes the block
+  of a handle that is alone, with its own allocator, and drops `alloc`.
+
+`Buf` and `BufMut` hand frames over as handles of the default allocator, which may free only its own
+blocks. So the same call can be free with one allocator and a copy with another:
+
+| Call | Default allocator | Any other |
+| --- | --- | --- |
+| `copy_to_bytes`, from a `'static` slice | no copy | no copy |
+| `copy_to_bytes`, from a heap block | no copy, but for a short frame of a buffer and any of a two-word one | a copy |
+| `put` of a long frame into an empty buffer | no copy, where the source can give its storage up | a copy |
+| `bytes::Bytes::from(handle)`, from a heap block | no copy | no copy, for `A: Send + Sync + 'static` |
+
+`split_to(len)` of a `Vec` copies no block with any allocator, nor does `split_to(len).freeze()` of a
+buffer of three words or more with any that can be cloned. The docs of each method have the exact
+terms.
+
+What happens when memory is refused is in the return type of a `try_*` method:
+
+| It returns | When memory is refused |
+| --- | --- |
+| `TryReserveError`, `ByteEditError`, `Utf8EditError`, `Utf8FormatError` or `ByteOwnerError`, as the `try_*_in` constructors do that copy or make room, `try_reserve`, and the `try_*` methods that add elements | the error says `AllocError` |
+| `ConversionError`, as the conversions do that work for every allocator, such as `try_from_vec`, `try_freeze` and `try_into_mut_in` | the value comes back as it was, in an error of the kind `AllocError` |
+| any other error, as `try_split_off` and `try_split_to` of a buffer do, `try_copy_from_slice` of a `Vec`, the plain conversions of the default allocator, and the `try_*` methods of `BufMut` | the process ends, as in `std`, and as in every method without `try_` |
+
+`ConversionError::kind` tells the other reasons too: `Unrepresentable`, `Shared` by other handles, or
+`ReadOnly` storage.
+
+To write without that risk, ask first with `try_reserve(n)`: no write of up to `n` elements after it
+asks for memory. `limit(n)` keeps code that is generic over `BufMut` within them. To split without it,
+freeze the buffer once and split the handle: at three words or more its parts share one block and ask
+for nothing.
 
 ## Features and MSRV
 
@@ -317,6 +408,7 @@ own dependency, and the tiers forward to its `std`/`alloc` weakly.
 | `async-graphql` | GraphQL scalars; links `std` and `bytes` |
 | `simdutf8` | SIMD UTF-8 validation; `std` adds runtime CPU detection |
 | `vitrina` | `vitrina` `Viewable` and `ViewableMut` impls for every handle type, and `Layer` and `Nested` for the vector handles |
+| `cower` | `cower::Cow` policies: `Packed` owns an immutable handle (cheap clones), `PackedMut` a mutable one (edits in place) |
 
 With `extra-platforms`, `try_from_arc` takes `alloc::sync::Arc` where native
 atomics exist and `portable_atomic_util::Arc` elsewhere. On a target without native
@@ -324,14 +416,19 @@ CAS the application must configure a `portable-atomic` backend, for example
 `features = ["critical-section"]` plus a critical-section provider such as
 `cortex-m`'s `critical-section-single-core` on a single-core part.
 
-Rust 1.95 is the MSRV.
+Rust 1.100 is the MSRV.
 
 ## Integrations
 
 Byte handles (`Vec<u8, S>`, `VecMut<u8, S>`, `LocalVec<u8, S>`) support every
-budget and follow smol-bytes. A `LocalVec` holds only an `Rc`, so one of one or
+budget and follow smol-bytes. A `LocalVec` holds nothing inline, so one of one or
 two words has no value to deserialize or generate, and no schema. A refused
-allocation aborts, as in `std`.
+allocation aborts, as in `std`, but in Python and JavaScript, where it is an error.
+
+What only reads a handle works over every allocator: `Serialize`, `BorshSerialize`, `vitrina`'s traits,
+`bytes::Buf` and `bytes::BufMut`, the conversions into `Uint8Array`, `JsString` and `JsValue`, and
+those into `bytes::Bytes`. What makes a handle is on the default allocator: deserializing, generators,
+schemas, `sqlx`, `async-graphql`, `cower` and the Python conversions.
 
 - **`serde`**: a byte handle serializes as bytes (a sequence of numbers in JSON)
   and deserializes from bytes, a string or a sequence, refusing input past its
@@ -347,9 +444,11 @@ allocation aborts, as in `std`.
   `ByteOwnerError` and `ByteOwnerErrorKind`.
 - **`bytes`**: `Vec<u8, S>` and `VecMut<u8, S>` implement `bytes::Buf`, and
   `VecMut<u8, S>` `bytes::BufMut`; `bytes::Bytes` and `BytesMut` implement
-  `packvec::Buf`/`BufMut`; `TryGetError` converts both ways. `copy_to_bytes`
-  splits static and shared storage without copying. With shared ownership,
-  `From`/`TryFrom` move between `bytes::{Bytes, BytesMut}` and `Bytes`,
+  `packvec::Buf`/`BufMut`; `TryGetError` converts both ways. The traits are there
+  for every allocator. `copy_to_bytes` splits static and shared storage without
+  copying, over the default allocator. `bytes::Bytes::from` a handle copies no
+  heap storage over any allocator that is `Send`, `Sync` and `'static`. With shared
+  ownership, `From`/`TryFrom` move between `bytes::{Bytes, BytesMut}` and `Bytes`,
   `BytesMut`, `Utf8Bytes` and `Utf8BytesMut`: heap storage moves without
   copying, a short value is copied. A round trip nests no owner. Without shared
   ownership use `Bytes::try_copy_from_slice`. `packvec::compat::{BytesBuf,
@@ -396,11 +495,7 @@ allocation aborts, as in `std`.
   `&mut str`. Compatible with `core`-only `no_std` builds; `alloc` and `std`
   forward weakly to `vitrina`. `Vec`, `VecMut`, `LocalVec`, `ThinVec` and
   `LocalThinVec` are `Layer`s of the list kind and `Nested` over their elements,
-  and the UTF-8 handles state no layer. No release up to 0.1.2 has these two
-  traits. A project that takes them from git, with a `[patch.crates-io]` entry
-  pinned by `rev`, must not move `rev` to or past the commit that makes the
-  version 0.2.0: from there the patch no longer matches `0.1`, cargo only warns,
-  and the registry's packvec, without the traits, is built.
+  and the UTF-8 handles state no layer.
 
 ## Development
 

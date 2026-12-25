@@ -9,10 +9,77 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
-- With the `vitrina` feature, `Vec<T, S>`, `VecMut<T, S>`, `ThinVec<T>` and (with `alloc` or `std`)
-  `LocalVec<T, S>` and `LocalThinVec<T>` implement `vitrina::Layer`, of the list kind, and
-  `vitrina::Nested` over their elements, at every budget. The UTF-8 handles state no layer. The
-  feature now asks for `vitrina` 0.1.3.
+## 0.2.0 (2026-12-25)
+
+Every handle takes a caller's `core::alloc::Allocator`. With the default one nothing is different but
+what is listed first.
+
+### What breaks
+
+- The minimum supported Rust version is 1.100, for `core::alloc::Allocator`.
+- Each handle has one more type parameter, the allocator `A`, last and `std::alloc::Global` by default.
+  A signature that names a handle means the same as before. A generic impl or a type that spells out
+  every parameter may have to name it.
+- The `Err` of a conversion that gives its input back is a `ConversionError<V>`: the value as it was, and
+  `kind()`, which says why. **`into_value()` gives what `Err` held.** This is
+  `try_from_vec` of `Vec`, `VecMut` and the thin handles, `try_from_boxed_slice` of `Vec` and the thin
+  handles, `Vec::try_from_shared_vec`, `TryFrom<Box<[T]>>` for `Vec`, and `try_freeze` and
+  `try_freeze_shared` of `VecMut` and `Utf8VecMut`.
+- `try_from_bytemuck_owner` and `try_from_zerocopy_owner` return the new `ByteOwnerErrorKind::AllocError`
+  where refused memory ended the process.
+- `TryCopyToBytesError` is `#[non_exhaustive]`. A `match` that names its two variants needs a `_` arm.
+- With `vitrina`, the constants `VIEWER_MUT` need the type written out:
+  `<Bytes as ConstViewableMut>::VIEWER_MUT`. A bare `Bytes::VIEWER_MUT` no longer infers.
+
+### What is new
+
+- **An allocator for every handle.** An immutable handle keeps it in the heap block, so its size does not
+  change, and one that is inline, static or empty has none. A `VecMut` or `Utf8VecMut` holds it beside its
+  `S` bytes. A block always goes back to the allocator that made it, also after a split. `allocator()`
+  borrows it. Only `clone`, `slice` and the splits of a buffer ask for `A: Clone`. The crate root
+  re-exports `Allocator`, `AllocError` and, with `alloc` or `std`, `Global`.
+  - `Vec`, `Bytes` and their kin: `new_in`, `from_static_in`, `try_from_static_in`, `copy_from_slice_in`,
+    `try_copy_from_slice_in`, `from_owner_in`, `try_from_owner_in`, `try_from_bytemuck_owner_in`,
+    `try_from_zerocopy_owner_in`, `try_into_mut_in`, `into_mut_in`, `try_into_vec_in` and `into_vec_in`.
+  - `VecMut` and its kin: `new_in`, `with_capacity_in`, `try_with_capacity_in`, `try_copy_from_slice_in`,
+    `zeroed_in` and `try_zeroed_in`. `freeze` and its forms work over every allocator. Freezing an inline
+    buffer drops the allocator.
+  - `Utf8Vec` and `Utf8VecMut`: the same forms for strings, such as `copy_from_str_in`.
+  - `LocalVec`: `from_owner_in`, `try_from_owner_in` and the two forms for byte owners.
+  - `ThinVec` and `LocalThinVec`: `new_in`, `from_slice_in`, `from_exact_iter_in`, `from_iter_in` and the
+    `try_` forms of the last three.
+  - `From<std::vec::Vec<T, A>>` and `From<Box<[T], A>>`, and the `try_from_*` forms, keep the allocator of
+    the vector or box.
+- `ConversionErrorKind` has a kind for each reason: `Unrepresentable` where the target cannot hold the
+  value, `Shared` where other handles share the storage, so that it can be tried again when they are gone,
+  `ReadOnly` for a static slice, an `Arc` or a caller's owner, and `AllocError`. Its docs say which
+  conversion can give which.
+- The budget `U0` comes with a promise: a handle of it, immutable or mutable, never holds elements in
+  itself, and heap elements stay where they are while an immutable handle is cloned or sliced, and while
+  either is split or frozen.
+- `LocalVec::try_from_vec` keeps a `std::vec::Vec<T, A>` without copying an element, also one over a
+  borrowed arena, which no `'static` owner can hold.
+- `try_unwrap_into_vec` of the thin handles moves the elements of a handle that is the only one into a
+  vector, and `into_vec_in(alloc)` clones them into one from any allocator.
+- `Buf` and `BufMut` for `Vec`, `VecMut`, `LocalVec`, `std::vec::Vec<u8, A>` and `Box<T, A>`, and
+  `bytes::Buf` and `bytes::BufMut` for `Vec` and `VecMut`, take any allocator. `copy_to_bytes` returns a
+  `Bytes` of the default allocator, so it copies a frame out of a heap block of any other, and `put` takes
+  storage over only between two handles of the default one. The docs of each method name the way that
+  copies nothing. A write that the allocator refuses ends the process, as `bytes` and std do, and
+  `try_reserve` first avoids it.
+- The conversions of `Vec`, `BytesMut`, `Utf8Vec` and `Utf8BytesMut` into `bytes::Bytes` take any allocator
+  that is `Send`, `Sync` and `'static`, and copy no heap storage.
+- What only reads a handle takes any allocator: the comparisons, `Serialize`, `BorshSerialize`, `vitrina`'s
+  traits, and the conversions into `Uint8Array`, `JsString` and `JsValue`.
+- In Python and JavaScript, memory that Rust's allocator refuses in a `freeze`, or in adopting a copy, is a
+  `MemoryError` or a thrown error, where it ended the process.
+- New feature `cower`: two policies of `cower::Cow`. `Packed<S>` owns the immutable handle,
+  `Utf8Vec<S>` for `str` and `Vec<T, S>` for `[T]`, whose clones share. `PackedMut<S>` owns the
+  mutable one, `Utf8VecMut<S>` and `VecMut<T, S>`, which `to_mut` edits in place. Their storage is
+  `PackedRepr`. `into_owned` and `to_mut` exist only at the budgets that hold any length.
+- With `vitrina`, `Vec`, `VecMut`, `ThinVec` and (with `alloc` or `std`) `LocalVec` and `LocalThinVec`
+  implement `vitrina::Layer`, of the list kind, and `vitrina::Nested` over their elements, at every budget.
+  The UTF-8 handles state no layer. The feature asks for `vitrina` 0.1.3.
 
 ## 0.1.2 (2026-12-17)
 
