@@ -13,7 +13,10 @@ use super::{
   py_bytes_repr, py_new_bytes, py_offset, py_raw_str, py_readable_buffer_snapshot_bounded,
   py_result,
 };
-use crate::{Buf, BufMut, Bytes, BytesMut, InvalidIntegerLength, TryPutError, TryReserveError};
+use crate::{
+  Buf, BufMut, Bytes, BytesMut, ConversionErrorKind, InvalidIntegerLength, TryPutError,
+  TryReserveError,
+};
 
 #[derive(Debug)]
 #[pyclass]
@@ -760,21 +763,31 @@ impl PyBytesMut {
   ///     Bytes: The frozen contents.
   ///
   /// Raises:
-  ///     BufferError: If the contents cannot be frozen or copied into a `Bytes`; the buffer is
-  ///         then left as it was.
+  ///     BufferError: If the contents cannot be frozen or copied into a `Bytes`.
+  ///     MemoryError: If the requested allocation cannot be satisfied.
+  ///
+  /// The buffer is then left as it was.
   #[pyo3(name = "freeze")]
   fn py_freeze(&mut self, py: Python<'_>) -> PyResult<Py<PySharedBytes>> {
     py_result(py, || {
       let taken = core::mem::take(&mut self.inner);
       match taken.try_freeze() {
         Ok(frozen) => Ok(PySharedBytes::new(frozen)),
-        Err(unfrozen) => match Bytes::try_copy_from_slice(unfrozen.as_slice()) {
-          Ok(copied) => Ok(PySharedBytes::new(copied)),
-          Err(err) => {
-            self.inner = unfrozen;
-            Err(err.into())
+        // The copy below would ask for more than what was just refused.
+        Err(error) if error.kind() == ConversionErrorKind::AllocError => {
+          self.inner = error.into_value();
+          Err(TryReserveError::AllocError.into())
+        }
+        Err(error) => {
+          let unfrozen = error.into_value();
+          match Bytes::try_copy_from_slice(unfrozen.as_slice()) {
+            Ok(copied) => Ok(PySharedBytes::new(copied)),
+            Err(err) => {
+              self.inner = unfrozen;
+              Err(err.into())
+            }
           }
-        },
+        }
       }
     })
   }

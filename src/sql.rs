@@ -28,10 +28,6 @@
 //!   text handles (`&str`) decode under both protocols.
 //! - **SQLite borrowed value handles:** `SqliteValueRef` marks a value handle as borrowed after
 //!   lending `&[u8]` or `&str`; each column in a row has its own handle and is decoded once.
-//!
-//! ## Minimum Supported Rust Version
-//!
-//! Enabling the `sqlx` feature requires Rust 1.94 (the MSRV of `sqlx` 0.9).
 
 use crate::{InlineSize, Utf8Vec, Utf8VecMut, Vec, VecMut, WritableSize};
 #[cfg(any(feature = "std", feature = "alloc"))]

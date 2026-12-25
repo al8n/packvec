@@ -12,10 +12,8 @@
 //! shrink as a vector of `char`s truncated to the budget's byte limit.
 //!
 //! The feature builds proptest with its `std` feature, and turns on neither `std` nor `alloc` of
-//! this crate. It needs Rust 1.88 under a resolution that ignores `rust-version`, which can take
-//! proptest 1.12; proptest 1.11 is the release that builds at this crate's 1.85, and an MSRV-aware
-//! resolver takes it there. proptest seeds from `getrandom`, which on wasm32-unknown-unknown needs
-//! a backend that the application selects.
+//! this crate. proptest seeds from `getrandom`, which on wasm32-unknown-unknown needs a backend that
+//! the application selects.
 
 // proptest is built with its `std` feature, which links the standard library in every build.
 #[cfg(not(feature = "std"))]
