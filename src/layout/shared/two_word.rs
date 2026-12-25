@@ -1,13 +1,18 @@
-use super::vector::{self, AtomicPtr, VecHeader};
-use super::{HandleWord, InlineSize, Layout, Vec, VecMut, Window};
+use super::vector::{self, AtomicPtr, HeaderPlace, Parts, VecHeader};
+use super::{HandleWord, InlineSize, Layout, OwnedWindow, Reason, Vec, VecMut};
+use crate::{
+  error::{ConversionError, Refusal},
+  layout::mutable::{Prefix, Thaw},
+};
 use core::{
+  alloc::{Allocator, Layout as AllocLayout},
   mem::{ManuallyDrop, MaybeUninit},
   num::NonZeroU8,
   ops::Range,
   ptr, slice,
   sync::atomic::Ordering,
 };
-use std::{boxed::Box, vec::Vec as StdVec};
+use std::vec::Vec as StdVec;
 
 // The last address byte is always nonzero. The low field is the visible
 // length. A full descriptor stores the original pointer's low bit. A window
@@ -21,6 +26,8 @@ const EVEN_FULL: u8 = 0x20;
 const ODD_FULL: u8 = 0x21;
 const SHORT: u8 = 0x80;
 const WINDOW: usize = 3 << (usize::BITS - 2);
+// The tag of `window(0, len)`.
+const WHOLE_WINDOW: u8 = (WINDOW >> super::super::TAG_SHIFT) as u8;
 
 fn start(meta: usize) -> usize {
   if meta & WINDOW != WINDOW {
@@ -101,66 +108,78 @@ impl<T, S: InlineSize> Layout<T, S> {
     layout
   }
 
-  pub(super) fn two_word_vec<const INLINE_EMPTY: bool>(mut values: StdVec<T>) -> Self {
-    let len = values.len();
-    if values.capacity() != len {
-      return Self::two_words(Self::two_word_spare(values), window(0, len));
+  // A vector that is too long, or whose header is refused, comes back as it was.
+  pub(super) fn two_word_vec<const INLINE_EMPTY: bool, A: Allocator>(
+    values: StdVec<T, A>,
+  ) -> Result<Self, ConversionError<StdVec<T, A>>> {
+    let (base, len, capacity, alloc) = vector::take_apart(values);
+    if !vector::keeps_raw::<A>() && capacity == 0 {
+      // There is no memory to keep, so there is no block for the allocator, which is dropped.
+      return Ok(Self::empty_inline());
     }
-    let base = values.as_mut_ptr().cast::<()>();
-    let adjustment = usize::from(base.addr() & 1 == 0);
-    let state = base.wrapping_byte_add(adjustment);
-    let tag = if INLINE_EMPTY && len == 0 {
-      // The fully initialized zero length supplies every inline cursor byte.
-      Self::empty_inline().tag.get()
-    } else if (1..=64).contains(&len) && adjustment != 0 {
-      SHORT + (len - 1) as u8
+    // One compare says that the vector is exact and not too long: its capacity is not below its length,
+    // and so is equal to what the mask leaves of that only where the mask takes nothing away.
+    let (state, tag) = if capacity == (len & MAX_LEN) && vector::keeps_raw::<A>() {
+      core::mem::forget(alloc);
+      let base = base.cast::<()>();
+      let adjustment = usize::from(base.addr() & 1 == 0);
+      let tag = if INLINE_EMPTY && len == 0 {
+        // The fully initialized zero length supplies every inline cursor byte.
+        Self::empty_inline().tag.get()
+      } else if (1..=64).contains(&len) && adjustment != 0 {
+        SHORT + (len - 1) as u8
+      } else {
+        EVEN_FULL | (base.addr() & 1) as u8
+      };
+      (base.wrapping_byte_add(adjustment), tag)
     } else {
-      EVEN_FULL | (base.addr() & 1) as u8
+      // SAFETY: These are the parts of the vector, which nothing else holds.
+      let header = unsafe { vector::place_header::<T, A, MAX_LEN>(base, len, capacity, alloc) }?;
+      (header.cast_mut(), WHOLE_WINDOW)
     };
-    let meta = ((tag as usize) << super::super::TAG_SHIFT) | len;
-    let layout = Self::two_words(state, meta);
-    core::mem::forget(values);
-    layout
+    Ok(Self::two_words(
+      state,
+      ((tag as usize) << super::super::TAG_SHIFT) | len,
+    ))
   }
 
-  // A vector with spare capacity places its header out of line. Inlined into
-  // two_word_vec, the placement kept a second stack copy of the std::vec::Vec, and the
-  // exact path then loaded its pointer and length with one pair load whose
-  // halves came from two different stores. It returns the header pointer
-  // alone: returning the handle sent the exact path's handle through the
-  // call's return slot, a store and a reload, where both paths build it
-  // in registers.
-  #[inline(never)]
-  fn two_word_spare(values: StdVec<T>) -> *mut () {
-    vector::place_header(values).1.cast_mut()
-  }
-
-  fn two_word_header(state: *mut (), meta: usize, strong: usize) -> VecHeader<T> {
+  // The whole vector behind a raw state.
+  fn two_word_parts(state: *mut (), meta: usize) -> Parts<T> {
     let len = meta & MAX_LEN;
-    VecHeader::new(raw_base(state, meta), len, len, strong)
+    Parts::new(raw_base(state, meta), len, len)
   }
 
-  pub(super) fn two_word_unique(&self) -> bool {
+  pub(super) fn two_word_unique<A: Allocator>(&self) -> bool {
     let state = self.two_word_slot().load(Ordering::Acquire);
     // SAFETY: An even pointer identifies the header pinned by this handle.
-    state.addr() & 1 != 0 || unsafe { VecHeader::<T>::strong_count(state) == 1 }
+    state.addr() & 1 != 0 || unsafe { VecHeader::<T, A>::strong_count(state) == 1 }
   }
 
-  pub(super) fn two_word_slice(&self) -> &[T] {
+  pub(super) fn two_word_allocator<A: Allocator>(&self) -> &A {
+    let state = self.two_word_slot().load(Ordering::Acquire);
+    if state.addr() & 1 != 0 {
+      vector::unit_ref()
+    } else {
+      // SAFETY: Acquire observes a fully initialized header, which this handle pins.
+      unsafe { VecHeader::<T, A>::allocator(state) }
+    }
+  }
+
+  pub(super) fn two_word_slice<A: Allocator>(&self) -> &[T] {
     let meta = self.two_word_meta();
     let state = self.two_word_slot().load(Ordering::Acquire);
     let base = if state.addr() & 1 != 0 {
       raw_base(state, meta)
     } else {
       // SAFETY: Acquire observes a fully initialized live header.
-      unsafe { (*state.cast::<VecHeader<T>>()).base }
+      unsafe { (*state.cast::<VecHeader<T, A>>()).base }
     };
     // SAFETY: The checked, immutable window stays within the original
     // allocation, which remains pinned across a concurrent promotion.
     unsafe { slice::from_raw_parts(base.add(start(meta)), meta & MAX_LEN) }
   }
 
-  pub(super) fn share_two_word(&self, range: Range<usize>) -> Self {
+  pub(super) fn share_two_word<A: Allocator>(&self, range: Range<usize>) -> Self {
     let meta = self.two_word_meta();
     let new_meta = window(start(meta) + range.start, range.len());
     let slot = self.two_word_slot();
@@ -169,21 +188,22 @@ impl<T, S: InlineSize> Layout<T, S> {
       // SAFETY: The candidate covers the entire input std::vec::Vec with one reference
       // each for the borrowed source and the new peer. Raw state can only be
       // replaced by an aligned header. The source pins the winner on a race.
-      unsafe { vector::publish(slot, state, Self::two_word_header(state, meta, 2)) }
+      unsafe { vector::publish::<T, A>(slot, state, Self::two_word_parts(state, meta)) }
     } else {
       // SAFETY: This source pins a published header. Retain it for the peer.
-      unsafe { VecHeader::<T>::retain(state) };
+      unsafe { VecHeader::<T, A>::retain(state) };
       state.cast_const()
     };
     Self::two_words(owner.cast_mut(), new_meta)
   }
 
-  pub(super) fn keep_two_word(&mut self, range: Range<usize>) {
+  pub(super) fn keep_two_word<A: Allocator>(&mut self, range: Range<usize>) {
     let meta = self.two_word_meta();
     let new_meta = window(start(meta) + range.start, range.len());
     let state = self.exclusive_state();
     let owner = if state.addr() & 1 != 0 {
-      Box::into_raw(Box::new(Self::two_word_header(state, meta, 1))).cast()
+      // SAFETY: The raw state is replaced below, and this handle is its only owner.
+      unsafe { vector::box_parts::<T, A>(Self::two_word_parts(state, meta)) }.cast_mut()
     } else {
       state
     };
@@ -191,28 +211,34 @@ impl<T, S: InlineSize> Layout<T, S> {
     *self = Self::two_words(owner, new_meta);
   }
 
-  unsafe fn take_two_word_original(&mut self, meta: usize) -> Option<StdVec<T>> {
+  unsafe fn take_two_word_original<A: Allocator>(&mut self, meta: usize) -> Option<StdVec<T, A>> {
     let state = self.exclusive_state();
     if state.addr() & 1 != 0 {
-      // SAFETY: The caller suppresses Drop and transfers the original std::vec::Vec.
-      // Raw state is always a full descriptor with the actual input capacity.
-      let len = meta & MAX_LEN;
-      return Some(unsafe { StdVec::from_raw_parts(raw_base(state, meta), len, len) });
+      // SAFETY: The caller suppresses Drop and transfers the original std::vec::Vec, with the
+      // allocator that came in with it.
+      return Some(unsafe { Self::take_raw_two_word(state, meta) });
     }
     // SAFETY: Only a successful take consumes this strong reference.
-    unsafe { VecHeader::<T>::try_take(state) }
+    unsafe { VecHeader::<T, A>::try_take(state) }
   }
 
-  pub(super) unsafe fn drop_two_word(&mut self) {
+  // SAFETY: The caller consumes the raw state, which is always a full descriptor with the input's own
+  // capacity.
+  unsafe fn take_raw_two_word<A: Allocator>(state: *mut (), meta: usize) -> StdVec<T, A> {
+    let len = meta & MAX_LEN;
+    // SAFETY: The caller's.
+    unsafe { StdVec::from_raw_parts_in(raw_base(state, meta), len, len, vector::take_unit()) }
+  }
+
+  pub(super) unsafe fn drop_two_word<A: Allocator>(&mut self) {
     let state = self.exclusive_state();
     if state.addr() & 1 != 0 {
       // SAFETY: The caller transfers the unpromoted std::vec::Vec exactly once.
       let meta = self.two_word_meta();
-      let len = meta & MAX_LEN;
-      unsafe { drop(StdVec::<T>::from_raw_parts(raw_base(state, meta), len, len)) };
+      unsafe { drop(Self::take_raw_two_word::<A>(state, meta)) };
     } else {
       // SAFETY: The descriptor transfers its owned reference to the header.
-      unsafe { VecHeader::<T>::release(state) };
+      unsafe { VecHeader::<T, A>::release(state) };
     }
   }
 
@@ -221,9 +247,11 @@ impl<T, S: InlineSize> Layout<T, S> {
   ///
   /// # Safety
   ///
-  /// The descriptor must be an external two-word vector, and the caller consumes it: it is never
+  /// The descriptor must be an external two-word vector over `A`, and the caller consumes it: it is never
   /// dropped or used again, as the parts carry its one reference.
-  pub(super) unsafe fn take_two_word_parts(&mut self) -> (*const T, *const (), usize) {
+  pub(super) unsafe fn take_two_word_parts<A: Allocator>(
+    &mut self,
+  ) -> (*const T, *const (), usize) {
     const { assert!(MAX_LEN <= vector::MAX_FULL_LEN) };
     // A full marker reads as a header where `AVAILABLE` is false, and a two-word vector exists only
     // where it holds.
@@ -249,16 +277,64 @@ impl<T, S: InlineSize> Layout<T, S> {
     // SAFETY: An even state is the live header that this descriptor holds a strong reference
     // to, and a header's base never changes. The exclusive borrow orders this read after the
     // header's publication.
-    let base = unsafe { (*state.cast::<VecHeader<T>>()).base };
+    let base = unsafe { (*state.cast::<VecHeader<T, A>>()).base };
     // A window starts `start(meta)` elements into the vector, and a full tag over a header, left
     // by a share that has since been dropped, starts at zero.
     (base.wrapping_add(start(meta)), state.cast_const(), len)
   }
 }
 
-impl<T, S: InlineSize> Vec<T, S> {
+// Freezing a buffer that a two-word handle takes over. The header comes first, while the buffer is
+// whole, and after it nothing fails.
+impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
+  /// The place for the header that a handle over `prefix` needs, or `None` where its two words hold
+  /// all of it. A block for the header comes from the buffer's own maker, and is the caller's.
+  pub(crate) fn reserve_prefix(
+    prefix: &Prefix<'_, T, A>,
+  ) -> Result<Option<HeaderPlace<T, A>>, AllocLayout> {
+    let exact = prefix.capacity == prefix.len && prefix.start == 0;
+    // Without memory there is nothing to keep, and so nothing for a header to own.
+    if prefix.capacity == 0 || (exact && vector::keeps_raw::<A>()) {
+      return Ok(None);
+    }
+    vector::reserve_header(prefix.base, prefix.len, prefix.capacity, prefix.maker).map(Some)
+  }
+
+  /// A handle over `values` from `start` on.
+  ///
+  /// # Safety
+  ///
+  /// `values` is the vector of the [`Prefix`] for which `reserve_prefix` answered `place`, with that
+  /// prefix's `start`, and `Layout::fits_two_word_vec` holds for its length.
+  pub(crate) unsafe fn from_prefix(
+    values: StdVec<T, A>,
+    start: usize,
+    place: Option<HeaderPlace<T, A>>,
+  ) -> Self {
+    let Some(place) = place else {
+      return match Layout::two_word_vec::<false, A>(values) {
+        Ok(layout) => Self::from_layout(layout),
+        Err(_) => unreachable!("this vector needs no header"),
+      };
+    };
+    let len = values.len();
+    // SAFETY: The caller's.
+    let (_, header) = unsafe { vector::fill_header(values, place) };
+    Self::from_layout(Layout::two_words(
+      header.cast_mut(),
+      window(start, len - start),
+    ))
+  }
+}
+
+impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
+  // `alloc` serves an inline window alone. A vector comes out with its own allocator.
   #[inline]
-  pub(super) fn take_two_word_vec(self) -> Result<StdVec<T>, Self> {
+  pub(super) fn take_two_word_vec<R: Reason, E>(
+    self,
+    alloc: A,
+    fail: impl FnOnce(Self, R, A) -> E,
+  ) -> Result<StdVec<T, A>, E> {
     let mut this = ManuallyDrop::new(self);
     let tag = this.layout.tag.get();
     let exact = if tag & 0xc0 == SHORT || tag & 0xfe == EVEN_FULL {
@@ -267,7 +343,7 @@ impl<T, S: InlineSize> Vec<T, S> {
     } else {
       None
     };
-    let (data, len, capacity) = if let Some(state) = exact {
+    let (data, len, capacity, maker) = if let Some(state) = exact {
       let (data, len) = if tag < SHORT {
         let adjustment = usize::from(tag == EVEN_FULL);
         (
@@ -280,34 +356,41 @@ impl<T, S: InlineSize> Vec<T, S> {
           usize::from(tag) - usize::from(SHORT - 1),
         )
       };
-      (data.cast(), len, len)
+      // SAFETY: The raw state is consumed here, with the allocator that came in with it.
+      (data.cast(), len, len, unsafe { vector::take_unit::<A>() })
     } else if tag == Layout::<T, S>::empty_inline().tag.get() {
       // The initial inline tag describes a zero endpoint and owns no elements.
-      return Ok(StdVec::new());
+      return Ok(StdVec::new_in(alloc));
     } else {
       let words = ptr::from_ref(&*this).cast::<HandleWord>();
       // SAFETY: The first word, remaining body bytes and niche tag together
       // transfer one owned handle. A failing take restores that handle.
       let values = unsafe {
-        Self::take_two_words(words.read_unaligned(), words.add(1).cast(), this.layout.tag)
+        Self::take_two_words(
+          words.read_unaligned(),
+          words.add(1).cast(),
+          this.layout.tag,
+          alloc,
+        )
       };
-      let Some(values) = values else {
-        return Err(ManuallyDrop::into_inner(this));
-      };
-      let mut values = ManuallyDrop::new(values);
-      (values.as_mut_ptr(), values.len(), values.capacity())
+      match values {
+        Ok(values) => values.into_raw_parts_with_allocator(),
+        Err((reason, alloc)) => return Err(fail(ManuallyDrop::into_inner(this), reason, alloc)),
+      }
     };
     // SAFETY: Both paths return every original std::vec::Vec part, transfer the sole
     // ownership to this std::vec::Vec and suppress the old descriptor's destructor.
-    Ok(unsafe { StdVec::from_raw_parts(data, len, capacity) })
+    Ok(unsafe { StdVec::from_raw_parts_in(data, len, capacity, maker) })
   }
 
+  // As `take_backing_vec`, for a two-word handle, given as its words.
   #[inline(never)]
-  unsafe fn take_two_words(
+  unsafe fn take_two_words<R: Reason>(
     first: HandleWord,
     tail: *const u8,
     tag: NonZeroU8,
-  ) -> Option<StdVec<T>> {
+    alloc: A,
+  ) -> Result<StdVec<T, A>, (R, A)> {
     let mut copy = MaybeUninit::<Self>::uninit();
     let dest = copy.as_mut_ptr().cast::<u8>();
     // SAFETY: The caller supplies the entire live handle. Bytewise copying
@@ -323,33 +406,67 @@ impl<T, S: InlineSize> Vec<T, S> {
       copy.assume_init()
     };
     if handle.layout.is_inline() {
-      return Some(handle.take_inline_vec());
+      // The copy is for this arm alone: it gives its address to a call, which keeps it in memory.
+      let inline = ManuallyDrop::new(handle);
+      // SAFETY: The caller gives the handle up after a success, and this copy is never dropped.
+      return unsafe { inline.copy_into_vec(alloc) };
     }
     let mut this = ManuallyDrop::new(handle);
     let meta = this.layout.two_word_meta();
     // SAFETY: On failure the caller resumes owning the same reference.
-    let mut original = unsafe { this.layout.take_two_word_original(meta) }?;
+    let Some(mut original) = (unsafe { this.layout.take_two_word_original(meta) }) else {
+      return Err((R::of(Refusal::Shared), alloc));
+    };
     if meta & WINDOW == WINDOW && original.len() != (meta & MAX_LEN) {
       let start = start(meta);
       original.truncate(start + (meta & MAX_LEN));
-      drop(original.drain(..start));
+      vector::drop_front(&mut original, start);
     }
-    Some(original)
+    Ok(original)
   }
 
-  pub(super) fn take_two_word_mut(self) -> Result<VecMut<T, S>, Self> {
+  // As `owner::vector_into_mut`, for a two-word handle.
+  pub(super) fn take_two_word_mut<R: InlineSize, E>(
+    self,
+    fail: impl FnOnce(Self, Refusal) -> E,
+  ) -> Result<VecMut<T, R, A>, E> {
     let mut this = ManuallyDrop::new(self);
     let meta = this.layout.two_word_meta();
-    // SAFETY: On success, the mutable window owns the complete original
-    // allocation. It preserves both the allocation and the visible range.
-    let Some(original) = (unsafe { this.layout.take_two_word_original(meta) }) else {
-      return Err(ManuallyDrop::into_inner(this));
+    let state = this.layout.exclusive_state();
+    let raw = state.addr() & 1 != 0;
+    // SAFETY: An even state is a live header, to which this handle has a reference.
+    if !raw && unsafe { VecHeader::<T, A>::strong_count(state) } != 1 {
+      return Err(fail(ManuallyDrop::into_inner(this), Refusal::Shared));
+    }
+    let alloc = if raw {
+      vector::unit_ref::<A>()
+    } else {
+      // SAFETY: As above. The header lives until `finish`, after the last use of this borrow.
+      unsafe { VecHeader::<T, A>::allocator(state) }
+    };
+    let memory = match OwnedWindow::<T, A>::reserve(alloc) {
+      Ok(memory) => memory,
+      Err(layout) => {
+        return Err(fail(
+          ManuallyDrop::into_inner(this),
+          Refusal::Memory(layout),
+        ));
+      }
+    };
+    // SAFETY: This handle is the only owner, and is never dropped or used again. The mutable
+    // window owns the complete original allocation. Nothing has failed since the reservation.
+    let original = unsafe {
+      if raw {
+        Layout::<T, S>::take_raw_two_word(state, meta)
+      } else {
+        VecHeader::<T, A>::finish(state)
+      }
     };
     let start = start(meta);
     let range = start..start + (meta & MAX_LEN);
-    Ok(VecMut::from_window(
-      Window::from_vec(original).keep_range(range),
-    ))
+    // SAFETY: The memory is fresh, and from the allocator that came out with the vector.
+    let thaw = unsafe { Thaw::new(memory, OwnedWindow::from_vec(original), range) };
+    Ok(VecMut::from_thaw(thaw))
   }
 }
 
@@ -670,6 +787,7 @@ mod tests {
       TwoWord::try_from_vec(vec![(); count + 1])
         .err()
         .unwrap()
+        .into_value()
         .len(),
       count + 1
     );
@@ -787,10 +905,10 @@ mod tests {
       assert_eq!(frozen.as_slice()[0], b'*');
       let mut mutable = frozen.try_into_mut().ok().unwrap();
       let suffix = mutable.split_off(2);
-      let mut mutable = mutable.try_freeze().err().unwrap();
+      let mut mutable = mutable.try_freeze().err().unwrap().into_value();
       assert_eq!(mutable.as_slice().as_ptr(), base.wrapping_add(offset));
       mutable.as_mut_slice()[1] = b'!';
-      let suffix = suffix.try_freeze().err().unwrap();
+      let suffix = suffix.try_freeze().err().unwrap().into_value();
       assert_eq!(suffix.as_slice().as_ptr(), base.wrapping_add(offset + 2));
       drop(suffix);
       let frozen = mutable.try_freeze().ok().unwrap();
@@ -803,7 +921,7 @@ mod tests {
     let tail = head.split_off(2);
     let tail_base = tail.as_slice().as_ptr();
     drop(head);
-    let tail = tail.try_freeze().err().unwrap();
+    let tail = tail.try_freeze().err().unwrap().into_value();
     assert_eq!(tail.as_slice().as_ptr(), tail_base);
   }
 
@@ -832,11 +950,39 @@ mod tests {
     }
     let values = vec![1u8; MAX_LEN + 1];
     let (base, capacity) = (values.as_ptr(), values.capacity());
-    let returned = TwoWord::try_from_vec(values).err().unwrap();
+    let returned = TwoWord::try_from_vec(values).err().unwrap().into_value();
     assert_eq!(
       (returned.as_ptr(), returned.capacity(), returned.len()),
       (base, capacity, MAX_LEN + 1)
     );
+  }
+
+  // The memory comes zeroed from the system, and the test touches a few pages of it. Miri would fill it.
+  #[cfg(all(target_pointer_width = "64", not(miri)))]
+  #[test]
+  fn two_word_length_boundary_at_two_gibibytes() {
+    let whole = |values: &StdVec<u8>| (values.as_ptr(), values.len(), values.capacity());
+
+    let values = vec![0u8; MAX_LEN];
+    let parts = whole(&values);
+    assert_eq!(parts.2, MAX_LEN);
+    let source = TwoWord::try_from_vec(values).unwrap();
+    let last = source.slice(MAX_LEN - 1..);
+    assert_eq!(last.as_slice().as_ptr(), parts.0.wrapping_add(MAX_LEN - 1));
+    assert_eq!((source.len(), last.as_slice()), (MAX_LEN, &[0][..]));
+    drop(last);
+    assert_eq!(whole(&source.try_into_vec().unwrap()), parts);
+
+    // One element more is refused at exact capacity, and also where the header has room.
+    for spare in [0, 64] {
+      let mut values = vec![0u8; MAX_LEN + 1 + spare];
+      values.truncate(MAX_LEN + 1);
+      let parts = whole(&values);
+      for take in [TwoWord::try_from_vec, TwoWord::try_from_shared_vec] {
+        values = take(values).err().unwrap().into_value();
+        assert_eq!(whole(&values), parts);
+      }
+    }
   }
 
   // An exact-capacity vector of `len` bytes counting from zero.

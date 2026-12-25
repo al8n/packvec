@@ -16,6 +16,8 @@ extern crate std;
 
 #[cfg(feature = "arbitrary")]
 mod arbitrary;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod block;
 #[cfg(feature = "borsh")]
 mod borsh;
 pub mod buf;
@@ -24,6 +26,8 @@ mod bytes_interop;
 #[cfg(feature = "bytes")]
 #[cfg_attr(docsrs, doc(cfg(feature = "bytes")))]
 pub mod compat;
+#[cfg(feature = "cower")]
+mod cower_interop;
 pub mod error;
 #[cfg(feature = "async-graphql")]
 mod graphql;
@@ -51,24 +55,34 @@ mod vitrina_interop;
 #[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
 pub mod wasm;
 pub use buf::{Buf, BufMut};
-use core::ops::{Bound, Range, RangeBounds};
+pub use core::alloc::{AllocError, Allocator};
+use core::{
+  marker::PhantomData,
+  ops::{Bound, Range, RangeBounds},
+};
+#[cfg(feature = "cower")]
+#[cfg_attr(docsrs, doc(cfg(feature = "cower")))]
+pub use cower_interop::{Packed, PackedMut, PackedRepr};
 pub use error::{
-  ByteEditError, FromBytesError, FromUtf8Error, InvalidCharBoundary, InvalidIntegerLength,
-  LengthMismatch, OutOfBounds, RangeOutOfBounds, TryCopyToBytesError, TryGetError,
-  TryGetIntegerError, TryPutError, TryPutIntegerCheckedError, TryPutIntegerError, TryReserveError,
-  Utf8EditError, Utf8FormatError, Utf8IndexError,
+  ByteEditError, ConversionError, ConversionErrorKind, FromBytesError, FromUtf8Error,
+  InvalidCharBoundary, InvalidIntegerLength, LengthMismatch, OutOfBounds, RangeOutOfBounds,
+  TryCopyToBytesError, TryGetError, TryGetIntegerError, TryPutError, TryPutIntegerCheckedError,
+  TryPutIntegerError, TryReserveError, Utf8EditError, Utf8FormatError, Utf8IndexError,
 };
 #[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "bytemuck", feature = "zerocopy"))))]
 pub use error::{ByteOwnerError, ByteOwnerErrorKind};
-use layout::Layout;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use layout::local::{LocalVec, LocalVecN};
 pub use layout::mutable::WritableSize;
 pub use layout::{AssocInlineSize, InlineSize, MAX_HANDLE_BYTES, SharedSize};
+use layout::{DefaultAlloc, Layout};
 #[cfg(all(feature = "pyo3", feature = "std"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "pyo3", feature = "std"))))]
 pub use python::register_classes;
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+pub use std::alloc::Global;
 #[cfg(any(feature = "std", feature = "alloc"))]
 pub use thin::LocalThinVec;
 pub use thin::ThinVec;
@@ -103,13 +117,41 @@ pub type DefaultSize = typenum::U32;
 /// Use [`VecN`] for a numeric byte budget.
 /// An inline clone copies the whole handle. Static and heap-backed clones
 /// share their elements. Each clone has an independent cursor.
+///
+/// # The allocator
+///
+/// `A` is the allocator of the heap storage, `std::alloc::Global` by default. It lives in the heap
+/// block, and not in the handle: a handle has its budget's size for every `A`, and no method asks
+/// `A: Clone`. A handle without a heap block, whose elements are inline or static or which is empty,
+/// has no allocator. [`Self::allocator`] says which one a handle has.
+///
+/// `Vec<u8, X>` names a budget `X`. [`Bytes<A>`](Bytes) names an allocator.
+///
+/// # The budget `U0`
+///
+/// A handle of the budget [`typenum::U0`] never holds elements in itself, whatever is done with it, and
+/// the same is true of [`Utf8Vec`] and [`VecMut`]. They lie on the heap, in static storage or with their
+/// owner, and stay there while the handle is cloned, sliced, split, advanced or moved. So an address of
+/// one is good for as long as a handle over it lives, as a driver needs that gives it to a device or to
+/// the kernel.
 #[repr(transparent)]
-pub struct Vec<T, S: InlineSize = DefaultSize> {
+pub struct Vec<T, S: InlineSize = DefaultSize, A: Allocator = DefaultAlloc> {
   layout: Layout<T, S>,
+  _alloc: InBlock<A>,
 }
 
+// Marks the allocator in the block that a handle shares. Every handle can lend it, on any thread, and
+// the last one drops it, wherever that is.
+struct InBlock<A>(PhantomData<A>);
+// SAFETY: It has no value of `A`. The handle that it marks lends `&A` from its block while clones
+// on other threads do the same, which needs `Sync`, and drops the `A` with the last clone, on any
+// thread, which needs `Send`.
+unsafe impl<A: Send + Sync> Send for InBlock<A> {}
+// SAFETY: As above: a shared handle can be cloned.
+unsafe impl<A: Send + Sync> Sync for InBlock<A> {}
+
 /// A [`Vec`] with byte budget `N`. Zero disables inline elements.
-pub type VecN<T, const N: usize> = Vec<T, <[u8; N] as AssocInlineSize>::Size>;
+pub type VecN<T, const N: usize, A = DefaultAlloc> = Vec<T, <[u8; N] as AssocInlineSize>::Size, A>;
 
 #[track_caller]
 pub(crate) fn checked_range(range: impl RangeBounds<usize>, len: usize) -> Range<usize> {
@@ -167,7 +209,24 @@ impl<T, S: InlineSize> Vec<T, S> {
   where
     T: Copy,
   {
-    Layout::try_inline(values).map(|layout| Self { layout })
+    Layout::try_inline(values).map(Self::from_layout)
+  }
+}
+
+impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
+  /// The handle of a layout. Every handle is made here, or by a copy of another one's words.
+  #[inline(always)]
+  const fn from_layout(layout: Layout<T, S>) -> Self {
+    Self {
+      layout,
+      _alloc: InBlock(PhantomData),
+    }
+  }
+
+  // An empty handle, which has no block and no allocator.
+  #[inline(always)]
+  const fn blank() -> Self {
+    Self::from_layout(Layout::empty_inline())
   }
 
   /// Borrows the remaining elements.
@@ -206,7 +265,7 @@ impl<T, S: InlineSize> Vec<T, S> {
     let range = checked_range(range, len);
     if !self.layout.is_inline() {
       if range.start == range.end {
-        return Self::new();
+        return Self::blank();
       }
       // SAFETY: The tag selects external storage and checked_range validated
       // both endpoints against this immutable window's length.
@@ -220,17 +279,13 @@ impl<T, S: InlineSize> Vec<T, S> {
     #[cfg(target_arch = "x86_64")]
     return self.slice_inline_arm(range);
     #[cfg(not(target_arch = "x86_64"))]
-    return Self {
-      layout: self.layout.slice_inline(range),
-    };
+    return Self::from_layout(self.layout.slice_inline(range));
   }
 
   #[cfg(target_arch = "x86_64")]
   #[inline(never)]
   fn slice_inline_arm(&self, range: Range<usize>) -> Self {
-    Self {
-      layout: self.layout.slice_inline(range),
-    }
+    Self::from_layout(self.layout.slice_inline(range))
   }
 
   // The other targets' `slice` body, for split_to_within on x86-64, so that
@@ -245,9 +300,7 @@ impl<T, S: InlineSize> Vec<T, S> {
       // both endpoints against this immutable window's length.
       return unsafe { self.slice_shared(range, len) };
     }
-    Self {
-      layout: self.layout.slice_inline(range),
-    }
+    Self::from_layout(self.layout.slice_inline(range))
   }
 
   /// Returns an independent view of a range of the remaining elements, or an
@@ -306,7 +359,7 @@ impl<T, S: InlineSize> Vec<T, S> {
 
 // Only the inline constructor copies elements, and it requires T: Copy.
 // Cloning an external window duplicates its descriptor regardless of T.
-impl<T, S: InlineSize> Clone for Vec<T, S> {
+impl<T, S: InlineSize, A: Allocator> Clone for Vec<T, S, A> {
   #[inline]
   fn clone(&self) -> Self {
     if Layout::<T, S>::COMPACT_EXTERNAL || Layout::<T, S>::SPARSE_CLONE {
@@ -315,9 +368,7 @@ impl<T, S: InlineSize> Clone for Vec<T, S> {
     if !self.layout.is_inline() {
       return self.clone_shared();
     }
-    Self {
-      layout: self.layout.clone_inline(),
-    }
+    Self::from_layout(self.layout.clone_inline())
   }
 
   #[inline]
@@ -325,9 +376,7 @@ impl<T, S: InlineSize> Clone for Vec<T, S> {
     #[cfg(packvec_atomic)]
     if Layout::<T, S>::SPARSE_CLONE {
       if source.layout.is_inline() {
-        *self = Self {
-          layout: source.layout.clone_inline(),
-        };
+        *self = Self::from_layout(source.layout.clone_inline());
       } else {
         self.replace_external_clone(source);
       }
@@ -350,28 +399,39 @@ impl<T, S: InlineSize> Clone for Vec<T, S> {
 /// `std`. The default and zero budgets use four machine words, the size of
 /// `bytes::Bytes` (16 bytes on 32-bit targets and 32 bytes on 64-bit targets).
 /// Use [`VecMutN`] for a numeric byte budget.
-pub type VecMut<T, S = DefaultSize> = layout::mutable::Mutable<T, S, <S as InlineSize>::Mutable<T>>;
+///
+/// The buffer holds its allocator `A` beside those bytes, as `std::vec::Vec` does. The default
+/// allocator takes no room. One with a size makes the handle longer by it, rounded up to the
+/// alignment. Heap storage always goes back to the allocator that made it.
+///
+/// A buffer of the budget [`typenum::U0`] never holds elements in itself, whatever is done with it. With
+/// shared ownership they stay where they are while it is split, advanced, frozen or moved. `clone`
+/// copies them, and a write or an `unsplit` that needs more room than there is moves them. A short frame
+/// that `copy_to_bytes` takes out is a copy, in a [`Bytes`], which has another budget.
+pub type VecMut<T, S = DefaultSize, A = DefaultAlloc> =
+  layout::mutable::Mutable<T, S, A, <S as InlineSize>::Mutable<T, A>>;
 
 /// A [`VecMut`] with byte budget `N`. Zero disables inline elements.
-pub type VecMutN<T, const N: usize> = VecMut<T, <[u8; N] as AssocInlineSize>::Size>;
+pub type VecMutN<T, const N: usize, A = DefaultAlloc> =
+  VecMut<T, <[u8; N] as AssocInlineSize>::Size, A>;
 
 /// An immutable byte handle: a [`Vec`] of `u8` with the [`DefaultSize`] budget.
 ///
 /// The alias has no budget parameter, so `Bytes::new()` needs no type annotation.
 /// [`BytesN`] names the other budgets.
-pub type Bytes = Vec<u8>;
+pub type Bytes<A = DefaultAlloc> = Vec<u8, DefaultSize, A>;
 
 /// A [`Bytes`] with byte budget `N`. Zero disables inline elements.
-pub type BytesN<const N: usize> = VecN<u8, N>;
+pub type BytesN<const N: usize, A = DefaultAlloc> = VecN<u8, N, A>;
 
 /// A mutable byte buffer: a [`VecMut`] of `u8` with the [`DefaultSize`] budget.
 ///
 /// The alias has no budget parameter, so `BytesMut::new()` and `BytesMut::with_capacity(n)` need
 /// no type annotation. [`BytesMutN`] names the other budgets.
-pub type BytesMut = VecMut<u8>;
+pub type BytesMut<A = DefaultAlloc> = VecMut<u8, DefaultSize, A>;
 
 /// A [`BytesMut`] with byte budget `N`. Zero disables inline elements.
-pub type BytesMutN<const N: usize> = VecMutN<u8, N>;
+pub type BytesMutN<const N: usize, A = DefaultAlloc> = VecMutN<u8, N, A>;
 
 const _: () = {
   assert!(size_of::<Vec<u32>>() == 4 * size_of::<usize>());

@@ -129,7 +129,10 @@ fn zero_budget_owned_vectors_respect_the_external_length_limit() {
   assert_eq!(largest.clone().as_slice(), &[()]);
   let oversized = vec![(); max + 1];
   let original = (oversized.as_ptr(), oversized.len(), oversized.capacity());
-  let returned = VecN::<(), 0>::try_from_shared_vec(oversized).err().unwrap();
+  let returned = VecN::<(), 0>::try_from_shared_vec(oversized)
+    .err()
+    .unwrap()
+    .into_value();
   assert_eq!(
     (returned.as_ptr(), returned.len(), returned.capacity()),
     original

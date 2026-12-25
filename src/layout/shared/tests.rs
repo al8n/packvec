@@ -1,5 +1,9 @@
 use super::*;
 use crate::VecN;
+#[cfg(feature = "extra-platforms")]
+use portable_atomic_util::Arc;
+#[cfg(not(feature = "extra-platforms"))]
+use std::sync::Arc;
 use std::vec;
 use std::vec::Vec as StdVec;
 
@@ -532,7 +536,7 @@ fn vector_construction_uses_inline_capacity_and_returns_unusable_input() {
   assert_eq!(inline.as_slice(), &[3; OneWord::INLINE_CAPACITY]);
   let input = vec![7u8; OneWord::INLINE_CAPACITY + 1];
   let (ptr, cap) = (input.as_ptr(), input.capacity());
-  let returned = OneWord::try_from_vec(input).err().unwrap();
+  let returned = OneWord::try_from_vec(input).err().unwrap().into_value();
   assert_eq!(returned, [7; OneWord::INLINE_CAPACITY + 1]);
   assert_eq!((returned.as_ptr(), returned.capacity()), (ptr, cap));
 }
@@ -540,7 +544,7 @@ fn vector_construction_uses_inline_capacity_and_returns_unusable_input() {
 #[test]
 fn zero_budget_vectors_keep_allocations_and_use_inline_unallocated_empties() {
   fn copy<T: Copy + Send + Sync, S: InlineSize>(values: StdVec<T>) -> Result<Vec<T, S>, StdVec<T>> {
-    Vec::try_from_vec(values)
+    Vec::try_from_vec(values).map_err(crate::ConversionError::into_value)
   }
   let short = vec![7u8];
   let ptr = short.as_ptr();
@@ -1636,7 +1640,10 @@ fn shared_storage_supports_overaligned_elements_and_zero_sized_windows() {
   assert!(zsts.as_slice().is_empty());
   drop(zsts);
   assert_eq!(short.as_slice(), &[(), ()]);
-  let too_long = Vec::<()>::try_from_vec(vec![(); max + 1]).err().unwrap();
+  let too_long = Vec::<()>::try_from_vec(vec![(); max + 1])
+    .err()
+    .unwrap()
+    .into_value();
   assert_eq!(too_long.len(), max + 1);
 }
 
@@ -2235,9 +2242,7 @@ fn static_windows_move_into_the_default_budget_at_every_length() {
       if len == 0 {
         continue;
       }
-      let mut source = Vec::<u8, S> {
-        layout: Layout::try_static(ptr::null(), len).unwrap(),
-      };
+      let mut source = Vec::<u8, S>::from_layout(Layout::try_static(ptr::null(), len).unwrap());
       let head = source.split_to_default(len / 2).unwrap();
       assert_eq!((head.len(), source.len()), (len / 2, len - len / 2));
       let tail = source.split_to_default(source.len()).unwrap();

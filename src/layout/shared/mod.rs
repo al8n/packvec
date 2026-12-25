@@ -1,14 +1,15 @@
 #[cfg(any(feature = "std", feature = "alloc"))]
-use super::mutable::Window;
+use super::mutable::OwnedWindow;
 use super::{COMPACT_STATIC, EXTERNAL, ExternalPrefix, InlineSize, Layout};
-use crate::{Vec, VecMut};
-use core::{mem::ManuallyDrop, num::NonZeroU8, ops::Range, ptr, slice};
-#[cfg(all(packvec_atomic, feature = "extra-platforms"))]
-pub(super) use portable_atomic_util::Arc;
+use crate::{Vec, VecMut, layout::DEFAULT_ALLOC};
+#[cfg(any(feature = "std", feature = "alloc"))]
+use crate::{
+  block::Memory,
+  error::{ConversionError, Refusal},
+};
+use core::{alloc::Allocator, mem::ManuallyDrop, num::NonZeroU8, ops::Range, ptr, slice};
 #[cfg(packvec_atomic)]
 use std::boxed::Box;
-#[cfg(all(packvec_atomic, not(feature = "extra-platforms")))]
-pub(super) use std::sync::Arc;
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::vec::Vec as StdVec;
 
@@ -22,7 +23,51 @@ mod two_word;
 mod vector;
 
 #[cfg(packvec_atomic)]
+pub(super) use vector::header_room;
+
+#[cfg(packvec_atomic)]
+pub(super) const fn header_layout<T, A: Allocator>() -> core::alloc::Layout {
+  vector::VecHeader::<T, A>::LAYOUT
+}
+
+#[cfg(packvec_atomic)]
 type HandleWord = core::mem::MaybeUninit<[u8; size_of::<usize>()]>;
+
+/// What a public form is told of a take that failed: the reason, or `()` for a form whose error has one
+/// meaning.
+///
+/// The out-of-line half of a take settles this. Settled in the half that is inlined, it makes that too
+/// large for the compiler to inline into its callers.
+#[cfg(any(feature = "std", feature = "alloc"))]
+trait Reason {
+  fn of(refusal: Refusal) -> Self;
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl Reason for Refusal {
+  #[inline(always)]
+  fn of(refusal: Refusal) -> Self {
+    refusal
+  }
+}
+
+// Refused memory ends the process.
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl Reason for () {
+  #[inline(always)]
+  fn of(refusal: Refusal) -> Self {
+    ConversionError::new((), refusal).unfit()
+  }
+}
+
+/// Memory for elements that are about to be shared, and the place of their header where the elements
+/// have no bytes that could hold it. It owns nothing.
+#[cfg(packvec_atomic)]
+pub(crate) struct Room<T, A: Allocator> {
+  base: *mut T,
+  capacity: usize,
+  place: Option<vector::HeaderPlace<T, A>>,
+}
 
 // std::vec::Vec's accessors supply the raw parts independently of its private field
 // order. This record describes the initialized words of the resulting handle.
@@ -55,23 +100,25 @@ const STATIC_OWNER: *const () = ptr::without_provenance(1);
 impl<T, S: InlineSize> Layout<T, S> {
   #[cfg(packvec_atomic)]
   #[inline(always)]
-  fn adopt_wide_vec(mut values: StdVec<T>) -> Self {
+  fn adopt_wide_vec<A: Allocator>(
+    values: StdVec<T, A>,
+  ) -> Result<Self, ConversionError<StdVec<T, A>>> {
     const {
       assert!(size_of::<WideVecWords>() == 4 * size_of::<usize>());
     }
     assert!(S::HANDLE_BYTES >= 4 * size_of::<usize>() && S::HANDLE_BYTES <= 128);
     assert!(vector::AVAILABLE && size_of::<T>() != 0);
-    let len = values.len();
-    let capacity = values.capacity();
-    let (data, owner) = if capacity == len {
+    let (data, len, capacity, alloc) = vector::take_apart(values);
+    let owner = if capacity == len && (len == 0 || vector::keeps_raw::<A>()) {
       if len == 0 {
-        return Self::empty_inline();
+        // There is no memory to keep, so there is no block for the allocator, which is dropped.
+        return Ok(Self::empty_inline());
       }
-      let data = values.as_mut_ptr();
-      core::mem::forget(values);
-      (data, vector::full_owner(len))
+      core::mem::forget(alloc);
+      vector::full_owner(len)
     } else {
-      vector::place_header(values)
+      // SAFETY: These are the parts of the vector, which nothing else holds.
+      unsafe { vector::place_header::<T, A, { vector::ANY_LEN }>(data, len, capacity, alloc) }?
     };
     let parts = WideVecWords::new(data, owner, len, EXTERNAL);
     let mut storage = core::mem::MaybeUninit::<Self>::uninit();
@@ -90,11 +137,11 @@ impl<T, S: InlineSize> Layout<T, S> {
         dest.cast::<usize>().add(2).write(parts.len);
         dest.cast::<usize>().add(count - 1).write(parts.tag_word);
       }
-      storage.assume_init()
+      Ok(storage.assume_init())
     }
   }
 
-  const fn try_static(data: *const T, len: usize) -> Option<Self> {
+  pub(crate) const fn try_static(data: *const T, len: usize) -> Option<Self> {
     if !Self::FITS_EXTERNAL || len > isize::MAX as usize {
       return None;
     }
@@ -142,7 +189,11 @@ impl<T, S: InlineSize> Layout<T, S> {
   }
 
   #[cfg(not(packvec_atomic))]
-  unsafe fn retain_owner(
+  #[allow(
+    clippy::extra_unused_type_parameters,
+    reason = "the callers name the allocator of a shared owner in every build"
+  )]
+  unsafe fn retain_owner<A: Allocator>(
     &self,
     _data: *const (),
     _len: usize,
@@ -157,7 +208,7 @@ impl<T, S: InlineSize> Layout<T, S> {
   /// `data` and `len` must be the current external descriptor's data word and
   /// visible length. Removing `front` and `back` elements must stay within it.
   #[cfg(packvec_atomic)]
-  unsafe fn retain_owner(
+  unsafe fn retain_owner<A: Allocator>(
     &self,
     data: *const (),
     len: usize,
@@ -165,7 +216,7 @@ impl<T, S: InlineSize> Layout<T, S> {
     back: usize,
   ) -> *const () {
     // SAFETY: The source pins this acquired owner and the caller supplies its window.
-    unsafe { self.retain_loaded_owner(self.owner(), data, len, front, back) }
+    unsafe { self.retain_loaded_owner::<A>(self.owner(), data, len, front, back) }
   }
 
   /// # Safety
@@ -176,7 +227,7 @@ impl<T, S: InlineSize> Layout<T, S> {
   /// must fit together within that window.
   #[cfg(packvec_atomic)]
   #[inline]
-  unsafe fn retain_loaded_owner(
+  unsafe fn retain_loaded_owner<A: Allocator>(
     &self,
     owner: *const (),
     data: *const (),
@@ -190,16 +241,16 @@ impl<T, S: InlineSize> Layout<T, S> {
     // borrower wins the race.
     unsafe {
       if let Some(full_len) = vector::full_len(owner) {
-        return vector::publish(
+        return vector::publish::<T, A>(
           self.owner_slot(),
           owner,
-          vector::VecHeader::<T>::new(data.cast(), full_len, full_len, 2),
+          vector::Parts::new(data.cast(), full_len, full_len),
         );
       }
       if vector::raw(owner) {
-        return vector::promote::<T>(self.owner_slot(), owner, data, len);
+        return vector::promote::<T, A>(self.owner_slot(), owner, data, len);
       }
-      if owner::retain_direct::<T>(owner) {
+      if owner::retain_direct::<T, A>(owner) {
         return owner;
       }
       if arc::is_arc(owner) {
@@ -207,19 +258,27 @@ impl<T, S: InlineSize> Layout<T, S> {
           arc::retain::<T>(owner, data, len);
           return narrowed;
         }
-        return arc::managed_copy::<T>(owner, data, len);
+        return arc::managed_copy::<T, A>(owner, data, len);
       }
-      (owner::managed_operations::<T>(owner).clone)(owner);
+      owner::retain_managed(owner);
       owner
     }
   }
 
-  fn narrow_owner(&mut self, _front: usize, _back: usize) -> *const () {
+  #[cfg_attr(
+    not(packvec_atomic),
+    allow(
+      clippy::extra_unused_type_parameters,
+      reason = "the callers name the allocator of a shared owner in every build"
+    )
+  )]
+  fn narrow_owner<A: Allocator>(&mut self, _front: usize, _back: usize) -> *const () {
     let owner = self.external_prefix_mut().owner;
     #[cfg(packvec_atomic)]
     if vector::raw(owner) {
       let owner = vector::narrow(owner, _front, _back)
-        .unwrap_or_else(|| vector::box_raw::<T>(owner, self.data(), self.len()));
+        // SAFETY: The descriptor is this handle's alone, and its owner word is replaced below.
+        .unwrap_or_else(|| unsafe { vector::box_raw::<T, A>(owner, self.data(), self.len()) });
       self.external_prefix_mut().owner = owner;
       return owner;
     }
@@ -230,7 +289,7 @@ impl<T, S: InlineSize> Layout<T, S> {
         // SAFETY: The new managed owner retains the original Arc before this
         // handle relinquishes its reference. Its elements stay live throughout.
         unsafe {
-          let managed = arc::managed_copy::<T>(owner, data, len);
+          let managed = arc::managed_copy::<T, A>(owner, data, len);
           arc::release::<T>(owner, data, len);
           managed
         }
@@ -255,9 +314,9 @@ impl<T> Vec<T, typenum::U0> {
   pub const fn empty() -> Self {
     let data = ptr::NonNull::<T>::dangling().as_ptr();
     // A zero-length window needs only an aligned, non-null data pointer.
-    Self {
-      layout: Layout::try_static(data, 0).expect("a zero-budget handle fits a static window"),
-    }
+    Self::from_layout(
+      Layout::try_static(data, 0).expect("a zero-budget handle fits a static window"),
+    )
   }
 }
 
@@ -272,11 +331,16 @@ impl<T> Vec<T, typenum::U0> {
 /// Panics if a vector of zero-sized elements is longer than `isize::MAX`, as
 /// the conversions of the standard library panic on a capacity overflow.
 /// [`Vec::try_from_shared_vec`] returns such a vector instead.
+///
+/// An exact-capacity vector whose allocator has no size and no destructor, as the default one, is
+/// kept without a block. Its first clone, slice or split then allocates one, and refused memory ends
+/// the process there. Any other vector gets the block here, in its spare capacity where it fits, and
+/// a refusal ends the process here: [`Vec::try_from_shared_vec`] gives the vector back instead.
 #[cfg(packvec_atomic)]
-impl<T: Send + Sync> From<StdVec<T>> for Vec<T, typenum::U0> {
+impl<T: Send + Sync, A: Allocator> From<StdVec<T, A>> for Vec<T, typenum::U0, A> {
   #[inline]
   #[track_caller]
-  fn from(values: StdVec<T>) -> Self {
+  fn from(values: StdVec<T, A>) -> Self {
     Self::adopt_four_word_vec(values)
   }
 }
@@ -293,35 +357,54 @@ impl<T: Send + Sync> From<StdVec<T>> for Vec<T, typenum::U0> {
 /// Panics if a vector of zero-sized elements is longer than `isize::MAX`, as
 /// the conversions of the standard library panic on a capacity overflow.
 /// [`Vec::try_from_shared_vec`] returns such a vector instead.
+///
+/// An exact-capacity vector whose allocator has no size and no destructor, as the default one, is
+/// kept without a block. Its first clone, slice or split then allocates one, and refused memory ends
+/// the process there. Any other vector gets the block here, in its spare capacity where it fits, and
+/// a refusal ends the process here: [`Vec::try_from_shared_vec`] gives the vector back instead.
 #[cfg(packvec_atomic)]
-impl<T: Send + Sync> From<StdVec<T>> for Vec<T> {
+impl<T: Send + Sync, A: Allocator> From<StdVec<T, A>> for Vec<T, crate::DefaultSize, A> {
   #[inline]
   #[track_caller]
-  fn from(values: StdVec<T>) -> Self {
+  fn from(values: StdVec<T, A>) -> Self {
     Self::adopt_four_word_vec(values)
   }
 }
 
 #[cfg(packvec_atomic)]
-impl<T: Send + Sync, S: InlineSize> Vec<T, S> {
-  // The conversion from `std::vec::Vec<T>` at the two four-word budgets. Non-zero-sized
+impl<T: Send + Sync, S: InlineSize, A: Allocator> Vec<T, S, A> {
+  // The conversion from `std::vec::Vec<T, A>` at the two four-word budgets. Non-zero-sized
   // elements take the adoption path of `try_from_vec`, which needs no Copy.
   #[inline]
   #[track_caller]
-  fn adopt_four_word_vec(values: StdVec<T>) -> Self {
+  fn adopt_four_word_vec(values: StdVec<T, A>) -> Self {
     if vector::AVAILABLE && size_of::<T>() != 0 {
-      return Self {
-        layout: Layout::adopt_wide_vec(values),
+      return match Layout::adopt_wide_vec(values) {
+        Ok(layout) => Self::from_layout(layout),
+        Err(refused) => header_refused(refused),
       };
     }
     if values.capacity() == 0 || (size_of::<T>() == 0 && values.is_empty()) {
-      return Self::new();
+      return Self::blank();
     }
     match Self::try_from_shared_vec(values) {
       Ok(vector) => vector,
-      Err(_) => vector_too_long(),
+      Err(error) => {
+        drop(error.unfit());
+        vector_too_long()
+      }
     }
   }
+}
+
+// The allocator refused the header of a vector, in a conversion that cannot return it.
+#[cfg(packvec_atomic)]
+#[cold]
+#[inline(never)]
+fn header_refused<T, A: Allocator>(refused: ConversionError<StdVec<T, A>>) -> ! {
+  // The process ends here. No element's destructor runs on the way, where it could unwind.
+  core::mem::forget(refused);
+  std::alloc::handle_alloc_error(vector::VecHeader::<T, A>::LAYOUT)
 }
 
 #[cfg(packvec_atomic)]
@@ -333,10 +416,10 @@ fn vector_too_long() -> ! {
 }
 
 #[cfg(packvec_atomic)]
-impl<T: Send + Sync, S: InlineSize> TryFrom<Box<[T]>> for Vec<T, S> {
-  type Error = Box<[T]>;
+impl<T: Send + Sync, S: InlineSize, A: Allocator> TryFrom<Box<[T], A>> for Vec<T, S, A> {
+  type Error = ConversionError<Box<[T], A>>;
 
-  fn try_from(values: Box<[T]>) -> Result<Self, Self::Error> {
+  fn try_from(values: Box<[T], A>) -> Result<Self, Self::Error> {
     Self::try_from_boxed_slice(values)
   }
 }
@@ -426,7 +509,69 @@ impl<T> Vec<T> {
   }
 }
 
-impl<T, S: InlineSize> Vec<T, S> {
+#[cfg(packvec_atomic)]
+impl<T, A: Allocator> Vec<T, crate::DefaultSize, A> {
+  /// Borrows an owner's slice without copying, as [`Vec::from_owner`] does, in a block from `alloc`.
+  /// The allocator lives in that block, and is dropped after the owner.
+  ///
+  /// # Panics
+  ///
+  /// Panics if the owner exposes more than `isize::MAX` elements. Refused memory ends the process.
+  /// [`Self::try_from_owner_in`] returns the owner in both cases.
+  #[track_caller]
+  pub fn from_owner_in<O>(owner: O, alloc: A) -> Self
+  where
+    T: Sync,
+    O: AsRef<[T]> + Send + 'static,
+  {
+    match Self::try_from_owner_in(owner, alloc) {
+      Ok(vector) => vector,
+      Err(error) => {
+        drop(error.unfit());
+        panic!("owner slice length exceeds isize::MAX")
+      }
+    }
+  }
+}
+
+impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
+  /// Borrows the allocator in this handle's heap block.
+  ///
+  /// `None` means that the handle has no block, and so belongs to no allocator: its elements are
+  /// inline or static, or it is empty. An `Arc` that was adopted is std's block, and `None` as well.
+  /// So this is no source for the allocator that `try_into_mut_in` asks for, which is needed
+  /// exactly where there is none here.
+  pub fn allocator(&self) -> Option<&A> {
+    if self.layout.is_inline() {
+      return None;
+    }
+    #[cfg(packvec_atomic)]
+    {
+      if Layout::<T, S>::TWO_WORD_VEC {
+        return Some(self.layout.two_word_allocator());
+      }
+      if !self.layout.uses_external_owner() {
+        return None;
+      }
+      // The word is read once: another borrower may promote the vector meanwhile.
+      let owner = self.layout.owner();
+      if vector::raw(owner) {
+        return Some(vector::unit_ref());
+      }
+      if owner == STATIC_OWNER || arc::is_arc(owner) {
+        return None;
+      }
+      if owner.addr() & 1 == 0 {
+        // SAFETY: The acquired owner is a header, and this handle has a reference to it.
+        return Some(unsafe { vector::VecHeader::<T, A>::allocator(owner) });
+      }
+      // SAFETY: Any other owner is a managed one, and this handle has a reference to it.
+      Some(unsafe { owner::managed_allocator::<T, A>(owner) })
+    }
+    #[cfg(not(packvec_atomic))]
+    None
+  }
+
   /// Reports whether the current window can become mutable without copying.
   /// An inline handle owns its elements. A vector or frozen mutable window
   /// must have a single immutable owner. Static slices, Arc slices and custom
@@ -439,22 +584,22 @@ impl<T, S: InlineSize> Vec<T, S> {
     #[cfg(packvec_atomic)]
     {
       if Layout::<T, S>::TWO_WORD_VEC {
-        return self.layout.two_word_unique();
+        return self.layout.two_word_unique::<A>();
       }
       let owner = self.layout.owner();
       // SAFETY: This handle keeps the tagged owner and its table alive.
-      unsafe { (owner::operations::<T>(owner).is_unique)(owner) }
+      unsafe { (owner::operations::<T, A>(owner).is_unique)(owner) }
     }
     #[cfg(not(packvec_atomic))]
     false
   }
 
-  fn into_inline_mut(self) -> VecMut<T, S> {
+  fn into_inline_mut(self, alloc: A) -> VecMut<T, S, A> {
     debug_assert!(self.layout.is_inline());
     let this = ManuallyDrop::new(self);
     // SAFETY: Transfer the inline elements and cursor exactly once. The move
     // does not require the current T to be Copy after a subtype coercion.
-    VecMut::from_inline_layout(unsafe { ptr::read(&this.layout) })
+    VecMut::from_inline_layout(unsafe { ptr::read(&this.layout) }, alloc)
   }
 
   #[cfg(packvec_atomic)]
@@ -462,217 +607,330 @@ impl<T, S: InlineSize> Vec<T, S> {
     owner: *const (),
     data: *const (),
     len: usize,
-    select: impl FnOnce(&owner::StorageVtable<T>) -> owner::Take<R>,
-  ) -> Option<R> {
+    select: impl FnOnce(&owner::StorageVtable<T, A>) -> owner::Take<R>,
+  ) -> Result<R, Refusal> {
     // SAFETY: The caller transfers the reference corresponding to this table.
-    let operation = select(unsafe { owner::operations(owner) });
+    let operation = select(unsafe { owner::operations::<T, A>(owner) });
     // SAFETY: The source's destructor is suppressed. Only a failing callback
     // leaves the reference untouched, including if a skipped element's Drop panics.
     unsafe { operation(owner, data, len) }
   }
 
-  /// Takes exclusive access to the current window without copying its elements.
-  /// Returns the original handle if another immutable view shares the backing
-  /// or the storage was supplied by a static slice, Arc slice or custom owner.
+  /// Takes exclusive access to the current window without copying its elements, as
+  /// [`Vec::try_into_mut`] does for the default allocator.
   ///
-  /// Thawing an empty inline vector, including one created by [`Self::new`],
-  /// gives the mutable handle zero capacity. Growing that handle requires a
-  /// budget and feature set that support heap storage. `VecMut::new`
-  /// starts with writable inline capacity for positive budgets and `Copy` elements.
-  pub fn try_into_mut(self) -> Result<VecMut<T, S>, Self> {
+  /// A handle that owns its heap block alone becomes a buffer with that block's own allocator, and
+  /// `alloc` is dropped. It asks that allocator for one small block. An inline or empty handle has no
+  /// allocator, and its elements stay inline in a buffer with `alloc`.
+  ///
+  /// # Errors
+  ///
+  /// Returns this handle as it was in a [`ConversionError`]:
+  /// [`Shared`](crate::ConversionErrorKind::Shared) if another handle shares the block,
+  /// [`ReadOnly`](crate::ConversionErrorKind::ReadOnly) if the storage is a static slice, an `Arc` or a
+  /// custom owner, and [`AllocError`](crate::ConversionErrorKind::AllocError) if memory is refused.
+  ///
+  /// The error drops `alloc`. To keep an arena, pass `&arena`.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  pub fn try_into_mut_in(self, alloc: A) -> Result<VecMut<T, S, A>, ConversionError<Self>> {
     if self.layout.is_inline() {
-      return Ok(self.into_inline_mut());
+      return Ok(self.into_inline_mut(alloc));
     }
+    self.thaw(ConversionError::new)
+  }
+
+  // The buffer, at any budget that holds a heap window, of a handle that is not inline, which has an
+  // allocator of its own if it can be taken.
+  //
+  // `fail` makes the error of the public form out of the handle and the reason. So the buffer is
+  // written once, into that form's own result: to change the error of a finished result moves the
+  // buffer too, by loads that are wider than the stores before them.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[inline(always)]
+  fn thaw<R: InlineSize, E>(
+    self,
+    fail: impl FnOnce(Self, Refusal) -> E,
+  ) -> Result<VecMut<T, R, A>, E> {
     #[cfg(packvec_atomic)]
     {
       if Layout::<T, S>::TWO_WORD_VEC {
-        return self.take_two_word_mut();
+        return self.take_two_word_mut(fail);
       }
       let mut this = ManuallyDrop::new(self);
       let prefix = this.layout.external_prefix_mut();
       let (owner, data, len) = (prefix.owner, prefix.data, this.layout.external_len());
-      // SAFETY: The reference is restored only if the take callback returns None.
-      match unsafe { Self::take_external(owner, data, len, |ops| ops.into_mut) } {
-        Some(window) => Ok(VecMut::from_window(window)),
-        None => Err(ManuallyDrop::into_inner(this)),
+      // SAFETY: The callback belongs to this handle's owner. It takes the handle's reference on
+      // success or unwind, and leaves it here on an error, which restores the handle.
+      match unsafe { (owner::operations::<T, A>(owner).into_mut)(owner, data, len) } {
+        Ok(thaw) => Ok(VecMut::from_thaw(thaw)),
+        Err(refusal) => Err(fail(ManuallyDrop::into_inner(this), refusal)),
       }
     }
+    // Without shared ownership only a static slice lies outside the handle.
     #[cfg(not(packvec_atomic))]
-    Err(self)
+    Err(fail(self, Refusal::ReadOnly))
   }
 
-  /// Takes exclusive access to the current window, cloning its elements only
-  /// when the backing is read-only or another immutable view shares it.
+  /// Takes exclusive access to the current window, as [`Self::try_into_mut_in`] does, and otherwise
+  /// clones its elements into a buffer in `alloc`. Refused memory ends the process.
   #[cfg(any(feature = "std", feature = "alloc"))]
-  pub fn into_mut(self) -> VecMut<T, S>
+  pub fn into_mut_in(self, alloc: A) -> VecMut<T, S, A>
   where
     T: Clone,
   {
-    self
-      .try_into_mut()
-      .unwrap_or_else(|shared| VecMut::from_window(Window::from_vec(shared.as_slice().to_vec())))
+    if self.layout.is_inline() {
+      return self.into_inline_mut(alloc);
+    }
+    match self.thaw(Self::unfit) {
+      Ok(buffer) => buffer,
+      Err(shared) => {
+        let copy = clone_in(shared.as_slice(), alloc);
+        VecMut::from_owned(OwnedWindow::from_vec(copy))
+      }
+    }
   }
 
-  /// Moves the current window into a vector without cloning elements. An
-  /// exclusively owned vector reuses its allocation. An inline window, or a
-  /// disjoint segment whose allocation is still shared, can require a new vector.
-  /// Returns the original handle if its elements cannot be moved.
+  /// Moves the current window into a vector without cloning elements, as [`Vec::try_into_vec`] does
+  /// for the default allocator.
+  ///
+  /// A handle that owns its heap block alone gives the vector up with that block's own allocator, and
+  /// `alloc` is dropped. The elements of an inline or empty handle, which has no allocator, move into
+  /// one new buffer from `alloc`.
+  ///
+  /// # Errors
+  ///
+  /// Returns this handle as it was in a [`ConversionError`]:
+  /// [`Shared`](crate::ConversionErrorKind::Shared) if another handle shares the block,
+  /// [`ReadOnly`](crate::ConversionErrorKind::ReadOnly) if the storage is a static slice, an `Arc` or a
+  /// custom owner, and [`AllocError`](crate::ConversionErrorKind::AllocError) if the memory for a new
+  /// buffer is refused. A frozen buffer asks its own allocator for one while a mutable sibling still
+  /// shares the memory.
+  ///
+  /// The error drops `alloc`. To keep an arena, pass `&arena`.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline]
-  pub fn try_into_vec(self) -> Result<StdVec<T>, Self> {
-    if S::HANDLE_BYTES == size_of::<usize>() {
-      let capacity = Self::INLINE_CAPACITY;
-      if self.layout.tag.get() == super::TINY_INLINE | capacity as u8 {
-        let mut values = StdVec::<T>::with_capacity(capacity);
-        // SAFETY: This initial cursor covers the entire inline payload. Copy
-        // exactly that many elements, including padding, to the fresh vector.
-        // Empty and zero-sized windows have no bytes to transfer.
-        unsafe {
-          if capacity != 0 && size_of::<T>() != 0 {
-            ptr::copy_nonoverlapping(
-              self.layout.payload.as_ptr().cast(),
-              values.as_mut_ptr(),
-              capacity,
-            );
-          }
-          values.set_len(capacity);
-        }
-        return Ok(values);
-      }
-      return Ok(self.take_one_word_box().into_vec());
-    }
-    #[cfg(packvec_atomic)]
-    if Layout::<T, S>::TWO_WORD_VEC {
-      return self.take_two_word_vec();
-    }
-    let mut this = ManuallyDrop::new(self);
-    #[cfg(packvec_atomic)]
-    let full_len = if vector::AVAILABLE && this.layout.uses_external_owner() {
-      // SAFETY: The consuming handle has exclusive access to its owner slot.
-      vector::full_len(unsafe { (*this.layout.external_ptr()).owner })
-    } else {
-      None
-    };
-    #[cfg(not(packvec_atomic))]
-    let full_len = None;
-    let (data, len, capacity) = if let Some(len) = full_len {
-      (this.layout.data().cast_mut().cast(), len, len)
-    } else {
-      if S::USIZE == 0 && this.layout.is_inline() {
-        // A zero-budget inline window is empty for every element type.
-        return Ok(StdVec::new());
-      }
-      // SAFETY: Only failure below reads the original handle again.
-      let values = unsafe { Self::take_backing_vec(&mut this) };
-      let Some(values) = values else {
-        return Err(ManuallyDrop::into_inner(this));
-      };
-      let mut values = ManuallyDrop::new(values);
-      (values.as_mut_ptr(), values.len(), values.capacity())
-    };
-    // SAFETY: A full raw marker carries the original length and has matching
-    // capacity. For other backings the recovered vector supplies all three parts.
-    Ok(unsafe { StdVec::from_raw_parts(data, len, capacity) })
+  pub fn try_into_vec_in(self, alloc: A) -> Result<StdVec<T, A>, ConversionError<Self>> {
+    self.take_vec(alloc, |vector, refusal, _| {
+      ConversionError::new(vector, refusal)
+    })
   }
 
-  #[cfg(any(feature = "std", feature = "alloc"))]
-  #[inline(never)]
-  fn take_one_word_box(self) -> std::boxed::Box<[T]> {
-    let range = self.layout.inline_range();
-    let len = range.len();
-    let mut values = std::boxed::Box::<[T]>::new_uninit_slice(len);
-    // SAFETY: The source is the initialized inline window and its entire
-    // non-ZST payload fits in seven bytes. The fresh allocation has room for
-    // len aligned elements. Dropping this inline handle never visits them.
-    unsafe {
-      if size_of::<T>() != 0 && len != 0 {
-        let src = self.layout.payload.as_ptr().cast::<T>().add(range.start);
-        super::copy_tiny(src.cast(), values.as_mut_ptr().cast(), len * size_of::<T>());
-      }
-      values.assume_init()
-    }
-  }
-
-  /// # Safety
+  /// Moves the current elements into a vector, as [`Self::try_into_vec_in`] does, and otherwise
+  /// clones the visible window into a vector in `alloc`. Refused memory ends the process.
   ///
-  /// The caller must own a live descriptor and may use it again only after `None`.
-  /// Success transfers ownership and unwinding may already have dropped elements.
+  /// `ThinVec::into_vec_in` differs: it always clones into `alloc`, whereas this takes the block of a
+  /// handle that owns it alone, with the block's allocator, and drops `alloc`. Copy
+  /// [`Self::as_slice`] to have the elements in `alloc` in any case.
   #[cfg(any(feature = "std", feature = "alloc"))]
-  #[inline(never)]
-  unsafe fn take_backing_vec(this: &mut ManuallyDrop<Self>) -> Option<StdVec<T>> {
-    // SAFETY: This transfers ownership under the same contract.
-    unsafe { Self::take_owned_window(this) }
+  pub fn into_vec_in(self, alloc: A) -> StdVec<T, A>
+  where
+    T: Clone,
+  {
+    match self.take_vec(alloc, |vector, (), alloc| (vector, alloc)) {
+      Ok(values) => values,
+      Err((shared, alloc)) => clone_in(shared.as_slice(), alloc),
+    }
   }
 
+  // This handle, which could not be taken apart, for a form whose error has one meaning. Refused memory
+  // ends the process.
   #[cfg(any(feature = "std", feature = "alloc"))]
   #[inline(always)]
-  unsafe fn take_owned_window(this: &mut ManuallyDrop<Self>) -> Option<StdVec<T>> {
+  fn unfit(self, refusal: Refusal) -> Self {
+    ConversionError::new(self, refusal).unfit()
+  }
+
+  // `fail` makes the error of the public form out of the handle, the reason and `alloc`, as for `thaw`.
+  //
+  // Only an exact vector that was never shared is taken here, and it needs no call. Every other handle
+  // goes through one call, to `take_backing_vec` or `take_two_words`. This half is inlined into the
+  // public forms, and those into their callers, for as long as it is small. A take behind a call
+  // returns the vector in memory, stored word by word and often read back by wider loads.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[inline(always)]
+  fn take_vec<R: Reason, E>(
+    self,
+    alloc: A,
+    fail: impl FnOnce(Self, R, A) -> E,
+  ) -> Result<StdVec<T, A>, E> {
+    if S::HANDLE_BYTES == size_of::<usize>() {
+      let capacity = Layout::<T, S>::INLINE_CAPACITY;
+      if self.layout.tag.get() == super::TINY_INLINE | capacity as u8
+        && size_of::<T>() != 0
+        && let Ok(layout) = core::alloc::Layout::array::<T>(capacity)
+        && layout.size() != 0
+      {
+        // This initial cursor covers the entire inline payload, whose size is a constant.
+        let memory = Memory::allocate(&alloc, layout).map(Memory::into_ptr);
+        let Ok(memory) = memory else {
+          return Err(fail(self, R::of(Refusal::Memory(layout)), alloc));
+        };
+        let data = memory.as_ptr().cast::<T>();
+        // SAFETY: Copy exactly `capacity` elements, including padding, to fresh memory made for
+        // them, which the vector takes with its allocator. An inline handle drops none.
+        return Ok(unsafe {
+          ptr::copy_nonoverlapping(self.layout.payload.as_ptr().cast(), data, capacity);
+          StdVec::from_raw_parts_in(data, capacity, capacity, alloc)
+        });
+      }
+      return self.move_inline_into_vec(alloc, fail);
+    }
     #[cfg(packvec_atomic)]
+    {
+      if Layout::<T, S>::TWO_WORD_VEC {
+        return self.take_two_word_vec(alloc, fail);
+      }
+      let mut this = ManuallyDrop::new(self);
+      let full_len = if vector::AVAILABLE && this.layout.uses_external_owner() {
+        // SAFETY: The consuming handle has exclusive access to its owner slot.
+        vector::full_len(unsafe { (*this.layout.external_ptr()).owner })
+      } else {
+        None
+      };
+      let (data, len, capacity, maker) = if let Some(len) = full_len {
+        // SAFETY: The raw descriptor is consumed here, with the allocator that came in with it.
+        let maker = unsafe { vector::take_unit::<A>() };
+        (this.layout.data().cast_mut().cast(), len, len, maker)
+      } else {
+        if S::USIZE == 0 && this.layout.is_inline() {
+          // A zero-budget inline window is empty for every element type.
+          return Ok(StdVec::new_in(alloc));
+        }
+        // SAFETY: Only failure below reads the handle again.
+        match unsafe { Self::take_backing_vec(&mut this, alloc) } {
+          Ok(values) => values.into_raw_parts_with_allocator(),
+          Err((reason, alloc)) => return Err(fail(ManuallyDrop::into_inner(this), reason, alloc)),
+        }
+      };
+      // SAFETY: A full raw marker carries the original length and has matching
+      // capacity. For other backings the recovered vector supplies all four parts.
+      Ok(unsafe { StdVec::from_raw_parts_in(data, len, capacity, maker) })
+    }
+    #[cfg(not(packvec_atomic))]
+    {
+      if !self.layout.is_inline() {
+        return Err(fail(self, R::of(Refusal::ReadOnly), alloc));
+      }
+      if S::USIZE == 0 {
+        // A zero-budget inline window is empty for every element type.
+        return Ok(StdVec::new_in(alloc));
+      }
+      self.move_inline_into_vec(alloc, fail)
+    }
+  }
+
+  // An inline handle's elements in a vector in `alloc`.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[inline(always)]
+  fn move_inline_into_vec<R: Reason, E>(
+    self,
+    alloc: A,
+    fail: impl FnOnce(Self, R, A) -> E,
+  ) -> Result<StdVec<T, A>, E> {
+    // SAFETY: The callers' handle is inline. It is forgotten after a success.
+    match unsafe { self.copy_into_vec(alloc) } {
+      Ok(values) => {
+        core::mem::forget(self);
+        Ok(values)
+      }
+      Err((reason, alloc)) => Err(fail(self, reason, alloc)),
+    }
+  }
+
+  /// As `move_inline_into_vec`, by one exact request, for a handle that the caller holds.
+  ///
+  /// # Safety
+  ///
+  /// The handle is inline. After a success its elements are the vector's, and the caller forgets it.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[inline(always)]
+  unsafe fn copy_into_vec<R: Reason>(&self, alloc: A) -> Result<StdVec<T, A>, (R, A)> {
+    let (data, len) = self.copy_out(&alloc);
+    if data.is_null() {
+      let refusal = match core::alloc::Layout::array::<T>(len) {
+        Ok(layout) => Refusal::Memory(layout),
+        Err(_) => Refusal::Shape,
+      };
+      return Err((R::of(refusal), alloc));
+    }
+    // SAFETY: `copy_out` copied the `len` elements into a buffer from `alloc` with room for exactly
+    // them, or into none where they have no bytes. The caller gives up those in the handle.
+    Ok(unsafe { StdVec::from_raw_parts_in(data, len, len, alloc) })
+  }
+
+  // The start and the length of a copy of an inline window in memory from `alloc`, or null for a
+  // refusal. Two words in registers: a vector would be returned in memory.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[inline(never)]
+  fn copy_out(&self, alloc: &A) -> (*mut T, usize) {
+    let range = self.layout.inline_range();
+    let len = range.len();
+    if size_of::<T>() == 0 || len == 0 {
+      return (ptr::NonNull::dangling().as_ptr(), len);
+    }
+    let refused = (ptr::null_mut(), len);
+    let Ok(layout) = core::alloc::Layout::array::<T>(len) else {
+      return refused;
+    };
+    let Ok(memory) = Memory::allocate(alloc, layout) else {
+      return refused;
+    };
+    let data = memory.into_ptr().as_ptr().cast::<T>();
+    // SAFETY: The source is the initialized inline window, which lies in the payload. The fresh
+    // memory has room for `len` aligned elements. A one-word payload has at most seven bytes.
+    unsafe {
+      let elements = self.layout.payload.as_ptr().cast::<T>().add(range.start);
+      if S::HANDLE_BYTES == size_of::<usize>() {
+        super::copy_tiny(elements.cast(), data.cast(), layout.size());
+      } else {
+        ptr::copy_nonoverlapping(elements, data, len);
+      }
+    }
+    (data, len)
+  }
+
+  /// The vector of an external handle, with its own allocator, or an inline handle's elements in one in
+  /// `alloc`.
+  ///
+  /// The external owner is tested first: a vector's header is the most frequent case.
+  ///
+  /// # Safety
+  ///
+  /// The caller must own a live descriptor and may use it again only after an error.
+  /// Success transfers ownership and unwinding may already have dropped elements.
+  #[cfg(packvec_atomic)]
+  #[inline(never)]
+  unsafe fn take_backing_vec<R: Reason>(
+    this: &mut ManuallyDrop<Self>,
+    alloc: A,
+  ) -> Result<StdVec<T, A>, (R, A)> {
     if this.layout.uses_external_owner() {
       let owner = this.layout.external_prefix_mut().owner;
       let (data, len) = (this.layout.data(), this.layout.external_len());
-      if owner.addr() & 1 == 0 && !vector::raw(owner) {
+      // A vector is returned as it comes. To change the error of a finished result moves the vector.
+      let refusal = if owner.addr() & 1 == 0 && !vector::raw(owner) {
         // SAFETY: Even non-raw owners are real vector headers, and the
         // caller suppresses this handle's destructor on success or unwind.
-        return unsafe { owner::direct_into_vec(owner, data, len) };
-      }
-      // SAFETY: The caller suppressed Drop. The callback owns a successful take
-      // or unwind, while a failed take leaves the original reference untouched.
-      return unsafe { Self::take_external(owner, data, len, |ops| ops.into_vec) };
+        match unsafe { owner::direct_into_vec(owner, data, len) } {
+          Ok(values) => return Ok(values),
+          Err(refusal) => refusal,
+        }
+      } else {
+        // SAFETY: The caller suppressed Drop. The callback owns a successful take
+        // or unwind, while a failed take leaves the original reference untouched.
+        match unsafe { Self::take_external(owner, data, len, |ops| ops.into_vec) } {
+          Ok(values) => return Ok(values),
+          Err(refusal) => refusal,
+        }
+      };
+      return Err((R::of(refusal), alloc));
     }
     if this.layout.is_inline() {
-      // SAFETY: The caller has suppressed Drop and forgets this slot on success.
-      Some(unsafe { ManuallyDrop::take(this) }.take_inline_vec())
-    } else {
-      None
+      // SAFETY: The caller gives the handle up after a success.
+      return unsafe { this.copy_into_vec(alloc) };
     }
-  }
-
-  #[cfg(any(feature = "std", feature = "alloc"))]
-  #[inline(never)]
-  fn take_inline_vec(self) -> StdVec<T> {
-    self.into_inline_mut().into_vec()
-  }
-
-  /// Moves the current elements into a vector, cloning the visible window
-  /// only if it cannot be moved out of its backing storage.
-  #[cfg(any(feature = "std", feature = "alloc"))]
-  pub fn into_vec(self) -> StdVec<T>
-  where
-    T: Clone,
-  {
-    self
-      .try_into_vec()
-      .unwrap_or_else(|shared| shared.as_slice().to_vec())
-  }
-
-  pub(crate) const fn fits_static(len: usize) -> bool {
-    Layout::<T, S>::FITS_EXTERNAL && len <= isize::MAX as usize
-  }
-
-  /// Borrows a static slice without copying, including when its elements would
-  /// fit inline. Returns `None` if the handle is smaller than three machine
-  /// words or the slice has more than `isize::MAX` elements.
-  ///
-  /// This constructor works with just `core`. The elements can be shared
-  /// across threads and need only implement `Sync`.
-  ///
-  /// ```compile_fail
-  /// use core::cell::Cell;
-  /// use packvec::Vec;
-  ///
-  /// fn handle(cells: &'static [Cell<u8>]) -> Vec<Cell<u8>> {
-  ///     Vec::from_static(cells)
-  /// }
-  /// ```
-  pub const fn try_from_static(values: &'static [T]) -> Option<Self>
-  where
-    T: Sync,
-  {
-    match Layout::try_static(values.as_ptr(), values.len()) {
-      Some(layout) => Some(Self { layout }),
-      None => None,
-    }
+    // What is left is the static slice of a compact handle.
+    Err((R::of(Refusal::ReadOnly), alloc))
   }
 
   /// Takes a vector. A handle of at least three words keeps its allocation,
@@ -684,55 +942,51 @@ impl<T, S: InlineSize> Vec<T, S> {
   /// in 31 bits on 64-bit targets or 15 bits on 32-bit targets. Other smaller
   /// handles copy fitting elements inline.
   ///
-  /// Returns the original vector if neither representation can hold it.
   /// The shared constructor requires `Send + Sync` because clones can share
   /// their elements across threads. It is available with `alloc` or `std` on
   /// targets with pointer-width atomics, or with the `extra-platforms` feature.
+  ///
+  /// The vector's allocator goes into the handle's heap block, and is dropped where there is none.
+  /// Where the allocator has no size and no destructor, as the default one, a vector of exact
+  /// capacity is kept without a block. **Its first clone, slice or split then allocates one, and
+  /// refused memory ends the process there.** Spare capacity for the block avoids that, and so does
+  /// [`Self::copy_from_slice_in`]. With any other allocator the block is made here, in the spare
+  /// capacity where it fits.
+  ///
+  /// # Errors
+  ///
+  /// Returns the vector as it was in a [`ConversionError`]:
+  /// [`Unrepresentable`](crate::ConversionErrorKind::Unrepresentable) if the handle cannot hold it,
+  /// and [`AllocError`](crate::ConversionErrorKind::AllocError) if the block is refused.
   #[cfg(packvec_atomic)]
   #[inline]
-  pub fn try_from_vec(values: StdVec<T>) -> Result<Self, StdVec<T>>
+  pub fn try_from_vec(values: StdVec<T, A>) -> Result<Self, ConversionError<StdVec<T, A>>>
   where
     T: Copy + Send + Sync,
   {
     if Layout::<T, S>::fits_two_word_vec(0) {
-      if !Layout::<T, S>::fits_two_word_vec(values.len()) {
-        // An unrepresentable non-ZST vector cannot fit inline in two words either.
-        return Err(values);
-      }
-      return Ok(Self {
-        layout: Layout::two_word_vec::<true>(values),
-      });
+      // An unrepresentable non-ZST vector cannot fit inline in two words either.
+      return Layout::two_word_vec::<true, A>(values).map(Self::from_layout);
     }
     if Layout::<T, S>::FITS_EXTERNAL {
       if size_of::<T>() != 0 {
         if vector::AVAILABLE && S::HANDLE_BYTES >= 4 * size_of::<usize>() && S::HANDLE_BYTES <= 128
         {
-          return Ok(Self {
-            layout: Layout::adopt_wide_vec(values),
-          });
+          return Layout::adopt_wide_vec(values).map(Self::from_layout);
         }
-        let empty = values.capacity() == 0;
-        if !vector::AVAILABLE && empty {
-          return Ok(Self::new());
+        if !vector::keeps_raw::<A>() && values.capacity() == 0 {
+          return Ok(Self::blank());
         }
-        let mut layout = Self::adopt_vec(values);
-        if empty {
-          // An exact, zero-capacity non-ZST std::vec::Vec owns no allocation. Its zero
-          // length also initializes the inline cursor to zero at every size.
-          layout.tag = NonZeroU8::MIN;
-        }
-        return Ok(Self { layout });
+        return Self::adopt_vec::<true>(values).map(Self::from_layout);
       }
-      if values.len() > Self::INLINE_CAPACITY {
+      if values.len() > Layout::<T, S>::INLINE_CAPACITY {
         return Self::try_from_shared_vec(values);
       }
     }
-    if values.len() > Self::INLINE_CAPACITY {
-      return Err(values);
+    if values.len() > Layout::<T, S>::INLINE_CAPACITY {
+      return Err(ConversionError::unrepresentable(values));
     }
-    Ok(Self {
-      layout: Layout::copy_inline(&values),
-    })
+    Ok(Self::from_layout(Layout::copy_inline(&values)))
   }
 
   /// Takes ownership of a boxed slice without copying its elements, including
@@ -740,18 +994,23 @@ impl<T, S: InlineSize> Vec<T, S> {
   /// original allocation through [`Self::try_into_vec`].
   ///
   /// Uses the same sizes, element lengths and target requirements as
-  /// [`Self::try_from_shared_vec`]. Returns the original box on failure.
+  /// [`Self::try_from_shared_vec`].
+  ///
+  /// # Errors
+  ///
+  /// Returns the box as it was in a [`ConversionError`], as [`Self::try_from_shared_vec`] does.
   #[cfg(packvec_atomic)]
-  pub fn try_from_boxed_slice(values: Box<[T]>) -> Result<Self, Box<[T]>>
+  pub fn try_from_boxed_slice(values: Box<[T], A>) -> Result<Self, ConversionError<Box<[T], A>>>
   where
     T: Send + Sync,
   {
     if (!Layout::<T, S>::FITS_EXTERNAL && !Layout::<T, S>::fits_two_word_vec(values.len()))
       || values.len() > isize::MAX as usize
     {
-      return Err(values);
+      return Err(ConversionError::unrepresentable(values));
     }
-    Self::try_from_shared_vec(values.into_vec()).map_err(StdVec::into_boxed_slice)
+    Self::try_from_shared_vec(values.into_vec())
+      .map_err(|error| error.map(StdVec::into_boxed_slice))
   }
 
   /// Keeps a vector's allocation in shared storage for any `Send + Sync`
@@ -768,47 +1027,142 @@ impl<T, S: InlineSize> Vec<T, S> {
   /// On targets with suitable pointer alignment, two words can hold a vector
   /// of non-zero-sized elements with a length up to 2,147,483,647 on 64-bit
   /// targets or 32,767 on 32-bit targets. The first share or window adjustment
-  /// of a two-word exact-capacity vector allocates its owner. Returns the
-  /// original vector if its backing cannot be represented.
+  /// of a two-word exact-capacity vector allocates its owner.
+  ///
+  /// The vector's allocator goes into the handle's heap block, and is dropped where there is none.
+  /// Where the allocator has no size and no destructor, as the default one, a vector of exact
+  /// capacity is kept without a block. **Its first clone, slice or split then allocates one, and
+  /// refused memory ends the process there.** Spare capacity for the block avoids that, and so does
+  /// [`Self::copy_from_slice_in`]. With any other allocator the block is made here, in the spare
+  /// capacity where it fits.
+  ///
+  /// # Errors
+  ///
+  /// Returns the vector as it was in a [`ConversionError`]:
+  /// [`Unrepresentable`](crate::ConversionErrorKind::Unrepresentable) if the handle cannot hold it,
+  /// and [`AllocError`](crate::ConversionErrorKind::AllocError) if the block is refused.
   #[cfg(packvec_atomic)]
   #[inline]
-  pub fn try_from_shared_vec(values: StdVec<T>) -> Result<Self, StdVec<T>>
+  pub fn try_from_shared_vec(values: StdVec<T, A>) -> Result<Self, ConversionError<StdVec<T, A>>>
   where
     T: Send + Sync,
   {
-    const { assert!(align_of::<vector::VecHeader<T>>() >= 2) };
-    let len = values.len();
-    if Layout::<T, S>::fits_two_word_vec(len) {
-      return Ok(Self {
-        layout: Layout::two_word_vec::<false>(values),
-      });
+    const { assert!(align_of::<vector::VecHeader<T, A>>() >= 2) };
+    if Layout::<T, S>::fits_two_word_vec(0) {
+      return Layout::two_word_vec::<false, A>(values).map(Self::from_layout);
     }
+    let len = values.len();
     // A non-ZST std::vec::Vec's allocation already limits its length to isize::MAX.
     if !Layout::<T, S>::FITS_EXTERNAL || (size_of::<T>() == 0 && len > isize::MAX as usize) {
-      return Err(values);
+      return Err(ConversionError::unrepresentable(values));
     }
-    Ok(Self {
-      layout: Self::adopt_vec(values),
-    })
+    if !vector::keeps_raw::<A>() && size_of::<T>() != 0 && values.capacity() == 0 {
+      // There is no memory to keep, so there is no block for the allocator, which is dropped.
+      return Ok(Self::blank());
+    }
+    Self::adopt_vec::<false>(values).map(Self::from_layout)
   }
 
   #[cfg(packvec_atomic)]
   #[inline(always)]
-  fn adopt_vec(mut values: StdVec<T>) -> Layout<T, S> {
-    let len = values.len();
-    let (data, owner) = if vector::AVAILABLE && size_of::<T>() != 0 && values.capacity() == len {
-      let data = values.as_mut_ptr();
-      core::mem::forget(values);
-      (data, vector::full_owner(len))
+  fn adopt_vec<const INLINE_EMPTY: bool>(
+    values: StdVec<T, A>,
+  ) -> Result<Layout<T, S>, ConversionError<StdVec<T, A>>> {
+    let (data, len, capacity, alloc) = vector::take_apart(values);
+    let owner = if capacity == len && size_of::<T>() != 0 && vector::keeps_raw::<A>() {
+      core::mem::forget(alloc);
+      if INLINE_EMPTY && len == 0 {
+        // An exact, zero-capacity non-ZST std::vec::Vec owns no allocation. Its zero length also
+        // initializes the inline cursor to zero at every size. The kind goes with the length into one
+        // store: a tag that is written over the finished word splits that, for every other vector too,
+        // and the handle is then read by loads that are wider than the pieces.
+        return Ok(Layout::external(
+          data,
+          vector::full_owner(0),
+          0,
+          NonZeroU8::MIN,
+        ));
+      }
+      vector::full_owner(len)
     } else {
-      vector::place_header(values)
+      // SAFETY: These are the parts of the vector, which nothing else holds.
+      unsafe { vector::place_header::<T, A, { vector::ANY_LEN }>(data, len, capacity, alloc) }?
     };
-    Layout::external(
+    Ok(Layout::external(
       owner::initial_data(data),
       owner,
       len,
       NonZeroU8::new(EXTERNAL).unwrap(),
-    )
+    ))
+  }
+
+  /// Memory from `alloc` for `len` elements and the header of a vector over them, by one request, or
+  /// why there is none. A handle of at least three words takes it, by `fill_room`.
+  #[cfg(packvec_atomic)]
+  pub(crate) fn reserve_room(len: usize, alloc: &A) -> Result<Room<T, A>, Refusal> {
+    let base = ptr::NonNull::dangling().as_ptr();
+    if size_of::<T>() == 0 {
+      // There is no buffer whose spare capacity could hold the header.
+      return match vector::reserve_header(base, len, usize::MAX, alloc) {
+        Ok(place) => Ok(Room {
+          base,
+          capacity: usize::MAX,
+          place: Some(place),
+        }),
+        Err(layout) => Err(Refusal::Memory(layout)),
+      };
+    }
+    let capacity = if len == 0 || vector::keeps_raw::<A>() {
+      len
+    } else {
+      len + header_room::<T, A>()
+    };
+    let mut room = Room {
+      base,
+      capacity,
+      place: None,
+    };
+    if capacity != 0 {
+      let layout = core::alloc::Layout::array::<T>(capacity).map_err(|_| Refusal::Shape)?;
+      match Memory::allocate(alloc, layout) {
+        Ok(memory) => room.base = memory.into_ptr().as_ptr().cast(),
+        Err(_) => return Err(Refusal::Memory(layout)),
+      }
+    }
+    Ok(room)
+  }
+
+  /// Moves `len` elements into a room that was reserved for them, and shares it. Nothing is refused
+  /// here.
+  ///
+  /// # Safety
+  ///
+  /// `reserve_room` made `room` for `len` elements with this `alloc`. The elements at `elements` are
+  /// initialized, and the caller gives them up. The budget holds an external descriptor, and `len` is
+  /// at most `isize::MAX`.
+  #[cfg(packvec_atomic)]
+  pub(crate) unsafe fn fill_room(room: Room<T, A>, elements: *const T, len: usize, alloc: A) -> Self
+  where
+    T: Send + Sync,
+  {
+    // SAFETY: The caller's. The room is new memory with `capacity` slots from `alloc`, or has none
+    // where it has no bytes.
+    let values = unsafe {
+      ptr::copy_nonoverlapping(elements, room.base, len);
+      StdVec::from_raw_parts_in(room.base, len, room.capacity, alloc)
+    };
+    if let Some(place) = room.place {
+      // SAFETY: The block was made for the header of this vector.
+      let (base, owner) = unsafe { vector::fill_header(values, place) };
+      return owner::external(owner::initial_data(base), owner, len);
+    }
+    match Self::try_from_shared_vec(values) {
+      Ok(vector) => vector,
+      Err(error) => {
+        drop(error.unfit());
+        unreachable!("the room holds the vector and its header")
+      }
+    }
   }
 
   #[cfg(packvec_atomic)]
@@ -816,7 +1170,7 @@ impl<T, S: InlineSize> Vec<T, S> {
     if size_of::<T>() == 0 {
       let owner = self.layout.owner();
       // SAFETY: This external descriptor holds a live reference to its backing.
-      unsafe { owner::operations::<T>(owner) }.zst_base
+      unsafe { owner::operations::<T, A>(owner) }.zst_base
     } else {
       None
     }
@@ -825,7 +1179,7 @@ impl<T, S: InlineSize> Vec<T, S> {
   pub(crate) fn shared_slice(&self) -> &[T] {
     #[cfg(packvec_atomic)]
     if Layout::<T, S>::TWO_WORD_VEC {
-      return self.layout.two_word_slice();
+      return self.layout.two_word_slice::<A>();
     }
     let data = self.layout.data();
     #[cfg(packvec_atomic)]
@@ -862,9 +1216,7 @@ impl<T, S: InlineSize> Vec<T, S> {
     debug_assert!(range.start <= range.end && range.end <= len);
     #[cfg(packvec_atomic)]
     if Layout::<T, S>::TWO_WORD_VEC {
-      return Self {
-        layout: self.layout.share_two_word(range),
-      };
+      return Self::from_layout(self.layout.share_two_word::<A>(range));
     }
     let data = self.subwindow_data(range.start);
     let kind = self.layout.tag;
@@ -876,16 +1228,14 @@ impl<T, S: InlineSize> Vec<T, S> {
       // SAFETY: The source is a three- or four-word external descriptor for
       // non-ZSTs, and the range is an ordered subrange of the visible length.
       let (owner, kind) = unsafe { self.retain_window(range.start, len - range.end, len) };
-      return Self {
-        layout: Layout::external(data, owner, range.end - range.start, kind),
-      };
+      return Self::from_layout(Layout::external(data, owner, range.end - range.start, kind));
     }
     // SAFETY: The original data word and visible length belong to this source.
     // The checked range gives the number of elements omitted at each end.
     let owner = unsafe {
       self
         .layout
-        .retain_owner(self.layout.data(), len, range.start, len - range.end)
+        .retain_owner::<A>(self.layout.data(), len, range.start, len - range.end)
     };
     // A packed tag also carries length bits. In wider handles the tag only
     // distinguishes static and owned storage, which retention preserves.
@@ -895,7 +1245,7 @@ impl<T, S: InlineSize> Vec<T, S> {
       kind
     };
     let layout = Layout::external(data, owner, range.end - range.start, kind);
-    Self { layout }
+    Self::from_layout(layout)
   }
 
   /// Retains this window's owner for a subwindow that omits `front` elements
@@ -933,7 +1283,7 @@ impl<T, S: InlineSize> Vec<T, S> {
       return (owner, kind);
     }
     // SAFETY: Only an initialized, pinned std::vec::Vec header has both low bits clear.
-    unsafe { vector::VecHeader::<T>::retain(owner) };
+    unsafe { vector::VecHeader::<T, A>::retain(owner) };
     (owner.cast_const(), NonZeroU8::new(EXTERNAL).unwrap())
   }
 
@@ -971,7 +1321,7 @@ impl<T, S: InlineSize> Vec<T, S> {
     // narrowing returns: built before the call, it waits in memory, and its
     // last word is then stored in pieces that a whole-word reload cannot
     // forward.
-    let suffix = PendingSuffix::<T, S> {
+    let suffix = PendingSuffix::<T, S, A> {
       data,
       owner,
       len: len - at,
@@ -1008,7 +1358,7 @@ impl<T, S: InlineSize> Vec<T, S> {
     unsafe {
       self
         .layout
-        .retain_loaded_owner(owner, self.layout.data(), len, front, back)
+        .retain_loaded_owner::<A>(owner, self.layout.data(), len, front, back)
     }
   }
 
@@ -1019,12 +1369,12 @@ impl<T, S: InlineSize> Vec<T, S> {
     #[cfg(packvec_atomic)]
     if Layout::<T, S>::TWO_WORD_VEC {
       if count != 0 {
-        self.layout.keep_two_word(count..len);
+        self.layout.keep_two_word::<A>(count..len);
       }
       return;
     }
     let data = self.subwindow_data(count);
-    let owner = self.layout.narrow_owner(count, 0);
+    let owner = self.layout.narrow_owner::<A>(count, 0);
     self.layout.external_prefix_mut().data = data.cast();
     self
       .layout
@@ -1035,10 +1385,10 @@ impl<T, S: InlineSize> Vec<T, S> {
     debug_assert!(len <= self.len());
     #[cfg(packvec_atomic)]
     if Layout::<T, S>::TWO_WORD_VEC {
-      self.layout.keep_two_word(0..len);
+      self.layout.keep_two_word::<A>(0..len);
       return;
     }
-    let owner = self.layout.narrow_owner(0, self.len() - len);
+    let owner = self.layout.narrow_owner::<A>(0, self.len() - len);
     self
       .layout
       .set_external_len(len, Layout::<T, S>::external_kind(owner));
@@ -1074,14 +1424,12 @@ impl<T, S: InlineSize> Vec<T, S> {
   #[cfg(packvec_atomic)]
   #[inline(always)]
   unsafe fn rebuild_retained_descriptor(&self, owner: *const ()) -> Self {
-    Self {
-      layout: Layout::external(
-        self.layout.data().cast(),
-        owner,
-        self.layout.external_len(),
-        self.layout.tag,
-      ),
-    }
+    Self::from_layout(Layout::external(
+      self.layout.data().cast(),
+      owner,
+      self.layout.external_len(),
+      self.layout.tag,
+    ))
   }
 
   /// Copies an external descriptor word by word, with `owner` in place of its
@@ -1134,13 +1482,9 @@ impl<T, S: InlineSize> Vec<T, S> {
       let data = self.layout.data();
       let owner = unsafe {
         if let Some(len) = vector::full_len(owner) {
-          vector::publish(
-            slot,
-            owner,
-            vector::VecHeader::<T>::new(data.cast(), len, len, 2),
-          )
+          vector::publish::<T, A>(slot, owner, vector::Parts::new(data.cast(), len, len))
         } else {
-          vector::promote::<T>(slot, owner, data, self.layout.external_len())
+          vector::promote::<T, A>(slot, owner, data, self.layout.external_len())
         }
       };
       return unsafe { self.copy_retained_descriptor(owner) };
@@ -1150,7 +1494,7 @@ impl<T, S: InlineSize> Vec<T, S> {
       unsafe { arc::retain::<T>(owner, self.layout.data(), self.layout.external_len()) };
     } else if owner != STATIC_OWNER {
       // SAFETY: The caller supplied a tagged pointer and excluded raw geometry.
-      unsafe { (owner::managed_operations::<T>(owner).clone)(owner) };
+      unsafe { owner::retain_managed(owner) };
     }
     // SAFETY: These owner slots are immutable. Compact descriptors fit in a
     // few words; wide descriptors only need the prefix, length and final word.
@@ -1217,7 +1561,7 @@ impl<T, S: InlineSize> Vec<T, S> {
       if owner.addr() & 1 != 0 || vector::raw(owner) {
         return self.clone_tagged_owner(owner);
       }
-      vector::VecHeader::<T>::retain(owner);
+      vector::VecHeader::<T, A>::retain(owner);
       self.copy_retained_descriptor(owner)
     }
   }
@@ -1228,7 +1572,7 @@ impl<T, S: InlineSize> Vec<T, S> {
     let data = source.layout.data();
     let len = source.layout.external_len();
     // SAFETY: Cloning retains the source's complete external window.
-    let owner = unsafe { source.layout.retain_owner(data, len, 0, 0) };
+    let owner = unsafe { source.layout.retain_owner::<A>(data, len, 0, 0) };
     let previous = if self.layout.uses_external_owner() {
       Some((
         *self.layout.external_prefix_mut(),
@@ -1243,29 +1587,120 @@ impl<T, S: InlineSize> Vec<T, S> {
     if let Some((prefix, len)) = previous {
       // SAFETY: The exclusive destination transferred its old descriptor here.
       // Inline elements are Copy; all other owners are released exactly once.
-      unsafe { owner::release_owner::<T>(prefix.owner, prefix.data, len) };
+      unsafe { owner::release_owner::<T, A>(prefix.owner, prefix.data, len) };
     }
   }
 
   pub(crate) fn clone_shared(&self) -> Self {
     #[cfg(packvec_atomic)]
     if Layout::<T, S>::TWO_WORD_VEC {
-      return Self {
-        layout: self.layout.share_two_word(0..self.len()),
-      };
+      return Self::from_layout(self.layout.share_two_word::<A>(0..self.len()));
     }
     let data = self.layout.data();
     let len = self.layout.external_len();
     // SAFETY: Cloning retains the source's complete external window.
-    let owner = unsafe { self.layout.retain_owner(data, len, 0, 0) };
+    let owner = unsafe { self.layout.retain_owner::<A>(data, len, 0, 0) };
     let layout = Layout::external(
       data.cast(),
       owner,
       len,
       Layout::<T, S>::external_kind(owner),
     );
-    Self { layout }
+    Self::from_layout(layout)
   }
+}
+
+// The plain forms, on the default allocator. Refused memory ends the process, and an error has one
+// meaning: the storage is shared or read-only.
+impl<T, S: InlineSize> Vec<T, S> {
+  /// Takes exclusive access to the current window without copying its elements.
+  /// Returns the original handle if another immutable view shares the backing
+  /// or the storage was supplied by a static slice, Arc slice or custom owner.
+  ///
+  /// Thawing an empty inline vector, including one created by [`Self::new`],
+  /// gives the mutable handle zero capacity. Growing that handle requires a
+  /// budget and feature set that support heap storage. `VecMut::new`
+  /// starts with writable inline capacity for positive budgets and `Copy` elements.
+  pub fn try_into_mut(self) -> Result<VecMut<T, S>, Self> {
+    if self.layout.is_inline() {
+      return Ok(self.into_inline_mut(DEFAULT_ALLOC));
+    }
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    {
+      self.thaw(Self::unfit)
+    }
+    #[cfg(not(any(feature = "std", feature = "alloc")))]
+    {
+      Err(self)
+    }
+  }
+
+  /// Takes exclusive access to the current window, cloning its elements only
+  /// when the backing is read-only or another immutable view shares it.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  pub fn into_mut(self) -> VecMut<T, S>
+  where
+    T: Clone,
+  {
+    self.into_mut_in(DEFAULT_ALLOC)
+  }
+
+  /// Moves the current window into a vector without cloning elements. An
+  /// exclusively owned vector reuses its allocation. An inline window, or a
+  /// disjoint segment whose allocation is still shared, can require a new vector.
+  /// Returns the original handle if its elements cannot be moved.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[inline]
+  pub fn try_into_vec(self) -> Result<StdVec<T>, Self> {
+    self.take_vec(DEFAULT_ALLOC, |vector, (), _| vector)
+  }
+
+  /// Moves the current elements into a vector, cloning the visible window
+  /// only if it cannot be moved out of its backing storage.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  pub fn into_vec(self) -> StdVec<T>
+  where
+    T: Clone,
+  {
+    self.into_vec_in(DEFAULT_ALLOC)
+  }
+
+  pub(crate) const fn fits_static(len: usize) -> bool {
+    Layout::<T, S>::FITS_EXTERNAL && len <= isize::MAX as usize
+  }
+
+  /// Borrows a static slice without copying, including when its elements would
+  /// fit inline. Returns `None` if the handle is smaller than three machine
+  /// words or the slice has more than `isize::MAX` elements.
+  ///
+  /// This constructor works with just `core`. The elements can be shared
+  /// across threads and need only implement `Sync`.
+  ///
+  /// ```compile_fail
+  /// use core::cell::Cell;
+  /// use packvec::Vec;
+  ///
+  /// fn handle(cells: &'static [Cell<u8>]) -> Vec<Cell<u8>> {
+  ///     Vec::from_static(cells)
+  /// }
+  /// ```
+  pub const fn try_from_static(values: &'static [T]) -> Option<Self>
+  where
+    T: Sync,
+  {
+    match Layout::try_static(values.as_ptr(), values.len()) {
+      Some(layout) => Some(Self::from_layout(layout)),
+      None => None,
+    }
+  }
+}
+
+// A copy of a shared window in a given allocator.
+#[cfg(any(feature = "std", feature = "alloc"))]
+fn clone_in<T: Clone, A: Allocator>(values: &[T], alloc: A) -> StdVec<T, A> {
+  let mut copy = StdVec::with_capacity_in(values.len(), alloc);
+  copy.extend_from_slice(values);
+  copy
 }
 
 // The class that the moves into the default budget write: four words, with the length in a word
@@ -1276,9 +1711,23 @@ const _: () = {
   assert!(!Layout::<u8, crate::DefaultSize>::PACKED_LEN);
 };
 
-impl<S: InlineSize> Vec<u8, S> {
+impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
+  /// This handle under its plain name, when its allocator is the default one.
+  ///
+  /// With the one of `VecMut` this alone asks which allocator `A` is. A block goes to a handle of the
+  /// default allocator only through what comes out here.
+  #[inline(always)]
+  pub(crate) fn as_default_alloc(&mut self) -> Option<&mut Vec<T, S>> {
+    if !super::is_default::<A>() {
+      return None;
+    }
+    // SAFETY: `A` is the default allocator, so this is a cast of a type to itself.
+    Some(unsafe { &mut *ptr::from_mut(self).cast::<Vec<T, S>>() })
+  }
+}
+
+impl<S: InlineSize, A: Allocator> Vec<u8, S, A> {
   /// Returns the borrowed `'static` slice when this handle was built from static storage.
-  #[cfg(any(feature = "bytes", feature = "async-graphql"))]
   pub(crate) fn as_static_slice(&self) -> Option<&'static [u8]> {
     if self.layout.is_inline() {
       return None;
@@ -1316,7 +1765,7 @@ impl<S: InlineSize> Vec<u8, S> {
       }
       // SAFETY: This handle's external descriptor holds its owner, as `owner()` reads it, until
       // the handle is dropped, which the borrow of `self` rules out for the result's lifetime.
-      let stored = unsafe { owner::foreign_bytes(self.layout.owner()) }?;
+      let stored = unsafe { owner::foreign_bytes::<A>(self.layout.owner()) }?;
       // The window lies within the slice that `try_from_bytes_owner` projected from `stored`,
       // which no move or clone of `stored` changes. A range that did not would make `slice`
       // panic, never read out of bounds.
@@ -1327,6 +1776,48 @@ impl<S: InlineSize> Vec<u8, S> {
     None
   }
 
+  /// This handle's window as a default-budget handle on the same storage, which takes over this
+  /// handle's reference to its owner, or this handle back when the window is inline.
+  ///
+  /// It belongs to `Vec`, never to `Layout`: a `LocalVec` writes the same descriptor with an owner
+  /// vocabulary of its own, whose direct owner word 1 would read here as the static owner.
+  pub(crate) fn try_into_default(self) -> Result<crate::Bytes<A>, Self> {
+    if self.layout.is_inline() {
+      return Err(self);
+    }
+    // The handle's reference moves into the new handle, so this one is never dropped.
+    let mut this = ManuallyDrop::new(self);
+    #[cfg(packvec_atomic)]
+    if Layout::<u8, S>::TWO_WORD_VEC {
+      // SAFETY: The tag selects a two-word vector descriptor, which `this` gives up: it is never
+      // dropped or used again.
+      let (data, owner, len) = unsafe { this.layout.take_two_word_parts::<A>() };
+      return Ok(crate::Bytes::from_layout(Layout::external(
+        data,
+        owner,
+        len,
+        NonZeroU8::new(EXTERNAL).unwrap(),
+      )));
+    }
+    // An owner word means the same at every budget: its retains, releases and takes read only the
+    // owner, data and length words (`release_owner`). This budget's own decoders read the three,
+    // and the default budget encodes them, with the kind its own constructors give the owner. The
+    // handle is owned here, so no promotion can reach its owner slot.
+    let prefix = *this.layout.external_prefix_mut();
+    let len = this.layout.external_len();
+    debug_assert!(len <= isize::MAX as usize);
+    let kind = Layout::<u8, crate::DefaultSize>::external_kind(prefix.owner);
+    Ok(crate::Bytes::from_layout(Layout::external(
+      prefix.data.cast(),
+      prefix.owner,
+      len,
+      kind,
+    )))
+  }
+}
+
+// The moves of storage between budgets, on the default allocator.
+impl<S: InlineSize> Vec<u8, S> {
   /// The first `at` bytes as a default-budget handle on this handle's static or heap storage, or
   /// `None`, with nothing changed, when the window is inline. This budget's own `split_to` splits
   /// the window, so the frame retains the owner, or promotes a raw vector, as this budget's clone
@@ -1355,39 +1846,6 @@ impl<S: InlineSize> Vec<u8, S> {
     })
   }
 
-  /// This handle's window as a default-budget handle on the same storage, which takes over this
-  /// handle's reference to its owner, or this handle back when the window is inline.
-  ///
-  /// It belongs to `Vec`, never to `Layout`: a `LocalVec` writes the same descriptor with an owner
-  /// vocabulary of its own, whose direct owner word 1 would read here as the static owner.
-  pub(crate) fn try_into_default(self) -> Result<crate::Bytes, Self> {
-    if self.layout.is_inline() {
-      return Err(self);
-    }
-    // The handle's reference moves into the new handle, so this one is never dropped.
-    let mut this = ManuallyDrop::new(self);
-    #[cfg(packvec_atomic)]
-    if Layout::<u8, S>::TWO_WORD_VEC {
-      // SAFETY: The tag selects a two-word vector descriptor, which `this` gives up: it is never
-      // dropped or used again.
-      let (data, owner, len) = unsafe { this.layout.take_two_word_parts() };
-      return Ok(crate::Bytes {
-        layout: Layout::external(data, owner, len, NonZeroU8::new(EXTERNAL).unwrap()),
-      });
-    }
-    // An owner word means the same at every budget: its retains, releases and takes read only the
-    // owner, data and length words (`release_owner`). This budget's own decoders read the three,
-    // and the default budget encodes them, with the kind its own constructors give the owner. The
-    // handle is owned here, so no promotion can reach its owner slot.
-    let prefix = *this.layout.external_prefix_mut();
-    let len = this.layout.external_len();
-    debug_assert!(len <= isize::MAX as usize);
-    let kind = Layout::<u8, crate::DefaultSize>::external_kind(prefix.owner);
-    Ok(crate::Bytes {
-      layout: Layout::external(prefix.data.cast(), prefix.owner, len, kind),
-    })
-  }
-
   /// The whole window as a default-budget buffer on the same storage, thawed as this budget's own
   /// `try_into_mut` thaws it, or `None`, with nothing changed, where the window is inline or not
   /// this handle's alone.
@@ -1396,14 +1854,9 @@ impl<S: InlineSize> Vec<u8, S> {
     if self.layout.is_inline() {
       return None;
     }
-    match core::mem::take(self).try_into_mut() {
-      // An external window thaws into a heap window: the takes of `take_external` and
-      // `take_two_word_mut` end in `VecMut::from_window`. The default budget holds every heap
-      // window.
-      Ok(frame) => Some(match frame.try_into_budget::<crate::DefaultSize>() {
-        Ok(frame) => frame,
-        Err(_) => unreachable!("an external window thaws into a heap window"),
-      }),
+    // Every external window thaws into a heap window, which the default budget holds.
+    match core::mem::take(self).thaw(Self::unfit) {
+      Ok(frame) => Some(frame),
       Err(shared) => {
         *self = shared;
         None
@@ -1413,12 +1866,12 @@ impl<S: InlineSize> Vec<u8, S> {
 }
 
 #[cfg(packvec_atomic)]
-impl<T, S: InlineSize> Drop for Vec<T, S> {
+impl<T, S: InlineSize, A: Allocator> Drop for Vec<T, S, A> {
   #[inline(always)]
   fn drop(&mut self) {
     if self.layout.is_two_word_vec() {
       // SAFETY: Dropping this descriptor transfers its sole reference.
-      unsafe { self.layout.drop_two_word() };
+      unsafe { self.layout.drop_two_word::<A>() };
       return;
     }
     if self.layout.uses_external_owner() {
@@ -1426,10 +1879,49 @@ impl<T, S: InlineSize> Drop for Vec<T, S> {
       let len = self.layout.external_len();
       // SAFETY: This handle transfers the external owner reference and the
       // window it describes. No concurrent promotion can access this slot.
-      unsafe { owner::release_owner::<T>(prefix.owner, prefix.data, len) };
+      unsafe { owner::release_owner::<T, A>(prefix.owner, prefix.data, len) };
     }
   }
 }
+
+/// A handle crosses threads only when its allocator is both `Send` and `Sync`: any clone can lend the
+/// allocator, and the last one drops it. Only the twin compiles.
+///
+/// ```
+/// fn is_send<T: Send>() {}
+/// is_send::<packvec::Bytes<&'static Arena>>();
+///
+/// struct Arena(core::marker::PhantomData<u8>);
+/// // SAFETY: It makes no block.
+/// unsafe impl core::alloc::Allocator for Arena {
+///   fn allocate(
+///     &self,
+///     _: core::alloc::Layout,
+///   ) -> Result<core::ptr::NonNull<[u8]>, core::alloc::AllocError> {
+///     Err(core::alloc::AllocError)
+///   }
+///   unsafe fn deallocate(&self, _: core::ptr::NonNull<u8>, _: core::alloc::Layout) {}
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// fn is_send<T: Send>() {}
+/// is_send::<packvec::Bytes<&'static Arena>>();
+///
+/// struct Arena(core::marker::PhantomData<core::cell::Cell<u8>>);
+/// // SAFETY: It makes no block.
+/// unsafe impl core::alloc::Allocator for Arena {
+///   fn allocate(
+///     &self,
+///     _: core::alloc::Layout,
+///   ) -> Result<core::ptr::NonNull<[u8]>, core::alloc::AllocError> {
+///     Err(core::alloc::AllocError)
+///   }
+///   unsafe fn deallocate(&self, _: core::ptr::NonNull<u8>, _: core::alloc::Layout) {}
+/// }
+/// ```
+#[cfg(doctest)]
+mod must_not_compile {}
 
 #[cfg(all(test, packvec_atomic))]
 mod tests;
@@ -1438,33 +1930,31 @@ mod tests;
 // owns the reference retain_window took, so an unwind out of the narrowing
 // drops it as the Vec would; the normal path builds the Vec instead.
 #[cfg(packvec_atomic)]
-struct PendingSuffix<T, S: InlineSize> {
+struct PendingSuffix<T, S: InlineSize, A: Allocator> {
   data: *const T,
   owner: *const (),
   len: usize,
   kind: NonZeroU8,
-  _budget: core::marker::PhantomData<S>,
+  _budget: core::marker::PhantomData<(S, A)>,
 }
 
 #[cfg(packvec_atomic)]
-impl<T, S: InlineSize> PendingSuffix<T, S> {
+impl<T, S: InlineSize, A: Allocator> PendingSuffix<T, S, A> {
   // Builds the suffix on the normal path, without running the guard.
   #[inline(always)]
-  fn into_vector(self) -> Vec<T, S> {
+  fn into_vector(self) -> Vec<T, S, A> {
     let this = ManuallyDrop::new(self);
-    Vec {
-      layout: Layout::external(this.data, this.owner, this.len, this.kind),
-    }
+    Vec::from_layout(Layout::external(this.data, this.owner, this.len, this.kind))
   }
 }
 
 #[cfg(packvec_atomic)]
-impl<T, S: InlineSize> Drop for PendingSuffix<T, S> {
+impl<T, S: InlineSize, A: Allocator> Drop for PendingSuffix<T, S, A> {
   // Reached only by an unwind out of the narrowing: building the suffix and
   // dropping it releases its reference, as dropping the Vec does.
   fn drop(&mut self) {
-    drop(Vec::<T, S> {
-      layout: Layout::external(self.data, self.owner, self.len, self.kind),
-    });
+    drop(Vec::<T, S, A>::from_layout(Layout::external(
+      self.data, self.owner, self.len, self.kind,
+    )));
   }
 }
