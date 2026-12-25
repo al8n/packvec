@@ -455,12 +455,12 @@ schemas, `sqlx`, `async-graphql`, `cower` and the Python conversions.
   copying, over the default allocator. `bytes::Bytes::from` a handle copies no
   heap storage over any allocator that is `Send`, `Sync` and `'static`. With shared
   ownership, `From`/`TryFrom` move between `bytes::{Bytes, BytesMut}` and `Bytes`,
-  `BytesMut`, `Utf8Bytes` and `Utf8BytesMut`, and `Vec::from_shared_bytes`,
-  `Vec::from_shared_bytes_mut`, `Utf8Vec::try_from_shared_bytes` and
-  `Utf8Vec::try_from_shared_bytes_mut` provide the same zero-copy adoption for every
-  `SharedSize` budget (`U0` included): heap storage moves without copying, a short
-  value is copied where inline capacity allows. A round trip nests no owner. Without
-  shared ownership use `Bytes::try_copy_from_slice`. `packvec::compat::{BytesBuf,
+  `BytesMut`, `Utf8Bytes`, `Utf8BytesMut`, and their zero-inline (`U0`) counterparts,
+  and `Vec::from_shared_bytes`, `Vec::from_shared_bytes_mut`,
+  `Utf8Vec::try_from_shared_bytes` and `Utf8Vec::try_from_shared_bytes_mut` provide
+  the same zero-copy adoption for every `SharedSize` budget: heap storage moves
+  without copying, a short value is copied where inline capacity allows. A round
+  trip nests no owner. Without shared ownership use `Bytes::try_copy_from_slice`. `packvec::compat::{BytesBuf,
   PackvecBuf}` wrap third-party `Buf`/`BufMut` types; use UFCS when both traits are
   in scope.
 - **`pyo3`** (0.30): `FromPyObject` and `IntoPyObject` for the byte and UTF-8

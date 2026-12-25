@@ -9,8 +9,34 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+### What breaks
+
+Adding zero-inline (`U0`) `From` and `TryFrom` conversions beside the default-budget ones makes
+bare calls that left the budget parameter inferred fail with `E0283`. The default-budget aliases
+(`Bytes`, `Utf8Bytes`, `BytesMut`, `Utf8BytesMut`) still compile without type annotations. Update
+bare generic calls to name the alias or budget:
+
+- `Vec::from(&b"..."[..])` -> `packvec::Bytes::from(&b"..."[..])` or `packvec::BytesN::<0>::from(&b"..."[..])` (or `packvec::Vec::<T>::from(slice)` / `packvec::VecN::<T, 0>::from(slice)` for non-`u8` elements).
+- `Vec::from("...")` -> `packvec::Bytes::from("...")` or `packvec::BytesN::<0>::from("...")`.
+- `Vec::from(string)` -> `packvec::Bytes::from(string)` or `packvec::BytesN::<0>::from(string)`.
+- `Vec::from(bytes)` (feature `bytes`) -> `packvec::Bytes::from(bytes)` or `packvec::BytesN::<0>::from(bytes)`.
+- `Utf8Vec::from("...")` -> `packvec::Utf8Bytes::from("...")` or `packvec::Utf8BytesN::<0>::from("...")`.
+- `Vec::from(bytes_mut)` (feature `bytes`) -> `packvec::Bytes::from(bytes_mut)` or `packvec::BytesN::<0>::from(bytes_mut)`.
+- `bytes::Bytes::from(VecMut::new())` (feature `bytes`) -> `bytes::Bytes::from(packvec::BytesMut::new())` or `bytes::Bytes::from(packvec::BytesMutN::<0>::new())`.
+- `bytes::Bytes::from(Utf8VecMut::new())` (feature `bytes`) -> `bytes::Bytes::from(packvec::Utf8BytesMut::new())` or `bytes::Bytes::from(packvec::Utf8BytesMutN::<0>::new())`.
+- `Utf8Vec::try_from(bytes)` (feature `bytes`) -> `packvec::Utf8Bytes::try_from(bytes)` or `packvec::Utf8BytesN::<0>::try_from(bytes)`.
+- `Utf8Vec::try_from(bytes_mut)` (feature `bytes`) -> `packvec::Utf8Bytes::try_from(bytes_mut)` or `packvec::Utf8BytesN::<0>::try_from(bytes_mut)`.
+- `Vec::from(thin)` -> `packvec::Vec::<T>::from(thin)` / `packvec::Bytes::from(thin)` or `packvec::VecN::<T, 0>::from(thin)` / `packvec::BytesN::<0>::from(thin)`.
+- `LocalVec::from(local_thin)` -> `packvec::LocalVec::<T>::from(local_thin)` or `packvec::LocalVecN::<T, 0>::from(local_thin)`.
+
 ### What is new
 
+- Added zero-inline (`typenum::U0`) counterparts for all 12 `DefaultSize`-only `From` / `TryFrom`
+  conversions: `From<&'static [T]>`, `From<&'static str>`, `From<String>`, `From<ThinVec<T>>`,
+  `From<bytes::Bytes>`, and `From<bytes::BytesMut>` for `Vec<_, U0>`; `From<&'static str>`,
+  `TryFrom<bytes::Bytes>`, and `TryFrom<bytes::BytesMut>` for `Utf8Vec<U0>`;
+  `From<VecMut<u8, U0, A>>` and `From<Utf8VecMut<U0, A>>` for `bytes::Bytes`; and
+  `From<LocalThinVec<T>>` for `LocalVec<T, U0>`.
 - Exported `DefaultAlloc` and `const DEFAULT_ALLOC: DefaultAlloc` at the crate root across every
   build tier: `std::alloc::Global` when `std` or `alloc` is enabled, and a zero-sized unit struct
   that refuses every allocation request in `core`-only builds.

@@ -137,13 +137,13 @@ pub type DefaultSize = typenum::U32;
 /// one is good for as long as a handle over it lives, as a driver needs that gives it to a device or to
 /// the kernel.
 ///
-/// Borrow a static string slice without copying via [`Self::try_from_static`], and adopt a `String`'s
-/// buffer via `From<std::vec::Vec<u8>>`:
+/// Static slices, strings, owned `String`s, `ThinVec`s, and (with feature `bytes`) `bytes::Bytes`
+/// and `bytes::BytesMut` convert directly into `BytesN<0>` / `VecN<T, 0>` through `From`:
 ///
 /// ```
 /// use packvec::BytesN;
 ///
-/// let borrowed = BytesN::<0>::try_from_static("hello".as_bytes()).unwrap();
+/// let borrowed = BytesN::<0>::from("hello");
 /// assert_eq!(borrowed.as_slice(), b"hello");
 /// ```
 ///
@@ -154,7 +154,7 @@ pub type DefaultSize = typenum::U32;
 ///
 /// let text = String::from("hello");
 /// let ptr = text.as_ptr();
-/// let adopted = BytesN::<0>::from(text.into_bytes());
+/// let adopted = BytesN::<0>::from(text);
 /// assert_eq!(adopted.as_slice().as_ptr(), ptr);
 /// # }
 /// ```
