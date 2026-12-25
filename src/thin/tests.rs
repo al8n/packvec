@@ -2,6 +2,8 @@ use super::*;
 use core::cmp::Ordering::Equal;
 #[cfg(any(feature = "std", feature = "alloc"))]
 use core::cmp::Ordering::{Greater, Less};
+#[cfg(packvec_atomic)]
+use core::sync::atomic::Ordering as AtomicOrdering;
 
 #[repr(align(64))]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -332,16 +334,16 @@ fn supports_zst_over_aligned_and_aligned_zst_elements() {
 #[test]
 fn rejects_oversized_layouts_with_capacity_overflow() {
   assert_eq!(
-    block_layout::<(), AtomicUsize>(0),
+    block_layout::<(), AtomicUsize, std::alloc::Global>(0),
     Err(TryReserveError::CapacityOverflow)
   );
-  assert!(block_layout::<(), AtomicUsize>(isize::MAX as usize).is_ok());
+  assert!(block_layout::<(), AtomicUsize, std::alloc::Global>(isize::MAX as usize).is_ok());
   assert_eq!(
-    block_layout::<(), AtomicUsize>(isize::MAX as usize + 1),
+    block_layout::<(), AtomicUsize, std::alloc::Global>(isize::MAX as usize + 1),
     Err(TryReserveError::CapacityOverflow)
   );
   assert_eq!(
-    block_layout::<u8, AtomicUsize>(isize::MAX as usize),
+    block_layout::<u8, AtomicUsize, std::alloc::Global>(isize::MAX as usize),
     Err(TryReserveError::CapacityOverflow)
   );
 
@@ -361,10 +363,12 @@ fn rejects_oversized_layouts_with_capacity_overflow() {
   // The two constructors that take their input hand it back on failure, as `Vec::try_from_vec`
   // and `Vec::try_from_boxed_slice` do.
   let refused = ThinVec::<()>::try_from_vec(std::vec![(); isize::MAX as usize + 1]).unwrap_err();
-  assert_eq!(refused.len(), isize::MAX as usize + 1);
+  assert_eq!(refused.kind(), crate::ConversionErrorKind::Unrepresentable);
+  assert_eq!(refused.into_value().len(), isize::MAX as usize + 1);
   let boxed = std::vec![(); isize::MAX as usize + 1].into_boxed_slice();
   let refused = ThinVec::<()>::try_from_boxed_slice(boxed).unwrap_err();
-  assert_eq!(refused.len(), isize::MAX as usize + 1);
+  assert_eq!(refused.kind(), crate::ConversionErrorKind::Unrepresentable);
+  assert_eq!(refused.into_value().len(), isize::MAX as usize + 1);
 }
 
 #[cfg(all(feature = "std", packvec_atomic))]
@@ -909,10 +913,12 @@ fn local_thin_vec_supports_cell_refcounts_zst_over_aligned_and_traits() {
   );
   let refused =
     LocalThinVec::<()>::try_from_vec(std::vec![(); isize::MAX as usize + 1]).unwrap_err();
-  assert_eq!(refused.len(), isize::MAX as usize + 1);
+  assert_eq!(refused.kind(), crate::ConversionErrorKind::Unrepresentable);
+  assert_eq!(refused.into_value().len(), isize::MAX as usize + 1);
   let boxed = std::vec![(); isize::MAX as usize + 1].into_boxed_slice();
   let refused = LocalThinVec::<()>::try_from_boxed_slice(boxed).unwrap_err();
-  assert_eq!(refused.len(), isize::MAX as usize + 1);
+  assert_eq!(refused.kind(), crate::ConversionErrorKind::Unrepresentable);
+  assert_eq!(refused.into_value().len(), isize::MAX as usize + 1);
 
   // NaN, cross-type comparisons (including LocalVec), covariance, and Unpin.
   let nan = LocalThinVec::from([f64::NAN]);
@@ -933,10 +939,10 @@ fn local_thin_vec_supports_cell_refcounts_zst_over_aligned_and_traits() {
   assert_eq!(a.partial_cmp(&local_vec), Some(Equal));
   assert_eq!(local_vec.partial_cmp(&a), Some(Equal));
   assert_eq!(
-    block_layout::<(), Cell<usize>>(0),
+    block_layout::<(), Cell<usize>, std::alloc::Global>(0),
     Err(TryReserveError::CapacityOverflow)
   );
-  assert!(block_layout::<(), Cell<usize>>(isize::MAX as usize).is_ok());
+  assert!(block_layout::<(), Cell<usize>, std::alloc::Global>(isize::MAX as usize).is_ok());
   #[cfg(packvec_atomic)]
   {
     let thin = ThinVec::from([1u16, 2, 3]);
@@ -1149,7 +1155,11 @@ fn a_block_is_published_only_when_full() {
 
   let drops = Cell::new(0);
   let result = catch_unwind(AssertUnwindSafe(|| {
-    let mut guard = InitGuard::<LocalDropCounter<'_>, Cell<usize>>::new(5).unwrap();
+    let mut guard = InitGuard::<LocalDropCounter<'_>, Cell<usize>, std::alloc::Global>::new(
+      5,
+      std::alloc::Global,
+    )
+    .unwrap();
     // SAFETY: Two elements go into room for five.
     unsafe {
       guard.push(LocalDropCounter(&drops));
