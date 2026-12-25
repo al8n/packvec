@@ -6,6 +6,7 @@
 use crate::TryPutError;
 use crate::{InlineSize, Vec, VecMut, WritableSize, layout::class};
 use core::{
+  alloc::Allocator,
   borrow::{Borrow, BorrowMut},
   cmp::Ordering,
   fmt,
@@ -16,7 +17,7 @@ use core::{
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::{string::String, vec::Vec as StdVec};
 
-impl<T, S: InlineSize> Deref for Vec<T, S> {
+impl<T, S: InlineSize, A: Allocator> Deref for Vec<T, S, A> {
   type Target = [T];
 
   #[inline]
@@ -25,21 +26,21 @@ impl<T, S: InlineSize> Deref for Vec<T, S> {
   }
 }
 
-impl<T, S: InlineSize> AsRef<[T]> for Vec<T, S> {
+impl<T, S: InlineSize, A: Allocator> AsRef<[T]> for Vec<T, S, A> {
   #[inline]
   fn as_ref(&self) -> &[T] {
     self.as_slice()
   }
 }
 
-impl<T, S: InlineSize> Borrow<[T]> for Vec<T, S> {
+impl<T, S: InlineSize, A: Allocator> Borrow<[T]> for Vec<T, S, A> {
   #[inline]
   fn borrow(&self) -> &[T] {
     self.as_slice()
   }
 }
 
-impl<T, S: InlineSize> Deref for VecMut<T, S> {
+impl<T, S: InlineSize, A: Allocator> Deref for VecMut<T, S, A> {
   type Target = [T];
 
   #[inline]
@@ -48,35 +49,35 @@ impl<T, S: InlineSize> Deref for VecMut<T, S> {
   }
 }
 
-impl<T, S: InlineSize> DerefMut for VecMut<T, S> {
+impl<T, S: InlineSize, A: Allocator> DerefMut for VecMut<T, S, A> {
   #[inline]
   fn deref_mut(&mut self) -> &mut [T] {
     self.as_mut_slice()
   }
 }
 
-impl<T, S: InlineSize> AsRef<[T]> for VecMut<T, S> {
+impl<T, S: InlineSize, A: Allocator> AsRef<[T]> for VecMut<T, S, A> {
   #[inline]
   fn as_ref(&self) -> &[T] {
     self.as_slice()
   }
 }
 
-impl<T, S: InlineSize> AsMut<[T]> for VecMut<T, S> {
+impl<T, S: InlineSize, A: Allocator> AsMut<[T]> for VecMut<T, S, A> {
   #[inline]
   fn as_mut(&mut self) -> &mut [T] {
     self.as_mut_slice()
   }
 }
 
-impl<T, S: InlineSize> Borrow<[T]> for VecMut<T, S> {
+impl<T, S: InlineSize, A: Allocator> Borrow<[T]> for VecMut<T, S, A> {
   #[inline]
   fn borrow(&self) -> &[T] {
     self.as_slice()
   }
 }
 
-impl<T, S: InlineSize> BorrowMut<[T]> for VecMut<T, S> {
+impl<T, S: InlineSize, A: Allocator> BorrowMut<[T]> for VecMut<T, S, A> {
   #[inline]
   fn borrow_mut(&mut self) -> &mut [T] {
     self.as_mut_slice()
@@ -84,11 +85,12 @@ impl<T, S: InlineSize> BorrowMut<[T]> for VecMut<T, S> {
 }
 
 // Both directions of `==` and `partial_cmp` between a handle and another sequence of its
-// elements. `$view` turns `$value`, a reference to the other sequence, into a slice.
+// elements. `$view` turns `$value`, a reference to the other sequence, into a slice. `$a` names the
+// allocator parameter of a handle that has one, in this macro and the next two.
 macro_rules! compare_elements {
-  ($(#[$attr:meta])* $handle:ident, $other:ty, |$value:ident| $view:expr $(, const $n:ident)?) => {
+  ($(#[$attr:meta])* $handle:ident $(<$a:ident>)?, $other:ty, |$value:ident| $view:expr $(, const $n:ident)?) => {
     $(#[$attr])*
-    impl<T: PartialEq, S: InlineSize $(, const $n: usize)?> PartialEq<$other> for $handle<T, S> {
+    impl<T: PartialEq, S: InlineSize $(, $a: Allocator)? $(, const $n: usize)?> PartialEq<$other> for $handle<T, S $(, $a)?> {
       #[inline]
       fn eq(&self, other: &$other) -> bool {
         let $value = other;
@@ -97,16 +99,16 @@ macro_rules! compare_elements {
     }
 
     $(#[$attr])*
-    impl<T: PartialEq, S: InlineSize $(, const $n: usize)?> PartialEq<$handle<T, S>> for $other {
+    impl<T: PartialEq, S: InlineSize $(, $a: Allocator)? $(, const $n: usize)?> PartialEq<$handle<T, S $(, $a)?>> for $other {
       #[inline]
-      fn eq(&self, other: &$handle<T, S>) -> bool {
+      fn eq(&self, other: &$handle<T, S $(, $a)?>) -> bool {
         let $value = self;
         $view == other.as_slice()
       }
     }
 
     $(#[$attr])*
-    impl<T: PartialOrd, S: InlineSize $(, const $n: usize)?> PartialOrd<$other> for $handle<T, S> {
+    impl<T: PartialOrd, S: InlineSize $(, $a: Allocator)? $(, const $n: usize)?> PartialOrd<$other> for $handle<T, S $(, $a)?> {
       #[inline]
       fn partial_cmp(&self, other: &$other) -> Option<Ordering> {
         let $value = other;
@@ -115,9 +117,9 @@ macro_rules! compare_elements {
     }
 
     $(#[$attr])*
-    impl<T: PartialOrd, S: InlineSize $(, const $n: usize)?> PartialOrd<$handle<T, S>> for $other {
+    impl<T: PartialOrd, S: InlineSize $(, $a: Allocator)? $(, const $n: usize)?> PartialOrd<$handle<T, S $(, $a)?>> for $other {
       #[inline]
-      fn partial_cmp(&self, other: &$handle<T, S>) -> Option<Ordering> {
+      fn partial_cmp(&self, other: &$handle<T, S $(, $a)?>) -> Option<Ordering> {
         let $value = self;
         $view.partial_cmp(other.as_slice())
       }
@@ -127,9 +129,9 @@ macro_rules! compare_elements {
 
 // Both directions of `==` and `partial_cmp` between a byte handle and text, by its bytes.
 macro_rules! compare_text {
-  ($(#[$attr:meta])* $handle:ident, $other:ty) => {
+  ($(#[$attr:meta])* $handle:ident $(<$a:ident>)?, $other:ty) => {
     $(#[$attr])*
-    impl<S: InlineSize> PartialEq<$other> for $handle<u8, S> {
+    impl<S: InlineSize $(, $a: Allocator)?> PartialEq<$other> for $handle<u8, S $(, $a)?> {
       #[inline]
       fn eq(&self, other: &$other) -> bool {
         self.as_slice() == other.as_bytes()
@@ -137,15 +139,15 @@ macro_rules! compare_text {
     }
 
     $(#[$attr])*
-    impl<S: InlineSize> PartialEq<$handle<u8, S>> for $other {
+    impl<S: InlineSize $(, $a: Allocator)?> PartialEq<$handle<u8, S $(, $a)?>> for $other {
       #[inline]
-      fn eq(&self, other: &$handle<u8, S>) -> bool {
+      fn eq(&self, other: &$handle<u8, S $(, $a)?>) -> bool {
         self.as_bytes() == other.as_slice()
       }
     }
 
     $(#[$attr])*
-    impl<S: InlineSize> PartialOrd<$other> for $handle<u8, S> {
+    impl<S: InlineSize $(, $a: Allocator)?> PartialOrd<$other> for $handle<u8, S $(, $a)?> {
       #[inline]
       fn partial_cmp(&self, other: &$other) -> Option<Ordering> {
         self.as_slice().partial_cmp(other.as_bytes())
@@ -153,9 +155,9 @@ macro_rules! compare_text {
     }
 
     $(#[$attr])*
-    impl<S: InlineSize> PartialOrd<$handle<u8, S>> for $other {
+    impl<S: InlineSize $(, $a: Allocator)?> PartialOrd<$handle<u8, S $(, $a)?>> for $other {
       #[inline]
-      fn partial_cmp(&self, other: &$handle<u8, S>) -> Option<Ordering> {
+      fn partial_cmp(&self, other: &$handle<u8, S $(, $a)?>) -> Option<Ordering> {
         self.as_bytes().partial_cmp(other.as_slice())
       }
     }
@@ -164,55 +166,59 @@ macro_rules! compare_text {
 
 // The traits that both handles implement the same way, through their visible elements.
 macro_rules! element_traits {
-  ($handle:ident) => {
-    impl<T: PartialEq, S: InlineSize> PartialEq for $handle<T, S> {
+  ($handle:ident $(<$a:ident, $b:ident>)?) => {
+    impl<T: PartialEq, S: InlineSize $(, $a: Allocator, $b: Allocator)?>
+      PartialEq<$handle<T, S $(, $b)?>> for $handle<T, S $(, $a)?>
+    {
       #[inline]
-      fn eq(&self, other: &Self) -> bool {
+      fn eq(&self, other: &$handle<T, S $(, $b)?>) -> bool {
         self.as_slice() == other.as_slice()
       }
     }
 
-    impl<T: Eq, S: InlineSize> Eq for $handle<T, S> {}
+    impl<T: Eq, S: InlineSize $(, $a: Allocator)?> Eq for $handle<T, S $(, $a)?> {}
 
-    impl<T: PartialOrd, S: InlineSize> PartialOrd for $handle<T, S> {
+    impl<T: PartialOrd, S: InlineSize $(, $a: Allocator, $b: Allocator)?>
+      PartialOrd<$handle<T, S $(, $b)?>> for $handle<T, S $(, $a)?>
+    {
       #[inline]
-      fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+      fn partial_cmp(&self, other: &$handle<T, S $(, $b)?>) -> Option<Ordering> {
         self.as_slice().partial_cmp(other.as_slice())
       }
     }
 
-    impl<T: Ord, S: InlineSize> Ord for $handle<T, S> {
+    impl<T: Ord, S: InlineSize $(, $a: Allocator)?> Ord for $handle<T, S $(, $a)?> {
       #[inline]
       fn cmp(&self, other: &Self) -> Ordering {
         self.as_slice().cmp(other.as_slice())
       }
     }
 
-    impl<T: Hash, S: InlineSize> Hash for $handle<T, S> {
+    impl<T: Hash, S: InlineSize $(, $a: Allocator)?> Hash for $handle<T, S $(, $a)?> {
       #[inline]
       fn hash<H: Hasher>(&self, state: &mut H) {
         self.as_slice().hash(state);
       }
     }
 
-    compare_elements!($handle, [T], |value| value);
-    compare_elements!($handle, &[T], |value| *value);
-    compare_elements!($handle, [T; N], |value| value.as_slice(), const N);
+    compare_elements!($handle $(<$a>)?, [T], |value| value);
+    compare_elements!($handle $(<$a>)?, &[T], |value| *value);
+    compare_elements!($handle $(<$a>)?, [T; N], |value| value.as_slice(), const N);
     compare_elements!(
       #[cfg(any(feature = "std", feature = "alloc"))]
-      $handle,
+      $handle $(<$a>)?,
       StdVec<T>,
       |value| value.as_slice()
     );
-    compare_text!($handle, str);
-    compare_text!($handle, &str);
+    compare_text!($handle $(<$a>)?, str);
+    compare_text!($handle $(<$a>)?, &str);
     compare_text!(
       #[cfg(any(feature = "std", feature = "alloc"))]
-      $handle,
+      $handle $(<$a>)?,
       String
     );
 
-    impl<S: InlineSize> fmt::LowerHex for $handle<u8, S> {
+    impl<S: InlineSize $(, $a: Allocator)?> fmt::LowerHex for $handle<u8, S $(, $a)?> {
       fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for byte in self.as_slice() {
           write!(f, "{byte:02x}")?;
@@ -221,7 +227,7 @@ macro_rules! element_traits {
       }
     }
 
-    impl<S: InlineSize> fmt::UpperHex for $handle<u8, S> {
+    impl<S: InlineSize $(, $a: Allocator)?> fmt::UpperHex for $handle<u8, S $(, $a)?> {
       fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for byte in self.as_slice() {
           write!(f, "{byte:02X}")?;
@@ -232,33 +238,41 @@ macro_rules! element_traits {
   };
 }
 
-element_traits!(Vec);
-element_traits!(VecMut);
+element_traits!(Vec<A, B>);
+element_traits!(VecMut<A, B>);
 
-impl<T: PartialEq, S: InlineSize> PartialEq<VecMut<T, S>> for Vec<T, S> {
+impl<T: PartialEq, S: InlineSize, A: Allocator, B: Allocator> PartialEq<VecMut<T, S, B>>
+  for Vec<T, S, A>
+{
   #[inline]
-  fn eq(&self, other: &VecMut<T, S>) -> bool {
+  fn eq(&self, other: &VecMut<T, S, B>) -> bool {
     self.as_slice() == other.as_slice()
   }
 }
 
-impl<T: PartialEq, S: InlineSize> PartialEq<Vec<T, S>> for VecMut<T, S> {
+impl<T: PartialEq, S: InlineSize, A: Allocator, B: Allocator> PartialEq<Vec<T, S, B>>
+  for VecMut<T, S, A>
+{
   #[inline]
-  fn eq(&self, other: &Vec<T, S>) -> bool {
+  fn eq(&self, other: &Vec<T, S, B>) -> bool {
     self.as_slice() == other.as_slice()
   }
 }
 
-impl<T: PartialOrd, S: InlineSize> PartialOrd<VecMut<T, S>> for Vec<T, S> {
+impl<T: PartialOrd, S: InlineSize, A: Allocator, B: Allocator> PartialOrd<VecMut<T, S, B>>
+  for Vec<T, S, A>
+{
   #[inline]
-  fn partial_cmp(&self, other: &VecMut<T, S>) -> Option<Ordering> {
+  fn partial_cmp(&self, other: &VecMut<T, S, B>) -> Option<Ordering> {
     self.as_slice().partial_cmp(other.as_slice())
   }
 }
 
-impl<T: PartialOrd, S: InlineSize> PartialOrd<Vec<T, S>> for VecMut<T, S> {
+impl<T: PartialOrd, S: InlineSize, A: Allocator, B: Allocator> PartialOrd<Vec<T, S, B>>
+  for VecMut<T, S, A>
+{
   #[inline]
-  fn partial_cmp(&self, other: &Vec<T, S>) -> Option<Ordering> {
+  fn partial_cmp(&self, other: &Vec<T, S, B>) -> Option<Ordering> {
     self.as_slice().partial_cmp(other.as_slice())
   }
 }
@@ -268,7 +282,7 @@ impl<T: PartialOrd, S: InlineSize> PartialOrd<Vec<T, S>> for VecMut<T, S> {
 /// For bytes that is a list of numbers, where `bytes::Bytes` prints `b"…"`. That text is one call
 /// away through `Deref`, with `<[u8]>::escape_ascii`. Its escapes differ from those of `bytes`:
 /// `\x00` where `bytes` prints `\0`, and `\'` where it prints `'`.
-impl<T: fmt::Debug, S: InlineSize> fmt::Debug for Vec<T, S> {
+impl<T: fmt::Debug, S: InlineSize, A: Allocator> fmt::Debug for Vec<T, S, A> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     fmt::Debug::fmt(self.as_slice(), f)
   }
@@ -276,7 +290,7 @@ impl<T: fmt::Debug, S: InlineSize> fmt::Debug for Vec<T, S> {
 
 /// Formats the elements as a list, as `[T]` does. The `Debug` of [`Vec`] says how to print
 /// bytes as text.
-impl<T: fmt::Debug, S: InlineSize> fmt::Debug for VecMut<T, S> {
+impl<T: fmt::Debug, S: InlineSize, A: Allocator> fmt::Debug for VecMut<T, S, A> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     fmt::Debug::fmt(self.as_slice(), f)
   }
@@ -291,7 +305,7 @@ impl<T: fmt::Debug, S: InlineSize> fmt::Debug for VecMut<T, S> {
 ///
 /// One departure from `bytes`: an allocation that the allocator refuses returns [`fmt::Error`]
 /// here, where `bytes` aborts.
-impl<S: InlineSize> fmt::Write for VecMut<u8, S> {
+impl<S: InlineSize, A: Allocator> fmt::Write for VecMut<u8, S, A> {
   #[inline]
   fn write_str(&mut self, text: &str) -> fmt::Result {
     self
@@ -300,7 +314,7 @@ impl<S: InlineSize> fmt::Write for VecMut<u8, S> {
   }
 }
 
-impl<'a, T, S: InlineSize> IntoIterator for &'a Vec<T, S> {
+impl<'a, T, S: InlineSize, A: Allocator> IntoIterator for &'a Vec<T, S, A> {
   type Item = &'a T;
   type IntoIter = slice::Iter<'a, T>;
 
@@ -310,7 +324,7 @@ impl<'a, T, S: InlineSize> IntoIterator for &'a Vec<T, S> {
   }
 }
 
-impl<'a, T, S: InlineSize> IntoIterator for &'a VecMut<T, S> {
+impl<'a, T, S: InlineSize, A: Allocator> IntoIterator for &'a VecMut<T, S, A> {
   type Item = &'a T;
   type IntoIter = slice::Iter<'a, T>;
 
@@ -320,7 +334,7 @@ impl<'a, T, S: InlineSize> IntoIterator for &'a VecMut<T, S> {
   }
 }
 
-impl<'a, T, S: InlineSize> IntoIterator for &'a mut VecMut<T, S> {
+impl<'a, T, S: InlineSize, A: Allocator> IntoIterator for &'a mut VecMut<T, S, A> {
   type Item = &'a mut T;
   type IntoIter = slice::IterMut<'a, T>;
 
@@ -371,6 +385,7 @@ impl From<String> for Vec<u8> {
 /// `BytesN<16>` on 64-bit targets, freezes a heap window only as a unique vector prefix, so it has
 /// no such conversion, and nor have the wider budgets with `alloc` or `std` but without shared
 /// ownership. On every budget `try_freeze` freezes the buffer, or returns one it cannot freeze.
+/// Refused memory ends the process, as in `freeze`.
 ///
 /// ```
 /// use packvec::{BytesMutN, BytesN};
@@ -386,19 +401,24 @@ impl From<String> for Vec<u8> {
 /// const TWO_WORDS: usize = 2 * size_of::<usize>();
 /// let frozen = BytesN::<TWO_WORDS>::from(BytesMutN::<TWO_WORDS>::new());
 /// ```
-impl<S: WritableSize<u8> + class::InfallibleFreeze> From<VecMut<u8, S>> for Vec<u8, S> {
+///
+/// A heap window keeps its allocator, and an inline buffer drops it, as in [`VecMut::freeze`].
+impl<S: WritableSize<u8> + class::InfallibleFreeze, A: Allocator> From<VecMut<u8, S, A>>
+  for Vec<u8, S, A>
+{
   #[inline]
   #[track_caller]
-  fn from(buffer: VecMut<u8, S>) -> Self {
+  fn from(buffer: VecMut<u8, S, A>) -> Self {
     buffer.freeze()
   }
 }
 
-/// Moves the elements into a vector, as the buffer's `into_vec` method does.
+/// Moves the elements into a vector, as the buffer's `into_vec` method does, with the allocator that
+/// made its memory.
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl<T, S: InlineSize> From<VecMut<T, S>> for StdVec<T> {
+impl<T, S: InlineSize, A: Allocator> From<VecMut<T, S, A>> for StdVec<T, A> {
   #[inline]
-  fn from(buffer: VecMut<T, S>) -> Self {
+  fn from(buffer: VecMut<T, S, A>) -> Self {
     buffer.into_vec()
   }
 }
@@ -469,6 +489,10 @@ impl<S: WritableSize<u8>> TryFrom<&[u8]> for VecMut<u8, S> {
 
 /// Copies the bytes of the text into a new buffer, as the conversion from `&[u8]` does.
 #[cfg(not(any(feature = "std", feature = "alloc")))]
+#[allow(
+  clippy::try_from_instead_of_from_str,
+  reason = "the text is copied, and not parsed"
+)]
 impl<S: WritableSize<u8>> TryFrom<&str> for VecMut<u8, S> {
   type Error = TryPutError;
 
