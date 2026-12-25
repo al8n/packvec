@@ -216,6 +216,7 @@ impl From<TryPutError> for std::io::Error {
 /// It tells three causes apart: a length past the limit of the element type, a handle that cannot
 /// grow past its own storage, and an allocator that failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TryReserveError {
   /// The new length overflows `usize`, or its elements would exceed `isize::MAX` bytes.
   CapacityOverflow,
@@ -256,6 +257,7 @@ impl From<TryPutError> for TryReserveError {
 
 /// The error of an edit that reads a range of the elements and then makes room for more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ByteEditError {
   /// The range is reversed, overflows `usize`, or ends past the visible elements.
   Range(RangeOutOfBounds),
@@ -367,6 +369,7 @@ impl From<InvalidIntegerLength> for std::io::Error {
 /// The error of the variable-width integer reads of [`Buf`](crate::Buf): `try_get_uint`,
 /// `try_get_int` and their byte orders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TryGetIntegerError {
   /// Not enough bytes remained to read the requested value.
   NotEnoughBytes(TryGetError),
@@ -414,6 +417,7 @@ impl From<TryGetIntegerError> for std::io::Error {
 /// The error of the variable-width integer writes of [`BufMut`](crate::BufMut):
 /// `try_put_uint`, `try_put_int` and their byte orders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TryPutIntegerError {
   /// Not enough space to write all bytes.
   NotEnoughSpace(TryPutError),
@@ -523,6 +527,7 @@ impl From<IntegerOutOfRange> for std::io::Error {
 /// Unlike [`TryPutIntegerError`], it tells a value that the requested width cannot represent
 /// apart from a value that only needs more room.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TryPutIntegerCheckedError {
   /// The requested integer width was outside the supported `0..=8` range.
   InvalidLength(InvalidIntegerLength),
@@ -979,6 +984,7 @@ impl From<InvalidCharBoundary> for std::io::Error {
 
 /// The error of a UTF-8 index or range operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Utf8IndexError {
   /// An endpoint does not lie on a UTF-8 character boundary.
   ///
@@ -1038,6 +1044,7 @@ impl From<Utf8IndexError> for std::io::Error {
 
 /// The error of a UTF-8 buffer editing operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Utf8EditError {
   /// The requested byte index or range is invalid.
   Index(Utf8IndexError),
@@ -1101,6 +1108,7 @@ impl From<TryPutError> for Utf8EditError {
 
 /// The error of fallible formatting via `try_write_fmt` on a byte or UTF-8 buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Utf8FormatError {
   /// Formatting exceeded capacity limits, overflowed `isize::MAX`, or failed to allocate.
   Capacity(TryReserveError),
@@ -1207,6 +1215,7 @@ impl<B: fmt::Debug + Send + Sync + 'static> From<FromUtf8Error<B>> for std::io::
 ///
 /// Combines UTF-8 validation and handle-capacity errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FromBytesError {
   /// The bytes are not valid UTF-8.
   InvalidUtf8(core::str::Utf8Error),

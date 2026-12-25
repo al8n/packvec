@@ -39,6 +39,7 @@ bare generic calls to name the alias or budget:
 - Made `From<VecMut<u8, S, A>> for Vec<u8, S, A>` and `From<Utf8VecMut<S, A>> for Utf8Vec<S, A>` strictly feature-additive on targets without pointer-width atomics: wider budgets (`>= 3` words and `U0`) no longer implement them in `core`-only builds unless `extra-platforms` is enabled; use `try_freeze` or `freeze`.
 - Replaced the struct variant `TryPutIntegerCheckedError::OutOfRange { value, min, max, nbytes }` with the newtype variant `TryPutIntegerCheckedError::OutOfRange(IntegerOutOfRange)`; read `err.value()`, `err.min()`, `err.max()`, and `err.nbytes()`.
 - Encapsulated the fields of `OutOfBounds`, `RangeOutOfBounds`, `LengthMismatch`, `TryPutError`, and `InvalidIntegerLength` behind `const fn new(...)` constructors and `const fn` accessors (`requested()`, `available()`, `start()`, `end()`, `expected()`, `found()`, `nbytes()`); `TryGetError` keeps its public fields to match `bytes::TryGetError`.
+- Marked every public error enum (`TryReserveError`, `ByteEditError`, `TryGetIntegerError`, `TryPutIntegerError`, `TryPutIntegerCheckedError`, `Utf8IndexError`, `Utf8EditError`, `Utf8FormatError`, `FromBytesError`, `wasm::InvalidUtf16Scalar`, `wasm::FromJsStringError`, `wasm::FromUint8ArrayError`, and `wasm::FromUint8ArrayUtf8Error`) `#[non_exhaustive]`; add a wildcard `_ => ...` arm to exhaustive `match` expressions.
 
 ### What is new
 

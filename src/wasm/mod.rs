@@ -149,6 +149,7 @@ impl From<InvalidUtf16> for std::io::Error {
 /// Failure to decode a UTF-16 sequence or JavaScript string as a single Unicode
 /// scalar value (`char`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum InvalidUtf16Scalar {
   /// The UTF-16 sequence contained zero code units.
   Empty,
@@ -252,6 +253,7 @@ impl From<InvalidUtf16Scalar> for std::io::Error {
 /// Failure to convert a JavaScript string (`js_sys::JsString`) into a `packvec`
 /// byte or UTF-8 handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum FromJsStringError {
   /// The JavaScript value was not a string.
   InvalidJsString,
@@ -402,6 +404,7 @@ impl From<FromJsStringError> for std::io::Error {
 /// Failure to convert a JavaScript `Uint8Array` (`js_sys::Uint8Array`) into a
 /// `packvec` byte handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum FromUint8ArrayError {
   /// The JavaScript value was not a `Uint8Array`.
   InvalidUint8Array,
@@ -500,6 +503,7 @@ impl From<FromUint8ArrayError> for std::io::Error {
 /// Failure to convert and validate a JavaScript `Uint8Array`
 /// (`js_sys::Uint8Array`) into a `packvec` UTF-8 handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FromUint8ArrayUtf8Error {
   /// The JavaScript value was not a `Uint8Array`.
   InvalidUint8Array,
