@@ -1,13 +1,13 @@
 [package]
 name = "packvec"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 repository = "https://github.com/al8n/packvec"
 homepage = "https://github.com/al8n/packvec"
 documentation = "https://docs.rs/packvec"
 description = "Compact vector handles with inline storage"
 license = "MIT OR Apache-2.0"
-rust-version = "1.95"
+rust-version = "1.100"
 readme = "README.md"
 keywords = ["slice", "inline", "no-std"]
 categories = ["no-std", "no-std::no-alloc"]
