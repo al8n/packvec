@@ -110,7 +110,7 @@ jobs:
   # switch on. `--feature-powerset --depth 2` builds every feature alone and every pair, the empty
   # set included: `no features`, `alloc`, `std` and `std + alloc`, the four builds the house tier
   # rules ask for, and each integration alone, with each tier and beside each other integration.
-  # The whole powerset of the seventeen features would be 131072 builds.
+  # The whole powerset of the nineteen features would be 524288 builds.
   build:
     name: build
     strategy:
@@ -171,14 +171,16 @@ jobs:
         with:
           tool: cargo-hack
       # The integrations are one feature here: every combination of the tiers, with all of them on
-      # and with none, 16 runs where the whole powerset would be 131072. Each integration's tests
+      # and with none, 16 runs where the whole powerset would be 524288. Each integration's tests
       # are gated on its own feature, and `build` and `clippy` take each integration alone.
       - name: cargo hack test --feature-powerset --group-features <the integrations>
-        run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy,bytes,pyo3,wasm,sqlx,async-graphql,simdutf8,vitrina --keep-going
+        run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy,bytes,pyo3,wasm,sqlx,async-graphql,simdutf8,vitrina,cower --keep-going
       - name: cargo test --no-default-features --features simdutf8
         run: cargo test --no-default-features --features simdutf8
       - name: cargo test --no-default-features --features vitrina
         run: cargo test --no-default-features --features vitrina
+      - name: cargo test --no-default-features --features cower
+        run: cargo test --no-default-features --features cower
       # The profile users ship. `debug_assertions` and overflow checks are what separate the two
       # profiles, and a suite that only runs in debug cannot see a divergence between them.
       - name: cargo test --release --all-features
@@ -187,10 +189,10 @@ jobs:
       # here is: `--cfg packvec_no_atomic` turns shared ownership off in `build.rs` for the files
       # that test those builds. The first refuses to build where it stays on, and the second runs
       # the `LocalVec` byte owners, the only owners such a build has.
-      - name: cargo test --features alloc,bytemuck,zerocopy --test put_without_shared_ownership --test byte_owner (no shared ownership)
+      - name: cargo test --features alloc,bytemuck,zerocopy,cower --test put_without_shared_ownership --test byte_owner --test allocators --test buf_allocators --test bare_uses --test cower --test conversion_kinds (no shared ownership)
         env:
           RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
-        run: cargo test --no-default-features --features alloc,bytemuck,zerocopy --test put_without_shared_ownership --test byte_owner
+        run: cargo test --no-default-features --features alloc,bytemuck,zerocopy,cower --test put_without_shared_ownership --test byte_owner --test allocators --test buf_allocators --test bare_uses --test cower --test conversion_kinds
       - name: cargo test --features alloc,bytes --test bytes_interop (no shared ownership)
         env:
           RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
@@ -312,12 +314,16 @@ jobs:
         run: cargo build --target ${{ matrix.target }} --no-default-features --features simdutf8
       - name: cargo build --target ${{ matrix.target }} --no-default-features --features vitrina
         run: cargo build --target ${{ matrix.target }} --no-default-features --features vitrina
+      - name: cargo build --target ${{ matrix.target }} --no-default-features --features cower
+        run: cargo build --target ${{ matrix.target }} --no-default-features --features cower
       - name: cargo build --target ${{ matrix.target }} --no-default-features --features alloc
         run: cargo build --target ${{ matrix.target }} --no-default-features --features alloc
       - name: cargo build --target ${{ matrix.target }} --no-default-features --features alloc,simdutf8
         run: cargo build --target ${{ matrix.target }} --no-default-features --features alloc,simdutf8
       - name: cargo build --target ${{ matrix.target }} --no-default-features --features alloc,vitrina
         run: cargo build --target ${{ matrix.target }} --no-default-features --features alloc,vitrina
+      - name: cargo build --target ${{ matrix.target }} --no-default-features --features alloc,cower
+        run: cargo build --target ${{ matrix.target }} --no-default-features --features alloc,cower
       # Model privileged, single-core Cortex-M0 firmware for this compile check only.
       - name: Check extra-platforms on single-core Cortex-M0
         if: matrix.target == 'thumbv6m-none-eabi'
@@ -381,8 +387,7 @@ jobs:
               ;;
           esac
       # `--lib` because the floor is a promise to consumers, who never build dev-dependencies. The
-      # last check covers every feature compatible with the crate's 1.85 floor (`async-graphql` 7.2
-      # requires Rust 1.89 and `sqlx` 0.9 requires Rust 1.94).
+      # last check covers every feature supported by the crate's declared MSRV.
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
@@ -391,9 +396,10 @@ jobs:
           cargo "+$MSRV" check --lib --no-default-features
           cargo "+$MSRV" check --lib --no-default-features --features simdutf8
           cargo "+$MSRV" check --lib --no-default-features --features vitrina
+          cargo "+$MSRV" check --lib --no-default-features --features cower
           cargo "+$MSRV" check --lib --no-default-features --features alloc
           cargo "+$MSRV" check --lib --no-default-features --features std
-          features=$(cargo "+$MSRV" metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "sqlx", "async-graphql"] | join(",")')
+          features=$(cargo "+$MSRV" metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default"] | join(",")')
           cargo "+$MSRV" check --lib --no-default-features --features "$features"
 
   doc:
@@ -516,14 +522,14 @@ jobs:
         if: matrix.target == 'i686-unknown-linux-gnu'
         run: cargo check --lib --features pyo3,pyo3/abi3-py311 --target i686-unknown-linux-gnu
 
-  # Nightly, and only here. `address` is the one sanitizer in the matrix; `ci/sanitizer.sh` says
-  # why the other three are not, and how to add them.
+  # Nightly, and only here. `ci/sanitizer.sh` runs `--all-features` ASan (covering `tests/pyo3.rs`
+  # without leak detection), plus `pyo3`-free ASan+LSan, MSan, and TSan legs.
   sanitizer:
     name: sanitizer
     strategy:
       fail-fast: false
       matrix:
-        san: [address]
+        san: [address, memory, thread]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

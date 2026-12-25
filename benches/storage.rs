@@ -254,7 +254,8 @@ where
       );
       black_box(&owner);
     }
-    Err(values) => {
+    Err(error) => {
+      let values = error.into_value();
       assert_eq!(values, &PAYLOAD);
       assert_eq!(values.as_ptr(), pointer);
       eprintln!("storage: heap/{label} unsupported; skipped");
