@@ -8,7 +8,7 @@ use crate::{
   buf::{UninitSlice, panic_advance},
 };
 #[cfg(packvec_atomic)]
-use crate::{Bytes, BytesMut, FromUtf8Error, Utf8Bytes, Utf8BytesMut};
+use crate::{Bytes, BytesMut, FromUtf8Error, SharedSize, Utf8Bytes, Utf8BytesMut};
 use crate::{Utf8Vec, compat::BytesBuf};
 use core::alloc::Allocator;
 
@@ -83,6 +83,98 @@ impl<S: InlineSize, A: Allocator + Send + Sync + 'static> From<Vec<u8, S, A>> fo
   }
 }
 
+#[cfg(packvec_atomic)]
+impl<S: SharedSize> Vec<u8, S> {
+  /// Converts `bytes::Bytes` into a handle of any [`SharedSize`] budget, [`crate::typenum::U0`]
+  /// included.
+  ///
+  /// A value that fits inline, an empty one included, is copied inline and the `bytes::Bytes` is
+  /// released. A longer value (or any non-empty value at `U0`) is adopted without copying through
+  /// the `bytes` owner table, preserving the backing memory address until the final clone drops.
+  /// Converting the handle back into `bytes::Bytes` returns a slice of the adopted value instead
+  /// of wrapping it again.
+  ///
+  /// At [`DefaultSize`](crate::DefaultSize) this behaves identically to `From<bytes::Bytes>`.
+  #[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
+  #[inline]
+  pub fn from_shared_bytes(value: bytes::Bytes) -> Self {
+    match Self::try_from_slice(&value) {
+      Some(inline) => inline,
+      None => Self::try_from_bytes_owner(value)
+        .unwrap_or_else(|_| unreachable!("a SharedSize handle holds any bytes::Bytes")),
+    }
+  }
+
+  /// Converts `bytes::BytesMut` into a handle of any [`SharedSize`] budget, [`crate::typenum::U0`]
+  /// included.
+  ///
+  /// A buffer that fits inline, an empty one included, is copied inline without freezing it. A
+  /// longer buffer (or any non-empty buffer at `U0`) is frozen and adopted without copying, as
+  /// [`Self::from_shared_bytes`] adopts.
+  ///
+  /// At [`DefaultSize`](crate::DefaultSize) this behaves identically to `From<bytes::BytesMut>`.
+  #[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
+  #[inline]
+  pub fn from_shared_bytes_mut(value: bytes::BytesMut) -> Self {
+    match Self::try_from_slice(&value) {
+      Some(inline) => inline,
+      None => Self::try_from_bytes_owner(value.freeze())
+        .unwrap_or_else(|_| unreachable!("a SharedSize handle holds any bytes::Bytes")),
+    }
+  }
+}
+
+#[cfg(packvec_atomic)]
+impl<S: SharedSize> Utf8Vec<S> {
+  /// Validates `bytes::Bytes` as UTF-8 and converts it into a handle of any [`SharedSize`] budget,
+  /// [`crate::typenum::U0`] included.
+  ///
+  /// A value that fits inline, an empty one included, is copied inline; a longer value (or any
+  /// non-empty value at `U0`) is adopted without copying through [`Vec::from_shared_bytes`].
+  /// Converting back into `bytes::Bytes` preserves the adopted value without wrapping it again.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`FromUtf8Error`] carrying the original `bytes::Bytes` unchanged without allocating
+  /// if validation fails.
+  #[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
+  #[inline]
+  pub fn try_from_shared_bytes(value: bytes::Bytes) -> Result<Self, FromUtf8Error<bytes::Bytes>> {
+    if let Err(error) = crate::utf8::validate_utf8(value.as_ref()) {
+      return Err(FromUtf8Error::new(value, error));
+    }
+    Ok(
+      Self::from_utf8(Vec::<u8, S>::from_shared_bytes(value))
+        .unwrap_or_else(|_| unreachable!("validated UTF-8 before adoption")),
+    )
+  }
+
+  /// Validates `bytes::BytesMut` as UTF-8 and converts it into a handle of any [`SharedSize`]
+  /// budget, [`crate::typenum::U0`] included.
+  ///
+  /// A buffer that fits inline, an empty one included, is copied inline without freezing it; a
+  /// longer buffer (or any non-empty buffer at `U0`) is frozen and adopted without copying through
+  /// [`Vec::from_shared_bytes_mut`].
+  ///
+  /// # Errors
+  ///
+  /// Returns [`FromUtf8Error`] carrying the original `bytes::BytesMut` unchanged without freezing
+  /// or allocating if validation fails.
+  #[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
+  #[inline]
+  pub fn try_from_shared_bytes_mut(
+    value: bytes::BytesMut,
+  ) -> Result<Self, FromUtf8Error<bytes::BytesMut>> {
+    if let Err(error) = crate::utf8::validate_utf8(value.as_ref()) {
+      return Err(FromUtf8Error::new(value, error));
+    }
+    Ok(
+      Self::from_utf8(Vec::<u8, S>::from_shared_bytes_mut(value))
+        .unwrap_or_else(|_| unreachable!("validated UTF-8 before adoption")),
+    )
+  }
+}
+
 /// Converts `bytes::Bytes` into [`Bytes`].
 ///
 /// A value that fits inline, an empty one included, is copied inline, as the crate's own
@@ -95,10 +187,7 @@ impl<S: InlineSize, A: Allocator + Send + Sync + 'static> From<Vec<u8, S, A>> fo
 impl From<bytes::Bytes> for Bytes {
   #[inline]
   fn from(value: bytes::Bytes) -> Self {
-    match Self::try_from_slice(&value) {
-      Some(inline) => inline,
-      None => Self::from_bytes_owner(value),
-    }
+    Self::from_shared_bytes(value)
   }
 }
 
@@ -111,10 +200,7 @@ impl From<bytes::Bytes> for Bytes {
 impl From<bytes::BytesMut> for Bytes {
   #[inline]
   fn from(value: bytes::BytesMut) -> Self {
-    match Self::try_from_slice(&value) {
-      Some(inline) => inline,
-      None => Self::from_bytes_owner(value.freeze()),
-    }
+    Self::from_shared_bytes_mut(value)
   }
 }
 

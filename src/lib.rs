@@ -136,6 +136,28 @@ pub type DefaultSize = typenum::U32;
 /// owner, and stay there while the handle is cloned, sliced, split, advanced or moved. So an address of
 /// one is good for as long as a handle over it lives, as a driver needs that gives it to a device or to
 /// the kernel.
+///
+/// Borrow a static string slice without copying via [`Self::try_from_static`], and adopt a `String`'s
+/// buffer via `From<std::vec::Vec<u8>>`:
+///
+/// ```
+/// use packvec::BytesN;
+///
+/// let borrowed = BytesN::<0>::try_from_static("hello".as_bytes()).unwrap();
+/// assert_eq!(borrowed.as_slice(), b"hello");
+/// ```
+///
+/// ```
+/// # #[cfg(all(any(feature = "std", feature = "alloc"), any(target_has_atomic = "ptr", feature = "extra-platforms")))]
+/// # {
+/// use packvec::BytesN;
+///
+/// let text = String::from("hello");
+/// let ptr = text.as_ptr();
+/// let adopted = BytesN::<0>::from(text.into_bytes());
+/// assert_eq!(adopted.as_slice().as_ptr(), ptr);
+/// # }
+/// ```
 #[repr(transparent)]
 pub struct Vec<T, S: InlineSize = DefaultSize, A: Allocator = DefaultAlloc> {
   layout: Layout<T, S>,
