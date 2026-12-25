@@ -292,7 +292,11 @@ pub fn __format_utf8bytes(args: fmt::Arguments<'_>) -> Utf8Bytes {
   write_or_panic(&mut buf, args, "format_utf8bytes!");
   match buf.try_freeze() {
     Ok(bytes) => bytes,
-    Err(left) => freeze_refused("format_utf8bytes!", left.len(), Utf8Bytes::copy_limit()),
+    Err(left) => freeze_refused(
+      "format_utf8bytes!",
+      left.unfit().len(),
+      Utf8Bytes::copy_limit(),
+    ),
   }
 }
 
@@ -303,7 +307,7 @@ impl<T: fmt::Display + ?Sized> ToUtf8Bytes for T {
     write_or_panic(&mut buf, format_args!("{self}"), "to_utf8bytes");
     match buf.try_freeze() {
       Ok(bytes) => bytes,
-      Err(left) => freeze_refused("to_utf8bytes", left.len(), Utf8Bytes::copy_limit()),
+      Err(left) => freeze_refused("to_utf8bytes", left.unfit().len(), Utf8Bytes::copy_limit()),
     }
   }
 
@@ -312,7 +316,7 @@ impl<T: fmt::Display + ?Sized> ToUtf8Bytes for T {
     buf.try_write_fmt(format_args!("{self}"))?;
     buf.try_freeze().map_err(|left| {
       TryPutError {
-        requested: left.len(),
+        requested: left.unfit().len(),
         available: Utf8Bytes::copy_limit(),
       }
       .into()
@@ -329,7 +333,11 @@ impl<T: fmt::Display + ?Sized> ToUtf8Bytes for T {
     write_or_panic(&mut buf, format_args!("{self}"), "to_utf8bytes_n");
     match buf.try_freeze() {
       Ok(bytes) => bytes,
-      Err(left) => freeze_refused("to_utf8bytes_n", left.len(), Utf8BytesN::<N>::copy_limit()),
+      Err(left) => freeze_refused(
+        "to_utf8bytes_n",
+        left.unfit().len(),
+        Utf8BytesN::<N>::copy_limit(),
+      ),
     }
   }
 
@@ -342,7 +350,7 @@ impl<T: fmt::Display + ?Sized> ToUtf8Bytes for T {
     buf.try_write_fmt(format_args!("{self}"))?;
     buf.try_freeze().map_err(|left| {
       TryPutError {
-        requested: left.len(),
+        requested: left.unfit().len(),
         available: Utf8BytesN::<N>::copy_limit(),
       }
       .into()

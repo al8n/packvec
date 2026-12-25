@@ -40,6 +40,15 @@
 //! needs_buf(Utf8BytesMut::new());
 //! ```
 //!
+//! A string over another allocator has no way in either:
+//!
+//! ```compile_fail
+//! use packvec::{Buf, Global, Utf8Bytes};
+//! fn needs_buf<B: Buf>(_: B) {}
+//! let text_over_an_arena = Utf8Bytes::copy_from_str_in("ok", &Global);
+//! needs_buf(text_over_an_arena);
+//! ```
+//!
 //! ```compile_fail
 //! use packvec::{BufMut, Utf8BytesMut};
 //! fn needs_buf_mut<B: BufMut>(_: B) {}
@@ -330,4 +339,6 @@ assert_no_byte_writes!(
   Utf8BytesMut,
   Utf8Vec<typenum::U0>,
   Utf8VecMut<typenum::U0>,
+  Utf8Bytes<&'static crate::layout::DefaultAlloc>,
+  Utf8BytesMut<&'static crate::layout::DefaultAlloc>,
 );
