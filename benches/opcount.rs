@@ -53,11 +53,16 @@
 //!   `Rc`-backed or owner-backed one. `range`, on `local`, takes an owner-backed source.
 //! - `first_share`: the first clone of a handle over an exact vector. `thaw` and `thaw_frozen`:
 //!   `try_into_mut` of such a handle, never shared, and of a frozen buffer. `into_mut_shared`:
-//!   `into_mut` of a clone of the source, which copies.
+//!   `into_mut` of a clone of the source, which copies. `trim_into_vec`: `advance(1)` and then
+//!   `try_into_vec` of a handle that was never shared, which moves the other elements to the front.
 //! - `first_split`, `first_split_to`: `split_off` or `split_to` of a heap buffer. `next_split`,
 //!   `next_split_to`: the same of the left half of a buffer already split once.
 //! - `freeze`: a heap buffer, or a `Utf8BytesMut`. At `64c128` the buffer has spare capacity,
 //!   which can hold what the block needs. `freeze_half`: the right half of a split buffer.
+//! - `copy_to_bytes`, on a buffer: the setup makes a heap buffer; the routine takes its first half
+//!   and then the rest. On `local` it does the same with a clone of an owner-backed source. `put`, on
+//!   a buffer: the same setup, and the routine puts the whole of it into a new default-budget buffer.
+//!   `put_slice` and `put_u8` write 64 bytes, at once or one by one, into a buffer with room for them.
 //! - `grow_shared`: `reserve` on the left half of a split buffer whose right half is gone.
 //!   `unsplit`, `into_vec`, `push_str`: the method of that name.
 //!
@@ -129,7 +134,13 @@ mod driver {
     ("drop", 64),
   ];
   const MUT_LABELS: [&str; 2] = ["mut_16", "mut_32"];
-  const MUT_CASES: [(&str, usize); 14] = [
+  const MUT_CASES: [(&str, usize); 20] = [
+    ("copy_to_bytes", 64),
+    ("copy_to_bytes", 4096),
+    ("put", 64),
+    ("put", 4096),
+    ("put_slice", 64),
+    ("put_u8", 64),
     ("with_capacity", 64),
     ("grow", 4096),
     ("first_split", 64),
@@ -146,7 +157,8 @@ mod driver {
     ("drop", 64),
   ];
   // For the `n_*` labels, beside `OPS`.
-  const OWNED_CASES: [(&str, usize); 10] = [
+  const OWNED_CASES: [(&str, usize); 11] = [
+    ("trim_into_vec", 64),
     ("copy_from_slice", 7),
     ("copy_from_slice", 64),
     ("from_owner", 64),
@@ -158,7 +170,8 @@ mod driver {
     ("collect_vec", 64),
     ("collect_filter", 64),
   ];
-  const LOCAL_CASES: [(&str, usize); 6] = [
+  const LOCAL_CASES: [(&str, usize); 7] = [
+    ("copy_to_bytes", 64),
     ("from_rc", 64),
     ("from_owner", 64),
     ("clone_rc", 64),
@@ -202,7 +215,7 @@ mod driver {
     type Frame = packvec::Bytes;
     type Buffer = packvec::BytesMut;
     fn from_vec(values: StdVec<u8>) -> Result<Self, StdVec<u8>> {
-      Self::try_from_vec(values)
+      Self::try_from_vec(values).map_err(packvec::ConversionError::into_value)
     }
     fn range(&self, range: Range<usize>) -> Self {
       self.slice(range)
@@ -673,6 +686,13 @@ mod driver {
     buffer
   }
 
+  // A buffer that holds `contents` with no room to spare.
+  fn heap_of<S: WritableSize<u8>>(contents: &[u8]) -> VecMut<u8, S> {
+    let mut buffer = VecMut::<u8, S>::with_capacity(contents.len());
+    buffer.extend_from_slice(contents);
+    buffer
+  }
+
   // A heap buffer of `len` bytes split at `at`: the part before it, and the part from it.
   fn split<S: WritableSize<u8>>(len: usize, at: usize) -> (VecMut<u8, S>, VecMut<u8, S>) {
     let mut left = heap::<S>(len, len);
@@ -749,6 +769,52 @@ mod driver {
       "freeze_half" => run_made::<_, _, FORGET>(
         move || split::<S>(len, half),
         |(left, right): (VecMut<u8, S>, VecMut<u8, S>)| (left, right.freeze()),
+        setup_only,
+        k,
+      ),
+      "copy_to_bytes" => {
+        let contents = long_input(len);
+        run_made::<_, _, FORGET>(
+          || heap_of::<S>(&contents),
+          move |mut buffer: VecMut<u8, S>| {
+            let front = packvec::Buf::copy_to_bytes(&mut buffer, black_box(half));
+            let rest = packvec::Buf::copy_to_bytes(&mut buffer, black_box(len - half));
+            (front, rest, buffer)
+          },
+          setup_only,
+          k,
+        );
+      }
+      "put" => {
+        let contents = long_input(len);
+        run_made::<_, _, FORGET>(
+          || heap_of::<S>(&contents),
+          |mut source: VecMut<u8, S>| {
+            let mut buffer = packvec::BytesMut::new();
+            packvec::BufMut::put(&mut buffer, &mut source);
+            (buffer, source)
+          },
+          setup_only,
+          k,
+        );
+      }
+      "put_slice" => run_made::<_, _, FORGET>(
+        move || VecMut::<u8, S>::with_capacity(len),
+        move |mut buffer: VecMut<u8, S>| {
+          packvec::BufMut::put_slice(&mut buffer, black_box(&CONTENTS[..len]));
+          buffer
+        },
+        setup_only,
+        k,
+      ),
+      "put_u8" => run_made::<_, _, FORGET>(
+        move || VecMut::<u8, S>::with_capacity(len),
+        move |mut buffer: VecMut<u8, S>| {
+          for &byte in black_box(&CONTENTS[..len]) {
+            packvec::BufMut::put_u8(&mut buffer, byte);
+          }
+          buffer
+        },
         setup_only,
         k,
       ),
@@ -834,6 +900,15 @@ mod driver {
         setup_only,
         k,
       ),
+      "trim_into_vec" => run_made::<_, _, FORGET>(
+        fresh,
+        |mut handle: Vec<u8, S>| {
+          handle.advance(black_box(1));
+          handle.try_into_vec().expect("a handle alone")
+        },
+        setup_only,
+        k,
+      ),
       "into_mut_shared" => {
         let source = fresh();
         let peer = source.clone();
@@ -881,6 +956,19 @@ mod driver {
         let source = owner_backed();
         run_fresh::<_, FORGET>(
           || black_box(&source).slice(black_box(1)..black_box(len - 1)),
+          setup_only,
+          k,
+        );
+      }
+      "copy_to_bytes" => {
+        let source = owner_backed();
+        run_made::<_, _, FORGET>(
+          || source.clone(),
+          move |mut handle: LocalVec<u8>| {
+            let front = packvec::Buf::copy_to_bytes(&mut handle, black_box(len / 2));
+            let rest = packvec::Buf::copy_to_bytes(&mut handle, black_box(len - len / 2));
+            (front, rest, handle)
+          },
           setup_only,
           k,
         );

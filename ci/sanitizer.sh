@@ -1,11 +1,12 @@
 #!/bin/bash
 #
-# Sanitizer legs. Nightly only (`-Z sanitizer`, and `-Zbuild-std` for two of them).
+# Sanitizer legs. Nightly only (`-Z sanitizer`, and `-Zbuild-std` for memory and thread).
 #
 # Run by the `sanitizer` job in `.github/workflows/ci.yml`, one matrix cell per sanitizer:
 #
-#     ci/sanitizer.sh                                  # address, on x86_64-unknown-linux-gnu
-#     ci/sanitizer.sh x86_64-unknown-linux-gnu thread  # one target, one or more sanitizers
+#     ci/sanitizer.sh                                  # address (+ leak), on x86_64-unknown-linux-gnu
+#     ci/sanitizer.sh x86_64-unknown-linux-gnu memory  # MSan on allocator test suites
+#     ci/sanitizer.sh x86_64-unknown-linux-gnu thread  # TSan on unit and allocator test suites
 #
 # ## The target is an argument
 #
@@ -14,13 +15,11 @@
 #
 #     rustc +nightly --print target-spec-json -Z unstable-options --target <t> | grep supported-sanitizers
 #
-# ## Why the default is `address` alone
+# ## `pyo3` separation
 #
-# `leak` and `memory` are unsupported on some targets, and an unsupported leg fails as a platform
-# fact rather than as a finding. `thread` needs an instrumented `std`, which `-Zbuild-std`
-# rebuilds on every run: worth paying for a crate that spawns threads or shares state, and not for
-# one that does neither. They stay available as the second argument. Add the ones the crate needs
-# to the matrix in `ci.yml`.
+# Host `libpython` is uninstrumented, so only the `--all-features` ASan leg (`detect_leaks=0` with
+# `PYTHONMALLOC=malloc`) links `pyo3`. The LSan (`detect_leaks=1`), MSan, and TSan legs exclude
+# `pyo3` so they run cleanly without false positives from CPython.
 #
 # ## `-Zbuild-std` is not optional for `thread` and `memory`
 #
@@ -35,17 +34,35 @@ set -eu
 TARGET="${1:-x86_64-unknown-linux-gnu}"
 SANITIZERS="${2:-address}"
 
-export ASAN_OPTIONS="detect_odr_violation=0 detect_leaks=0 allocator_may_return_null=1"
-# CPython's default pymalloc probes arena pool headers outside malloc blocks; force libc malloc
-# so embedded Python tests in `tests/pyo3.rs` run cleanly under AddressSanitizer.
-export PYTHONMALLOC=malloc
+PYO3_FREE_ALL="std,serde,borsh,bytes,vitrina,schemars,arbitrary,proptest,quickcheck,bytemuck,zerocopy,simdutf8,sqlx,async-graphql,cower"
+PURE_RUST_FEATURES="std,serde,borsh,bytes,vitrina,bytemuck,zerocopy,simdutf8,cower"
 
 for san in $SANITIZERS; do
   echo "=== sanitizer: ${san} on ${TARGET} ==="
   case "$san" in
-    memory | thread)
-      RUSTFLAGS="-Z sanitizer=${san}" \
-        cargo -Zbuild-std test --tests --target "$TARGET" --all-features
+    address)
+      # CPython's default pymalloc probes arena pool headers outside malloc blocks; force libc
+      # malloc so embedded Python tests in `tests/pyo3.rs` run cleanly under AddressSanitizer.
+      ASAN_OPTIONS="detect_odr_violation=0 detect_leaks=0 allocator_may_return_null=1" \
+        PYTHONMALLOC=malloc \
+        RUSTFLAGS="-Z sanitizer=address" \
+        cargo test --tests --target "$TARGET" --all-features
+
+      echo "=== sanitizer: address+leak (pyo3-free) on ${TARGET} ==="
+      ASAN_OPTIONS="detect_odr_violation=0 detect_leaks=1 allocator_may_return_null=1" \
+        RUSTFLAGS="-Z sanitizer=address" \
+        cargo test --tests --target "$TARGET" --no-default-features --features "$PYO3_FREE_ALL"
+      ;;
+    memory)
+      RUSTFLAGS="-Z sanitizer=memory" \
+        cargo -Zbuild-std test --target "$TARGET" --no-default-features \
+        --features "$PURE_RUST_FEATURES" --test thin_allocator --test allocators --test utf8_allocators \
+        --test buf_allocators --test allocator_integrations
+      ;;
+    thread)
+      RUSTFLAGS="-Z sanitizer=thread" \
+        cargo -Zbuild-std test --target "$TARGET" --no-default-features \
+        --features "$PURE_RUST_FEATURES" --lib --test thin_allocator --test allocators --test buf_allocators
       ;;
     *)
       RUSTFLAGS="-Z sanitizer=${san}" \
