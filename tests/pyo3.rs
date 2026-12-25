@@ -14,11 +14,11 @@ use pyo3::{
 };
 
 use packvec::{
-  BufMut, ByteEditError, Bytes, BytesMut, BytesMutN, BytesN, FromBytesError, InvalidCharBoundary,
-  InvalidIntegerLength, LengthMismatch, OutOfBounds, RangeOutOfBounds, TryCopyToBytesError,
-  TryGetError, TryGetIntegerError, TryPutError, TryPutIntegerCheckedError, TryPutIntegerError,
-  TryReserveError, Utf8Bytes, Utf8BytesMut, Utf8BytesMutN, Utf8BytesN, Utf8EditError,
-  Utf8FormatError, Utf8IndexError, Utf8Vec, Vec,
+  BufMut, ByteEditError, Bytes, BytesMut, BytesMutN, BytesN, FromBytesError, IntegerOutOfRange,
+  InvalidCharBoundary, InvalidIntegerLength, LengthMismatch, OutOfBounds, RangeOutOfBounds,
+  TryCopyToBytesError, TryGetError, TryGetIntegerError, TryPutError, TryPutIntegerCheckedError,
+  TryPutIntegerError, TryReserveError, Utf8Bytes, Utf8BytesMut, Utf8BytesMutN, Utf8BytesN,
+  Utf8EditError, Utf8FormatError, Utf8IndexError, Utf8Vec, Vec,
   python::{PyBytesMut, PySharedBytes, PySharedUtf8Bytes, PyUtf8BytesMut},
   register_classes,
   typenum::U0,
@@ -1209,12 +1209,9 @@ fn error_to_pyerr_mappings() {
         .is_instance_of::<PyValueError>(py)
     );
     assert!(
-      PyErr::from(TryPutIntegerCheckedError::OutOfRange {
-        value: 300,
-        min: 0,
-        max: 255,
-        nbytes: 1,
-      })
+      PyErr::from(TryPutIntegerCheckedError::OutOfRange(
+        IntegerOutOfRange::new(300, 0, 255, 1)
+      ))
       .is_instance_of::<PyOverflowError>(py)
     );
     assert!(

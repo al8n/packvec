@@ -8,8 +8,8 @@ use packvec::BytesMut;
 #[cfg(packvec_atomic)]
 use packvec::{AssocInlineSize, BytesN, WritableSize};
 use packvec::{
-  Buf, BufMut, BytesMutN, InlineSize, InvalidIntegerLength, TryPutError, TryPutIntegerCheckedError,
-  TryPutIntegerError, VecMut, buf::UninitSlice,
+  Buf, BufMut, BytesMutN, InlineSize, IntegerOutOfRange, InvalidIntegerLength, TryPutError,
+  TryPutIntegerCheckedError, TryPutIntegerError, VecMut, buf::UninitSlice,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -2085,39 +2085,27 @@ fn checked_putters_refuse_values_the_width_cannot_hold() {
   let mut buf = &mut dst[..];
   assert_eq!(
     buf.try_put_uint_checked(0x1_0000, 2),
-    Err(TryPutIntegerCheckedError::OutOfRange {
-      value: 0x1_0000,
-      min: 0,
-      max: 0xffff,
-      nbytes: 2,
-    })
+    Err(TryPutIntegerCheckedError::OutOfRange(
+      IntegerOutOfRange::new(0x1_0000, 0, 0xffff, 2)
+    ))
   );
   assert_eq!(
     buf.try_put_int_checked(-129, 1),
-    Err(TryPutIntegerCheckedError::OutOfRange {
-      value: -129,
-      min: -128,
-      max: 127,
-      nbytes: 1,
-    })
+    Err(TryPutIntegerCheckedError::OutOfRange(
+      IntegerOutOfRange::new(-129, -128, 127, 1)
+    ))
   );
   assert_eq!(
     buf.try_put_int_checked_le(128, 1),
-    Err(TryPutIntegerCheckedError::OutOfRange {
-      value: 128,
-      min: -128,
-      max: 127,
-      nbytes: 1,
-    })
+    Err(TryPutIntegerCheckedError::OutOfRange(
+      IntegerOutOfRange::new(128, -128, 127, 1)
+    ))
   );
   assert_eq!(
     buf.try_put_uint_checked_ne(1, 0),
-    Err(TryPutIntegerCheckedError::OutOfRange {
-      value: 1,
-      min: 0,
-      max: 0,
-      nbytes: 0,
-    })
+    Err(TryPutIntegerCheckedError::OutOfRange(
+      IntegerOutOfRange::new(1, 0, 0, 0)
+    ))
   );
   assert_eq!(
     buf.try_put_uint_checked(1, 9),
@@ -2139,12 +2127,9 @@ fn checked_putters_refuse_values_the_width_cannot_hold() {
   );
   assert_eq!(
     buf.try_put_int_checked(i64::MIN, 6),
-    Err(TryPutIntegerCheckedError::OutOfRange {
-      value: i128::from(i64::MIN),
-      min: -(1 << 47),
-      max: (1 << 47) - 1,
-      nbytes: 6,
-    })
+    Err(TryPutIntegerCheckedError::OutOfRange(
+      IntegerOutOfRange::new(i128::from(i64::MIN), -(1 << 47), (1 << 47) - 1, 6)
+    ))
   );
   assert_eq!(buf.try_put_uint_checked(0x0102_0304_0506, 6), Ok(()));
   assert_eq!(buf.remaining_mut(), 0);

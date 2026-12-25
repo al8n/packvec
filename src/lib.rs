@@ -65,9 +65,10 @@ use core::{
 pub use cower_interop::{Packed, PackedMut, PackedRepr};
 pub use error::{
   ByteEditError, ConversionError, ConversionErrorKind, FromBytesError, FromUtf8Error,
-  InvalidCharBoundary, InvalidIntegerLength, LengthMismatch, OutOfBounds, RangeOutOfBounds,
-  TryCopyToBytesError, TryGetError, TryGetIntegerError, TryPutError, TryPutIntegerCheckedError,
-  TryPutIntegerError, TryReserveError, Utf8EditError, Utf8FormatError, Utf8IndexError,
+  IntegerOutOfRange, InvalidCharBoundary, InvalidIntegerLength, LengthMismatch, OutOfBounds,
+  RangeOutOfBounds, TryCopyToBytesError, TryGetError, TryGetIntegerError, TryPutError,
+  TryPutIntegerCheckedError, TryPutIntegerError, TryReserveError, Utf8EditError, Utf8FormatError,
+  Utf8IndexError,
 };
 #[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "bytemuck", feature = "zerocopy"))))]

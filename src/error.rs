@@ -372,6 +372,71 @@ impl From<TryPutIntegerError> for std::io::Error {
   }
 }
 
+/// An integer value that cannot be represented in the requested byte width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct IntegerOutOfRange {
+  value: i128,
+  min: i128,
+  max: i128,
+  nbytes: usize,
+}
+
+impl IntegerOutOfRange {
+  /// Creates the error for `value`, which lies outside `min..=max` for a width of `nbytes` bytes.
+  #[inline]
+  pub const fn new(value: i128, min: i128, max: i128, nbytes: usize) -> Self {
+    Self {
+      value,
+      min,
+      max,
+      nbytes,
+    }
+  }
+
+  /// Returns the value supplied by the caller.
+  #[inline]
+  pub const fn value(&self) -> i128 {
+    self.value
+  }
+
+  /// Returns the smallest value representable by the requested width.
+  #[inline]
+  pub const fn min(&self) -> i128 {
+    self.min
+  }
+
+  /// Returns the largest value representable by the requested width.
+  #[inline]
+  pub const fn max(&self) -> i128 {
+    self.max
+  }
+
+  /// Returns the requested width in bytes.
+  #[inline]
+  pub const fn nbytes(&self) -> usize {
+    self.nbytes
+  }
+}
+
+impl fmt::Display for IntegerOutOfRange {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(
+      f,
+      "value {} is out of range for a {}-byte integer ({}..={})",
+      self.value, self.nbytes, self.min, self.max
+    )
+  }
+}
+
+impl core::error::Error for IntegerOutOfRange {}
+
+#[cfg(feature = "std")]
+impl From<IntegerOutOfRange> for std::io::Error {
+  fn from(error: IntegerOutOfRange) -> Self {
+    Self::new(std::io::ErrorKind::InvalidInput, error)
+  }
+}
+
 /// The error of the checked variable-width integer writes of [`BufMut`](crate::BufMut):
 /// `try_put_uint_checked`, `try_put_int_checked` and their byte orders.
 ///
@@ -382,16 +447,7 @@ pub enum TryPutIntegerCheckedError {
   /// The requested integer width was outside the supported `0..=8` range.
   InvalidLength(InvalidIntegerLength),
   /// The value cannot be represented in the requested width.
-  OutOfRange {
-    /// The value supplied by the caller.
-    value: i128,
-    /// The smallest value representable by the requested width.
-    min: i128,
-    /// The largest value representable by the requested width.
-    max: i128,
-    /// The requested width in bytes.
-    nbytes: usize,
-  },
+  OutOfRange(IntegerOutOfRange),
   /// There was not enough writable capacity for the checked value.
   NotEnoughSpace(TryPutError),
 }
@@ -400,15 +456,7 @@ impl fmt::Display for TryPutIntegerCheckedError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::InvalidLength(error) => fmt::Display::fmt(error, f),
-      Self::OutOfRange {
-        value,
-        min,
-        max,
-        nbytes,
-      } => write!(
-        f,
-        "value {value} is out of range for a {nbytes}-byte integer ({min}..={max})"
-      ),
+      Self::OutOfRange(error) => fmt::Display::fmt(error, f),
       Self::NotEnoughSpace(error) => fmt::Display::fmt(error, f),
     }
   }
@@ -418,7 +466,7 @@ impl core::error::Error for TryPutIntegerCheckedError {
   fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
     match self {
       Self::InvalidLength(error) => Some(error),
-      Self::OutOfRange { .. } => None,
+      Self::OutOfRange(error) => Some(error),
       Self::NotEnoughSpace(error) => Some(error),
     }
   }
@@ -427,6 +475,12 @@ impl core::error::Error for TryPutIntegerCheckedError {
 impl From<InvalidIntegerLength> for TryPutIntegerCheckedError {
   fn from(error: InvalidIntegerLength) -> Self {
     Self::InvalidLength(error)
+  }
+}
+
+impl From<IntegerOutOfRange> for TryPutIntegerCheckedError {
+  fn from(error: IntegerOutOfRange) -> Self {
+    Self::OutOfRange(error)
   }
 }
 

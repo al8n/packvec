@@ -4,7 +4,8 @@ use super::Writer;
 use super::reserve_std_vec;
 use super::{Buf, Chain, Limit, UninitSlice, panic_advance, panic_does_not_fit, panic_put};
 use crate::error::{
-  InvalidIntegerLength, TryGetError, TryPutError, TryPutIntegerCheckedError, TryPutIntegerError,
+  IntegerOutOfRange, InvalidIntegerLength, TryGetError, TryPutError, TryPutIntegerCheckedError,
+  TryPutIntegerError,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
 use core::alloc::Allocator;
@@ -29,12 +30,7 @@ fn checked_unsigned_range(n: u64, nbytes: usize) -> Result<(), TryPutIntegerChec
   };
   let value = i128::from(n);
   if value > max {
-    return Err(TryPutIntegerCheckedError::OutOfRange {
-      value,
-      min: 0,
-      max,
-      nbytes,
-    });
+    return Err(IntegerOutOfRange::new(value, 0, max, nbytes).into());
   }
 
   Ok(())
@@ -55,12 +51,7 @@ fn checked_signed_range(n: i64, nbytes: usize) -> Result<(), TryPutIntegerChecke
   };
   let value = i128::from(n);
   if !(min..=max).contains(&value) {
-    return Err(TryPutIntegerCheckedError::OutOfRange {
-      value,
-      min,
-      max,
-      nbytes,
-    });
+    return Err(IntegerOutOfRange::new(value, min, max, nbytes).into());
   }
 
   Ok(())

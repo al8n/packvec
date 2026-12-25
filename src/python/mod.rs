@@ -76,10 +76,10 @@ pub use self::{
   utf8_bytes_mut::PyUtf8BytesMut,
 };
 use crate::{
-  Buf, BufMut, ByteEditError, Bytes, BytesMut, FromBytesError, FromUtf8Error, InvalidCharBoundary,
-  InvalidIntegerLength, LengthMismatch, OutOfBounds, RangeOutOfBounds, TryCopyToBytesError,
-  TryGetError, TryGetIntegerError, TryPutError, TryPutIntegerCheckedError, TryPutIntegerError,
-  TryReserveError, Utf8EditError, Utf8FormatError, Utf8IndexError,
+  Buf, BufMut, ByteEditError, Bytes, BytesMut, FromBytesError, FromUtf8Error, IntegerOutOfRange,
+  InvalidCharBoundary, InvalidIntegerLength, LengthMismatch, OutOfBounds, RangeOutOfBounds,
+  TryCopyToBytesError, TryGetError, TryGetIntegerError, TryPutError, TryPutIntegerCheckedError,
+  TryPutIntegerError, TryReserveError, Utf8EditError, Utf8FormatError, Utf8IndexError,
 };
 
 /// Registers the `Bytes`, `BytesMut`, `Utf8Bytes`, and `Utf8BytesMut` Python classes on `m`.
@@ -1386,11 +1386,18 @@ impl From<TryPutIntegerError> for PyErr {
 }
 
 #[cfg_attr(docsrs, doc(cfg(feature = "pyo3")))]
+impl From<IntegerOutOfRange> for PyErr {
+  fn from(err: IntegerOutOfRange) -> PyErr {
+    PyOverflowError::new_err(err.to_string())
+  }
+}
+
+#[cfg_attr(docsrs, doc(cfg(feature = "pyo3")))]
 impl From<TryPutIntegerCheckedError> for PyErr {
   fn from(err: TryPutIntegerCheckedError) -> PyErr {
     match err {
       TryPutIntegerCheckedError::InvalidLength(invalid) => invalid.into(),
-      TryPutIntegerCheckedError::OutOfRange { .. } => PyOverflowError::new_err(err.to_string()),
+      TryPutIntegerCheckedError::OutOfRange(out_of_range) => out_of_range.into(),
       TryPutIntegerCheckedError::NotEnoughSpace(not_enough) => not_enough.into(),
     }
   }
