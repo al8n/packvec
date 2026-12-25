@@ -25,25 +25,104 @@ use crate::{
   LocalVec,
   layout::{class, local::MAX_RC_BYTES},
 };
+use core::fmt;
 use proptest::{
   arbitrary::{Arbitrary, StrategyFor, any},
   collection::{self, SizeRange, VecStrategy},
-  strategy::{Map, Strategy},
+  strategy::{Map, NewTree, Strategy, ValueTree},
+  test_runner::TestRunner,
 };
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::rc::Rc;
 use std::{string::String, vec::Vec as StdVec};
 
-/// The strategy of [`fn@bytes`], which `any::<Vec<u8, S>>()` returns too.
-pub type BytesStrategy<S> = Map<VecStrategy<StrategyFor<u8>>, fn(StdVec<u8>) -> Vec<u8, S>>;
+macro_rules! opaque_strategy {
+  (
+    $(#[$meta:meta])*
+    $vis:vis struct $strategy:ident / $tree:ident => $output:ty, $elem:ty;
+    strategy_doc = $sdoc:literal;
+    tree_doc = $tdoc:literal;
+  ) => {
+    $(#[$meta])*
+    #[doc = $sdoc]
+    $vis struct $strategy<S: InlineSize>(
+      Map<VecStrategy<StrategyFor<$elem>>, fn(StdVec<$elem>) -> $output>,
+    );
 
-/// The strategy of [`bytes_mut`], which `any::<VecMut<u8, S>>()` returns too.
-pub type BytesMutStrategy<S> = Map<VecStrategy<StrategyFor<u8>>, fn(StdVec<u8>) -> VecMut<u8, S>>;
+    $(#[$meta])*
+    #[doc = $tdoc]
+    $vis struct $tree<S: InlineSize>(
+      <Map<VecStrategy<StrategyFor<$elem>>, fn(StdVec<$elem>) -> $output> as Strategy>::Tree,
+    );
 
-/// The strategy of [`local_bytes`], which `any::<LocalVec<u8, S>>()` returns too.
-#[cfg(any(feature = "std", feature = "alloc"))]
-pub type LocalBytesStrategy<S> =
-  Map<VecStrategy<StrategyFor<u8>>, fn(StdVec<u8>) -> LocalVec<u8, S>>;
+    $(#[$meta])*
+    impl<S: InlineSize> fmt::Debug for $strategy<S> {
+      fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple(stringify!($strategy)).field(&self.0).finish()
+      }
+    }
+
+    $(#[$meta])*
+    impl<S: InlineSize> Clone for $strategy<S> {
+      fn clone(&self) -> Self {
+        Self(self.0.clone())
+      }
+    }
+
+    $(#[$meta])*
+    impl<S: InlineSize> fmt::Debug for $tree<S> {
+      fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple(stringify!($tree)).field(&self.0).finish()
+      }
+    }
+
+    $(#[$meta])*
+    impl<S: InlineSize> ValueTree for $tree<S> {
+      type Value = $output;
+
+      fn current(&self) -> Self::Value {
+        self.0.current()
+      }
+
+      fn simplify(&mut self) -> bool {
+        self.0.simplify()
+      }
+
+      fn complicate(&mut self) -> bool {
+        self.0.complicate()
+      }
+    }
+
+    $(#[$meta])*
+    impl<S: InlineSize> Strategy for $strategy<S> {
+      type Tree = $tree<S>;
+      type Value = $output;
+
+      fn new_tree(&self, runner: &mut TestRunner) -> NewTree<Self> {
+        self.0.new_tree(runner).map($tree)
+      }
+    }
+  };
+}
+
+opaque_strategy! {
+  pub struct BytesStrategy / BytesValueTree => Vec<u8, S>, u8;
+  strategy_doc = "The strategy of [`fn@bytes`], which `any::<Vec<u8, S>>()` returns too.";
+  tree_doc = "The shrink tree produced by [`BytesStrategy`].";
+}
+
+opaque_strategy! {
+  pub struct BytesMutStrategy / BytesMutValueTree => VecMut<u8, S>, u8;
+  strategy_doc = "The strategy of [`bytes_mut`], which `any::<VecMut<u8, S>>()` returns too.";
+  tree_doc = "The shrink tree produced by [`BytesMutStrategy`].";
+}
+
+opaque_strategy! {
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  pub struct LocalBytesStrategy / LocalBytesValueTree => LocalVec<u8, S>, u8;
+  strategy_doc = "The strategy of [`local_bytes`], which `any::<LocalVec<u8, S>>()` returns too.";
+  tree_doc = "The shrink tree produced by [`LocalBytesStrategy`].";
+}
 
 /// A strategy for vectors of bytes on budget `S`, at lengths in `size`, each end of which is cut at
 /// the most that [`Vec::try_copy_from_slice`] takes and at the generator's limit, which the
@@ -57,7 +136,9 @@ pub type LocalBytesStrategy<S> =
 #[track_caller]
 pub fn bytes<S: InlineSize>(size: impl Into<SizeRange>) -> BytesStrategy<S> {
   let size = capped_with(size.into(), Vec::<u8, S>::copy_limit(), MAX_TREES);
-  collection::vec(any::<u8>(), size).prop_map(vector::<S> as fn(StdVec<u8>) -> Vec<u8, S>)
+  BytesStrategy(
+    collection::vec(any::<u8>(), size).prop_map(vector::<S> as fn(StdVec<u8>) -> Vec<u8, S>),
+  )
 }
 
 /// A strategy for buffers of bytes on budget `S`, at lengths in `size`, each end of which is cut at
@@ -72,15 +153,22 @@ pub fn bytes<S: InlineSize>(size: impl Into<SizeRange>) -> BytesStrategy<S> {
 #[track_caller]
 pub fn bytes_mut<S: WritableSize<u8>>(size: impl Into<SizeRange>) -> BytesMutStrategy<S> {
   let size = capped_with(size.into(), buffer_limit::<S>(), MAX_TREES);
-  collection::vec(any::<u8>(), size).prop_map(buffer::<S> as fn(StdVec<u8>) -> VecMut<u8, S>)
+  BytesMutStrategy(
+    collection::vec(any::<u8>(), size).prop_map(buffer::<S> as fn(StdVec<u8>) -> VecMut<u8, S>),
+  )
 }
 
-/// The strategy of [`utf8_bytes`], which `any::<Utf8Vec<S>>()` returns too.
-pub type Utf8BytesStrategy<S> = Map<VecStrategy<StrategyFor<char>>, fn(StdVec<char>) -> Utf8Vec<S>>;
+opaque_strategy! {
+  pub struct Utf8BytesStrategy / Utf8BytesValueTree => Utf8Vec<S>, char;
+  strategy_doc = "The strategy of [`utf8_bytes`], which `any::<Utf8Vec<S>>()` returns too.";
+  tree_doc = "The shrink tree produced by [`Utf8BytesStrategy`].";
+}
 
-/// The strategy of [`utf8_bytes_mut`], which `any::<Utf8VecMut<S>>()` returns too.
-pub type Utf8BytesMutStrategy<S> =
-  Map<VecStrategy<StrategyFor<char>>, fn(StdVec<char>) -> Utf8VecMut<S>>;
+opaque_strategy! {
+  pub struct Utf8BytesMutStrategy / Utf8BytesMutValueTree => Utf8VecMut<S>, char;
+  strategy_doc = "The strategy of [`utf8_bytes_mut`], which `any::<Utf8VecMut<S>>()` returns too.";
+  tree_doc = "The shrink tree produced by [`Utf8BytesMutStrategy`].";
+}
 
 /// A strategy for immutable UTF-8 handles on budget `S`.
 ///
@@ -94,7 +182,10 @@ pub type Utf8BytesMutStrategy<S> =
 #[track_caller]
 pub fn utf8_bytes<S: InlineSize>(size: impl Into<SizeRange>) -> Utf8BytesStrategy<S> {
   let size = capped_with(size.into(), Utf8Vec::<S>::copy_limit(), MAX_CHAR_TREES);
-  collection::vec(any::<char>(), size).prop_map(utf8_vector::<S> as fn(StdVec<char>) -> Utf8Vec<S>)
+  Utf8BytesStrategy(
+    collection::vec(any::<char>(), size)
+      .prop_map(utf8_vector::<S> as fn(StdVec<char>) -> Utf8Vec<S>),
+  )
 }
 
 /// A strategy for mutable UTF-8 buffers on budget `S`.
@@ -109,8 +200,10 @@ pub fn utf8_bytes<S: InlineSize>(size: impl Into<SizeRange>) -> Utf8BytesStrateg
 #[track_caller]
 pub fn utf8_bytes_mut<S: WritableSize<u8>>(size: impl Into<SizeRange>) -> Utf8BytesMutStrategy<S> {
   let size = capped_with(size.into(), buffer_limit::<S>(), MAX_CHAR_TREES);
-  collection::vec(any::<char>(), size)
-    .prop_map(utf8_buffer::<S> as fn(StdVec<char>) -> Utf8VecMut<S>)
+  Utf8BytesMutStrategy(
+    collection::vec(any::<char>(), size)
+      .prop_map(utf8_buffer::<S> as fn(StdVec<char>) -> Utf8VecMut<S>),
+  )
 }
 
 /// A strategy for `LocalVec`s of bytes on budget `S`, at lengths in `size`, each in a new `Rc`, and
@@ -137,7 +230,9 @@ pub fn local_bytes<S: InlineSize + class::External>(
   size: impl Into<SizeRange>,
 ) -> LocalBytesStrategy<S> {
   let size = capped_with(size.into(), MAX_RC_BYTES, MAX_TREES);
-  collection::vec(any::<u8>(), size).prop_map(local::<S> as fn(StdVec<u8>) -> LocalVec<u8, S>)
+  LocalBytesStrategy(
+    collection::vec(any::<u8>(), size).prop_map(local::<S> as fn(StdVec<u8>) -> LocalVec<u8, S>),
+  )
 }
 
 /// The values of [`fn@bytes`], at lengths in proptest's default size range for collections widened to
