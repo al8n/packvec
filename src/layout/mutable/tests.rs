@@ -11,22 +11,28 @@ fn heap<S: InlineSize>(bytes: &[u8]) -> VecMut<u8, S> {
   VecMut::<u8, S>::try_from_vec(values).ok().unwrap()
 }
 
-// A heap window moves to another budget as the same box, with its elements, room and place, and
+// A heap window moves to another budget as the same block, with its elements, room and place, and
 // back. A one-word buffer cannot hold it, and an inline buffer has none to move.
 #[test]
-fn a_heap_window_moves_between_budgets_as_the_same_box() {
+fn a_heap_window_moves_between_budgets_as_the_same_block() {
   fn moves<S: InlineSize, R: InlineSize>() {
     let source = heap::<S>(b"a heap window that moves between budgets");
-    let window = source.storage.layout().window_ptr().unwrap();
+    let window = source.storage.layout().block_ptr::<DefaultAlloc>().unwrap();
     let parts = (source.as_slice().as_ptr(), source.len(), source.capacity());
     let moved = source.try_into_budget::<R>().ok().unwrap();
-    assert_eq!(moved.storage.layout().window_ptr(), Some(window));
+    assert_eq!(
+      moved.storage.layout().block_ptr::<DefaultAlloc>(),
+      Some(window)
+    );
     assert_eq!(
       (moved.as_slice().as_ptr(), moved.len(), moved.capacity()),
       parts
     );
     let back = moved.try_into_budget::<S>().ok().unwrap();
-    assert_eq!(back.storage.layout().window_ptr(), Some(window));
+    assert_eq!(
+      back.storage.layout().block_ptr::<DefaultAlloc>(),
+      Some(window)
+    );
     assert_eq!(back.as_slice(), b"a heap window that moves between budgets");
   }
   moves::<Budget<{ 2 * size_of::<usize>() }>, crate::DefaultSize>();

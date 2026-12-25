@@ -444,7 +444,7 @@ fn zero_sized_windows_use_indices_for_adjacency() {
   head.try_unsplit(tail).ok().unwrap();
   assert_eq!(head.len(), usize::MAX);
   let head = head.try_freeze().expect_err("immutable length limit");
-  assert_eq!(head.into_vec().len(), usize::MAX);
+  assert_eq!(head.into_value().into_vec().len(), usize::MAX);
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
@@ -458,7 +458,7 @@ fn two_word_spill_keeps_its_buffer_through_freeze() {
       assert_eq!(frozen.as_slice().as_ptr(), base);
       frozen.try_into_vec().ok().unwrap()
     }
-    Err(handle) => handle.into_vec(),
+    Err(error) => error.into_value().into_vec(),
   };
   assert_eq!(original.as_ptr(), base);
 }
