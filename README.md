@@ -309,8 +309,10 @@ assert_eq!(peer.as_slice(), ["one", "two"]);
 
 ## Allocators
 
-An allocator is a `core::alloc::Allocator`, which the crate re-exports with `AllocError` and, with
-`alloc` or `std`, `Global`. Most often it is a reference to an arena.
+An allocator is a `core::alloc::Allocator`, which the crate re-exports with `AllocError`,
+`DefaultAlloc` (`DEFAULT_ALLOC` for its constant value) and, with `alloc` or `std`, `Global`.
+Without a heap, `DefaultAlloc` is a unit placeholder that refuses every request. Most often an
+explicit allocator is a reference to an arena.
 
 | Handle | Size, for any `A` | Where the allocator is |
 | --- | --- | --- |
