@@ -16,14 +16,14 @@ use super::{
   bytes_mut::Utf8VecMut,
   traits::{Utf8Buf, sealed},
 };
+#[cfg(any(feature = "std", feature = "alloc"))]
+use crate::error::ConversionError;
 use crate::{
   AssocInlineSize, DefaultSize, InlineSize, TryPutError, TryReserveError, Vec, VecMut,
   WritableSize,
   error::{FromBytesError, FromUtf8Error, InvalidCharBoundary, Utf8IndexError},
-  layout::{DefaultAlloc, class},
+  layout::{DEFAULT_ALLOC, DefaultAlloc, class},
 };
-#[cfg(any(feature = "std", feature = "alloc"))]
-use crate::{error::ConversionError, layout::DEFAULT_ALLOC};
 
 /// An immutable UTF-8 validated string handle backed by inline storage, static
 /// borrows, or shared heap allocations.
@@ -1248,7 +1248,7 @@ impl<S: InlineSize> TryFrom<&[u8]> for Utf8Vec<S> {
       return Err(TryPutError::new(bytes.len(), available).into());
     }
     let s = super::validate_utf8(bytes)?;
-    Ok(Self::try_copy_from_str(s)?)
+    Ok(Self::try_copy_from_str_in(s, DEFAULT_ALLOC)?)
   }
 }
 

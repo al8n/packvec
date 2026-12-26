@@ -5,7 +5,9 @@
 
 #![cfg(all(feature = "pyo3", feature = "std", packvec_atomic, not(miri)))]
 
-use packvec::{BytesMut, python::PyBytesMut};
+use packvec::{
+  BytesMut, FromBytesError, TryReserveError, Utf8Bytes, Utf8BytesN, python::PyBytesMut,
+};
 use pyo3::{
   exceptions::PyMemoryError,
   prelude::*,
@@ -117,4 +119,41 @@ fn a_refused_extraction_raises() {
     let error = result.unwrap_err();
     assert!(error.is_instance_of::<PyMemoryError>(py), "{error}");
   });
+}
+
+#[test]
+fn a_refused_utf8_try_from_bytes_returns_alloc_error() {
+  // Warm up thread-local and allocator paths before arming a refusal.
+  assert_eq!(Utf8Bytes::try_from(TEXT).unwrap().as_bytes(), TEXT);
+  assert_eq!(Utf8BytesN::<0>::try_from(&b"x"[..]).unwrap().as_str(), "x");
+  assert_eq!(
+    Utf8BytesN::<{ 2 * size_of::<usize>() }>::try_from(TEXT)
+      .unwrap()
+      .as_bytes(),
+    TEXT
+  );
+
+  ARMED.set(Some(0));
+  let default_err = Utf8Bytes::try_from(TEXT).unwrap_err();
+  assert_eq!(ARMED.replace(None), None, "nothing was refused");
+  assert_eq!(
+    default_err,
+    FromBytesError::Capacity(TryReserveError::AllocError)
+  );
+
+  ARMED.set(Some(0));
+  let zero_err = Utf8BytesN::<0>::try_from(&b"x"[..]).unwrap_err();
+  assert_eq!(ARMED.replace(None), None, "nothing was refused");
+  assert_eq!(
+    zero_err,
+    FromBytesError::Capacity(TryReserveError::AllocError)
+  );
+
+  ARMED.set(Some(0));
+  let two_word_err = Utf8BytesN::<{ 2 * size_of::<usize>() }>::try_from(TEXT).unwrap_err();
+  assert_eq!(ARMED.replace(None), None, "nothing was refused");
+  assert_eq!(
+    two_word_err,
+    FromBytesError::Capacity(TryReserveError::AllocError)
+  );
 }
