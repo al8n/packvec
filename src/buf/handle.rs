@@ -290,6 +290,49 @@ impl<S: InlineSize, A: Allocator> Buf for VecMut<u8, S, A> {
 }
 
 impl<S: InlineSize, A: Allocator> Vec<u8, S, A> {
+  /// The same bytes as a [`Bytes`] of the default allocator. A custom allocator `A` is never asked
+  /// for memory.
+  ///
+  /// - **With the default allocator, no copy** from a static slice or a heap block. The returned
+  ///   handle shares the storage and keeps it alive. As with [`Clone`], an exact-capacity vector
+  ///   adopted without a block allocates its shared block from the default allocator on its first
+  ///   share.
+  /// - **With any other allocator, no copy from a static slice, and a copy from a heap block.**
+  ///   Past what a `Bytes` holds inline that is one allocation of the length, from the default
+  ///   allocator, without cloning or asking `A` for memory. The returned handle does not borrow `A`
+  ///   and may outlive it.
+  ///
+  /// The default allocator means the type `Global` itself (`DefaultAlloc` in `core`-only builds):
+  /// `&Global` or a wrapper around it is another allocator. Bytes stored inline in the handle are
+  /// always copied.
+  ///
+  /// # Panics
+  ///
+  /// Panics if the bytes must be copied and a new `Bytes` cannot hold them, which happens only
+  /// without shared ownership. Use [`Self::try_to_default_bytes`] to receive an error instead.
+  #[track_caller]
+  pub fn to_default_bytes(&self) -> Bytes {
+    match self.try_to_default_bytes() {
+      Ok(bytes) => bytes,
+      Err(error) => panic_copy_to_bytes(error),
+    }
+  }
+
+  /// The same bytes as a [`Bytes`] of the default allocator, at the cost of
+  /// [`Self::to_default_bytes`], or returns an error where that panics. A custom allocator `A` is
+  /// never asked for memory.
+  pub fn try_to_default_bytes(&self) -> Result<Bytes, TryCopyToBytesError> {
+    if let Some(slice) = self.as_static_slice() {
+      return Ok(Bytes::from_static(slice));
+    }
+    if crate::layout::is_default::<A>() {
+      let mut cloned = self.clone();
+      let len = cloned.len();
+      return Buf::try_copy_to_bytes(&mut cloned, len);
+    }
+    Ok(Bytes::try_copy_from_slice(self.as_slice())?)
+  }
+
   /// This handle, when it is a `Bytes` by its full name.
   ///
   /// The callers of [`Self::hand_over`] ask it first, and return its split as it is. Out of an
