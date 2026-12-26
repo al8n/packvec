@@ -356,6 +356,7 @@ What to know with an allocator of your own:
   works there from `new_in` to `freeze` and back. A buffer goes where its allocator may go.
 - `ThinVec::into_vec_in(alloc)` always clones into `alloc`. `Vec::into_vec_in(alloc)` takes the block
   of a handle that is alone, with its own allocator, and drops `alloc`.
+- An allocator must not unwind, as its trait says; one that does may leak.
 
 `Buf` and `BufMut` hand frames over as handles of the default allocator, which may free only its own
 blocks. So the same call can be free with one allocator and a copy with another:
