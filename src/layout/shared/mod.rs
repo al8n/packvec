@@ -1011,6 +1011,9 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
     {
       return Err(ConversionError::unrepresentable(values));
     }
+    if values.is_empty() {
+      return Ok(Self::blank());
+    }
     Self::try_from_shared_vec(values.into_vec())
       .map_err(|error| error.map(StdVec::into_boxed_slice))
   }

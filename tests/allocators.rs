@@ -2223,6 +2223,56 @@ mod owners {
   }
 
   #[test]
+  fn empty_boxed_slice_returns_blank_handle_without_allocating() {
+    fn check<T: Send + Sync + Debug, S: InlineSize>() {
+      for refuse in [Some(0), None] {
+        let book = Book::new();
+        book.refuse(refuse);
+        let empty = Vec::<T, Ledger>::new_in(book.ledger()).into_boxed_slice();
+        let handle = Handle::<T, S, Ledger>::try_from_boxed_slice(empty)
+          .ok()
+          .unwrap();
+        assert!(handle.is_empty());
+        assert!(handle.allocator().is_none());
+        assert!(handle.is_unique());
+        assert_eq!(book.requests(), 0);
+        assert_eq!(book.live_blocks(), 0);
+        // The allocator was dropped on conversion while the empty handle stays alive.
+        book.check();
+        drop(handle);
+      }
+    }
+
+    fn check_unrepresentable<T: Send + Sync + Debug, S: InlineSize>() {
+      let book = Book::new();
+      book.refuse(Some(0));
+      let empty = Vec::<T, Ledger>::new_in(book.ledger()).into_boxed_slice();
+      let error = Handle::<T, S, Ledger>::try_from_boxed_slice(empty)
+        .err()
+        .unwrap();
+      assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
+      assert!(error.into_value().is_empty());
+      assert_eq!(book.requests(), 0);
+      book.check();
+    }
+
+    check::<(), U0>();
+    check::<(), Words<{ 3 * WORD }>>();
+    check::<(), DefaultSize>();
+    check::<(), U136>();
+
+    check::<u8, U0>();
+    check::<u8, TwoWords>();
+    check::<u8, Words<{ 3 * WORD }>>();
+    check::<u8, DefaultSize>();
+    check::<u8, U136>();
+
+    check_unrepresentable::<(), Words<WORD>>();
+    check_unrepresentable::<(), TwoWords>();
+    check_unrepresentable::<u8, Words<WORD>>();
+  }
+
+  #[test]
   fn refused_memory_gives_the_buffer_back() {
     type Buffer<S> = VecMut<u8, S, Ledger>;
     type Freezes<S> =
