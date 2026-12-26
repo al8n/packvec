@@ -1123,6 +1123,9 @@ fn vec_from_uint8_span<S: WritableSize<u8>>(
     }
     return Ok(inline.freeze());
   }
+  if len > isize::MAX as usize {
+    return Err(TryReserveError::CapacityOverflow);
+  }
   let available = Vec::<u8, S>::copy_limit();
   if len > available {
     return Err(TryReserveError::Bounded(TryPutError::new(len, available)));

@@ -748,3 +748,45 @@ fn wasm_wrappers_and_errors_are_unwind_safe() {
   assert_unwind_safe::<FromUint8ArrayError>();
   assert_unwind_safe::<FromUint8ArrayUtf8Error>();
 }
+
+#[test]
+fn uint8_span_oversized_length_reports_capacity_overflow() {
+  let oversized = || super::Uint8Span {
+    len: (isize::MAX as usize) + 1,
+    source: super::Uint8Source::Empty,
+  };
+
+  assert_eq!(
+    super::vec_from_uint8_span::<crate::DefaultSize>(oversized()),
+    Err(TryReserveError::CapacityOverflow)
+  );
+  assert_eq!(
+    super::vec_from_uint8_span::<typenum::U0>(oversized()),
+    Err(TryReserveError::CapacityOverflow)
+  );
+  assert_eq!(
+    super::vec_from_uint8_span::<<[u8; WORD] as AssocInlineSize>::Size>(oversized()),
+    Err(TryReserveError::CapacityOverflow)
+  );
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  {
+    assert_eq!(
+      super::vec_mut_from_uint8_span::<crate::DefaultSize>(oversized()),
+      Err(TryReserveError::CapacityOverflow)
+    );
+    assert_eq!(
+      super::vec_mut_from_uint8_span::<typenum::U0>(oversized()),
+      Err(TryReserveError::CapacityOverflow)
+    );
+  }
+
+  let bounded_span = super::Uint8Span {
+    len: WORD,
+    source: super::Uint8Source::Empty,
+  };
+  assert_eq!(
+    super::vec_from_uint8_span::<<[u8; WORD] as AssocInlineSize>::Size>(bounded_span),
+    Err(TryReserveError::Bounded(TryPutError::new(WORD, WORD - 1)))
+  );
+}
