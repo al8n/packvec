@@ -81,7 +81,7 @@ workspace = true
 [workspace.lints.rust]
 rust_2018_idioms = "warn"
 single_use_lifetimes = "warn"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(docsrs)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(docsrs)', 'cfg(packvec_tsan)'] }
 
 # Without `bench = false`, `cargo bench` also builds the lib under libtest's bench harness, which
 # is not what the `[[bench]]` target below, or `-- --test` in `perf.yml`, is for.
