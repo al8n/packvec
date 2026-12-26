@@ -19,7 +19,6 @@ on:
   push:
     branches:
       - main
-  pull_request:
   workflow_dispatch:
   # A `schedule` runs only the default branch's copy of the workflow.
   schedule: [cron: "0 3 * * 1"]

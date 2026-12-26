@@ -28,11 +28,6 @@ on:
       - 'COPYRIGHT'
       - 'LICENSE-*'
       - '**.txt'
-  pull_request:
-    paths-ignore:
-      - 'COPYRIGHT'
-      - 'LICENSE-*'
-      - '**.txt'
   workflow_dispatch:
   # A weekly run of unchanged code is where a new nightly, a new clippy lint or a yanked dependency
   # shows up between merges. A `schedule` runs only the default branch's copy of the workflow.

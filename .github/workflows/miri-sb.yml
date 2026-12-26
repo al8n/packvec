@@ -20,11 +20,6 @@ on:
       - 'COPYRIGHT'
       - 'LICENSE-*'
       - '**.txt'
-  pull_request:
-    paths-ignore:
-      - 'COPYRIGHT'
-      - 'LICENSE-*'
-      - '**.txt'
   workflow_dispatch:
 
 concurrency:
