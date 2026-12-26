@@ -518,8 +518,16 @@ fn inline_and_empty_windows_convert_into_a_fresh_vector() {
   empty::<typenum::U32>();
   empty::<typenum::U40>();
 
-  // The zero-budget constant is a static window, so it converts by copying.
-  let unowned = Vec::<u8, typenum::U0>::empty();
+  // The zero-budget constant is the same blank handle as `new()`, while an explicit empty
+  // static slice stays read-only and converts by copying.
+  let blank = Vec::<u8, typenum::U0>::empty();
+  assert!(blank.layout.is_inline());
+  assert!(blank.is_unique());
+  assert!(blank.try_into_vec().ok().unwrap().is_empty());
+  assert!(Vec::<u8, typenum::U0>::empty().try_into_mut().is_ok());
+
+  let unowned = Vec::<u8, typenum::U0>::try_from_static(&[]).unwrap();
+  assert!(!unowned.is_unique());
   let unowned = unowned.try_into_vec().err().unwrap();
   assert!(unowned.into_vec().is_empty());
 }

@@ -428,3 +428,75 @@ fn copies_preserve_pointer_fields_and_uninitialized_padding() {
   assert_eq!(ranged.as_slice()[0].byte, 5);
   assert!(ptr::eq(ranged.as_slice()[0].number, &numbers[1]));
 }
+
+#[test]
+fn zero_budget_empty_matches_new_and_is_const_for_every_type() {
+  #[repr(align(128))]
+  struct OverAligned {
+    _byte: u8,
+  }
+  struct Large {
+    _words: [u64; 16],
+  }
+
+  const EMPTY_BYTES: VecN<u8, 0> = VecN::<u8, 0>::empty();
+  const EMPTY_ZST: VecN<(), 0> = VecN::<(), 0>::empty();
+  const EMPTY_LARGE: VecN<Large, 0> = VecN::<Large, 0>::empty();
+  const EMPTY_ALIGNED: VecN<OverAligned, 0> = VecN::<OverAligned, 0>::empty();
+  const EMPTY_LOCAL: VecN<core::cell::Cell<u8>, 0> = VecN::<core::cell::Cell<u8>, 0>::empty();
+
+  assert!(EMPTY_BYTES.is_empty() && EMPTY_BYTES.as_slice().is_empty());
+  assert!(EMPTY_BYTES.is_unique());
+  assert!(EMPTY_BYTES.clone().is_empty());
+  assert!(EMPTY_BYTES.try_into_mut().is_ok());
+
+  assert!(EMPTY_ZST.is_empty() && EMPTY_ZST.is_unique());
+  assert!(EMPTY_ZST.try_into_mut().is_ok());
+
+  assert!(EMPTY_LARGE.is_empty() && EMPTY_LARGE.is_unique());
+  assert!(EMPTY_LARGE.as_slice().as_ptr().is_aligned());
+  assert!(EMPTY_LARGE.try_into_mut().is_ok());
+
+  assert!(EMPTY_ALIGNED.is_empty() && EMPTY_ALIGNED.is_unique());
+  assert!(EMPTY_ALIGNED.as_slice().as_ptr().is_aligned());
+  assert!(EMPTY_ALIGNED.try_into_mut().is_ok());
+
+  assert!(EMPTY_LOCAL.is_empty() && EMPTY_LOCAL.is_unique());
+  assert!(EMPTY_LOCAL.as_slice().as_ptr().is_aligned());
+  assert!(EMPTY_LOCAL.try_into_mut().is_ok());
+
+  let static_empty = VecN::<u8, 0>::try_from_static(&[]).unwrap();
+  assert!(!static_empty.is_unique());
+  assert!(static_empty.try_into_mut().is_err());
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  {
+    assert_eq!(
+      VecN::<u8, 0>::empty().is_unique(),
+      VecN::<u8, 0>::new().is_unique()
+    );
+    assert!(
+      VecN::<u8, 0>::empty()
+        .try_into_mut_in(crate::Global)
+        .is_ok()
+    );
+    assert!(
+      VecN::<u8, 0>::empty()
+        .try_into_vec_in(crate::Global)
+        .is_ok()
+    );
+    assert!(VecN::<u8, 0>::new().try_into_mut_in(crate::Global).is_ok());
+    assert!(VecN::<u8, 0>::new().try_into_vec_in(crate::Global).is_ok());
+
+    let err_mut = VecN::<u8, 0>::try_from_static(&[])
+      .unwrap()
+      .try_into_mut_in(crate::Global)
+      .unwrap_err();
+    assert_eq!(err_mut.kind(), crate::ConversionErrorKind::ReadOnly);
+    let err_vec = VecN::<u8, 0>::try_from_static(&[])
+      .unwrap()
+      .try_into_vec_in(crate::Global)
+      .unwrap_err();
+    assert_eq!(err_vec.kind(), crate::ConversionErrorKind::ReadOnly);
+  }
+}

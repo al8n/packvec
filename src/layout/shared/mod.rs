@@ -312,11 +312,7 @@ impl<T> Vec<T, typenum::U0> {
   /// Creates an empty four-word handle with zero inline capacity.
   /// This uses only `core` and works for every element type.
   pub const fn empty() -> Self {
-    let data = ptr::NonNull::<T>::dangling().as_ptr();
-    // A zero-length window needs only an aligned, non-null data pointer.
-    Self::from_layout(
-      Layout::try_static(data, 0).expect("a zero-budget handle fits a static window"),
-    )
+    Self::blank()
   }
 }
 
