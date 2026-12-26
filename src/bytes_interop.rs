@@ -8,7 +8,7 @@ use crate::{
   buf::{UninitSlice, panic_advance},
 };
 #[cfg(packvec_atomic)]
-use crate::{Bytes, BytesMut, FromUtf8Error, SharedSize, Utf8Bytes, Utf8BytesMut};
+use crate::{Bytes, BytesMut, FromUtf8Error, SharedSize, Utf8Bytes, Utf8BytesMut, Utf8VecMut};
 use crate::{Utf8Vec, compat::BytesBuf};
 use core::alloc::Allocator;
 
@@ -54,7 +54,7 @@ impl From<TryGetError> for bytes::TryGetError {
 /// ```compile_fail,E0597
 /// use std::alloc::System;
 /// let arena = System;
-/// let handle = packvec::Bytes::copy_from_slice_in(&[7; 100], &arena);
+/// let handle = packvec::Bytes::try_copy_from_slice_in(&[7; 100], &arena).unwrap();
 /// assert_eq!(bytes::Bytes::from(handle), [7; 100][..]);
 /// ```
 ///
@@ -98,7 +98,7 @@ impl<S: SharedSize> Vec<u8, S> {
   #[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
   #[inline]
   pub fn from_shared_bytes(value: bytes::Bytes) -> Self {
-    match Self::try_from_slice(&value) {
+    match Self::try_inline_from_slice(&value) {
       Some(inline) => inline,
       None => Self::try_from_bytes_owner(value)
         .unwrap_or_else(|_| unreachable!("a SharedSize handle holds any bytes::Bytes")),
@@ -116,7 +116,7 @@ impl<S: SharedSize> Vec<u8, S> {
   #[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
   #[inline]
   pub fn from_shared_bytes_mut(value: bytes::BytesMut) -> Self {
-    match Self::try_from_slice(&value) {
+    match Self::try_inline_from_slice(&value) {
       Some(inline) => inline,
       None => Self::try_from_bytes_owner(value.freeze())
         .unwrap_or_else(|_| unreachable!("a SharedSize handle holds any bytes::Bytes")),
@@ -191,6 +191,17 @@ impl From<bytes::Bytes> for Bytes {
   }
 }
 
+/// Converts `bytes::Bytes` into a zero-inline handle without copying non-empty payloads, as
+/// [`Vec::from_shared_bytes`] does.
+#[cfg(packvec_atomic)]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
+impl From<bytes::Bytes> for Vec<u8, typenum::U0> {
+  #[inline]
+  fn from(value: bytes::Bytes) -> Self {
+    Self::from_shared_bytes(value)
+  }
+}
+
 /// Converts `bytes::BytesMut` into [`Bytes`].
 ///
 /// A buffer that fits inline, an empty one included, is copied inline without freezing it. A
@@ -198,6 +209,17 @@ impl From<bytes::Bytes> for Bytes {
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
 impl From<bytes::BytesMut> for Bytes {
+  #[inline]
+  fn from(value: bytes::BytesMut) -> Self {
+    Self::from_shared_bytes_mut(value)
+  }
+}
+
+/// Converts `bytes::BytesMut` into a zero-inline handle without copying non-empty payloads, as
+/// [`Vec::from_shared_bytes_mut`] does.
+#[cfg(packvec_atomic)]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
+impl From<bytes::BytesMut> for Vec<u8, typenum::U0> {
   #[inline]
   fn from(value: bytes::BytesMut) -> Self {
     Self::from_shared_bytes_mut(value)
@@ -214,6 +236,23 @@ impl From<bytes::BytesMut> for Bytes {
 impl<A: Allocator + Send + Sync + 'static> From<BytesMut<A>> for bytes::Bytes {
   #[inline]
   fn from(value: BytesMut<A>) -> Self {
+    if value.is_empty() {
+      return Self::new();
+    }
+    Self::from(value.freeze())
+  }
+}
+
+/// Freezes a zero-inline [`VecMut`] into `bytes::Bytes`, adopting heap windows without copying,
+/// over an allocator that is `Send`, `Sync` and `'static`, as `From<BytesMut<A>>` does. The buffer
+/// freezes in its own allocator, whose refusal ends the process.
+///
+/// Empty buffers produce `bytes::Bytes::new()` without allocating.
+#[cfg(packvec_atomic)]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
+impl<A: Allocator + Send + Sync + 'static> From<VecMut<u8, typenum::U0, A>> for bytes::Bytes {
+  #[inline]
+  fn from(value: VecMut<u8, typenum::U0, A>) -> Self {
     if value.is_empty() {
       return Self::new();
     }
@@ -241,6 +280,20 @@ impl<A: Allocator + Send + Sync + 'static> From<Utf8BytesMut<A>> for bytes::Byte
   }
 }
 
+/// Freezes a zero-inline [`Utf8VecMut`] into `bytes::Bytes`, adopting heap storage without
+/// copying, over an allocator that is `Send`, `Sync` and `'static`, as `From<Utf8BytesMut<A>>`
+/// does. The buffer freezes in its own allocator, whose refusal ends the process.
+///
+/// Empty buffers produce `bytes::Bytes::new()` without allocating.
+#[cfg(packvec_atomic)]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
+impl<A: Allocator + Send + Sync + 'static> From<Utf8VecMut<typenum::U0, A>> for bytes::Bytes {
+  #[inline]
+  fn from(value: Utf8VecMut<typenum::U0, A>) -> Self {
+    Self::from(value.into_bytes())
+  }
+}
+
 /// Validates `bytes::Bytes` as UTF-8 and converts it as `From<bytes::Bytes>` for [`Bytes`] does:
 /// a value that fits inline is copied, and a longer one is adopted without copying.
 #[cfg(packvec_atomic)]
@@ -262,6 +315,19 @@ impl TryFrom<bytes::Bytes> for Utf8Bytes {
   }
 }
 
+/// Validates `bytes::Bytes` as UTF-8 and adopts non-empty payloads into a zero-inline handle
+/// without copying, as [`Utf8Vec::try_from_shared_bytes`] does.
+#[cfg(packvec_atomic)]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
+impl TryFrom<bytes::Bytes> for Utf8Vec<typenum::U0> {
+  type Error = FromUtf8Error<bytes::Bytes>;
+
+  #[inline]
+  fn try_from(value: bytes::Bytes) -> Result<Self, Self::Error> {
+    Self::try_from_shared_bytes(value)
+  }
+}
+
 /// Validates `bytes::BytesMut` as UTF-8 and converts it as `From<bytes::BytesMut>` for [`Bytes`]
 /// does: a buffer that fits inline is copied, and a longer one is frozen and adopted without
 /// copying.
@@ -280,6 +346,19 @@ impl TryFrom<bytes::BytesMut> for Utf8Bytes {
     // and `freeze` keeps the visible bytes in both of `bytes::BytesMut`'s representations, and then
     // adopts the frozen value as `TryFrom<bytes::Bytes>` above does.
     Ok(unsafe { Self::from_utf8_unchecked(Bytes::from(value)) })
+  }
+}
+
+/// Validates `bytes::BytesMut` as UTF-8 and adopts non-empty buffers into a zero-inline handle
+/// without copying, as [`Utf8Vec::try_from_shared_bytes_mut`] does.
+#[cfg(packvec_atomic)]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "bytes", packvec_atomic))))]
+impl TryFrom<bytes::BytesMut> for Utf8Vec<typenum::U0> {
+  type Error = FromUtf8Error<bytes::BytesMut>;
+
+  #[inline]
+  fn try_from(value: bytes::BytesMut) -> Result<Self, Self::Error> {
+    Self::try_from_shared_bytes_mut(value)
   }
 }
 
@@ -698,10 +777,7 @@ unsafe impl BufMut for bytes::BytesMut {
     // may be smaller than `remaining_mut()`, so check the current spare capacity first.
     let available = self.spare_capacity_mut().len();
     if cnt > available {
-      return Err(TryPutError {
-        requested: cnt,
-        available,
-      });
+      return Err(TryPutError::new(cnt, available));
     }
     // SAFETY: The caller initialized the next `cnt` bytes of `chunk_mut()`, and `cnt <= available`
     // matches `bytes::BytesMut::advance_mut`'s bound.
@@ -739,10 +815,7 @@ unsafe impl BufMut for bytes::BytesMut {
       || requested == usize::MAX
       || (requested != 0 && src.chunk().is_empty())
     {
-      return Err(TryPutError {
-        requested,
-        available,
-      });
+      return Err(TryPutError::new(requested, available));
     }
     if src.chunk().len() < requested {
       reserve_bytes_mut(self, requested);
@@ -752,20 +825,20 @@ unsafe impl BufMut for bytes::BytesMut {
       let s = src.chunk();
       let cnt = usize::min(s.len(), left);
       if cnt == 0 {
-        return Err(TryPutError {
-          requested: src.remaining(),
-          available: <Self as BufMut>::remaining_mut(self),
-        });
+        return Err(TryPutError::new(
+          src.remaining(),
+          <Self as BufMut>::remaining_mut(self),
+        ));
       }
       reserve_bytes_mut(self, cnt);
       self.extend_from_slice(&s[..cnt]);
       src.advance(cnt);
       left -= cnt;
       if src.remaining() != left {
-        return Err(TryPutError {
-          requested: src.remaining(),
-          available: <Self as BufMut>::remaining_mut(self),
-        });
+        return Err(TryPutError::new(
+          src.remaining(),
+          <Self as BufMut>::remaining_mut(self),
+        ));
       }
     }
     Ok(())

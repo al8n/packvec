@@ -123,8 +123,8 @@ pub(crate) fn panic_advance(error: &TryGetError) -> ! {
 #[track_caller]
 fn panic_put(error: TryPutError) -> ! {
   panic_advance(&TryGetError {
-    requested: error.requested,
-    available: error.available,
+    requested: error.requested(),
+    available: error.available(),
   })
 }
 
@@ -146,7 +146,8 @@ pub(crate) fn panic_copy_to_bytes(error: TryCopyToBytesError) -> ! {
     TryCopyToBytesError::NotEnoughBytes(error) => panic_advance(&error),
     TryCopyToBytesError::Capacity(error) => panic!(
       "copy out of bounds: Bytes can hold {} bytes but copying {}",
-      error.available, error.requested
+      error.available(),
+      error.requested()
     ),
   }
 }
@@ -163,10 +164,9 @@ pub(crate) fn copy_to_bytes_check(remaining: usize, len: usize) -> Result<(), Tr
   }
   let available = Bytes::copy_limit();
   if len > available {
-    return Err(TryCopyToBytesError::Capacity(TryPutError {
-      requested: len,
-      available,
-    }));
+    return Err(TryCopyToBytesError::Capacity(TryPutError::new(
+      len, available,
+    )));
   }
   Ok(())
 }

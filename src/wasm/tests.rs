@@ -164,10 +164,10 @@ fn utf16_to_utf8_handles_inline_heap_and_bounded_budgets() {
   assert!(imm_err.is_capacity());
   assert_eq!(
     imm_err.capacity_error(),
-    Some(TryReserveError::Bounded(TryPutError {
-      requested: one_word_cap + 1,
-      available: one_word_cap,
-    }))
+    Some(TryReserveError::Bounded(TryPutError::new(
+      one_word_cap + 1,
+      one_word_cap
+    )))
   );
 
   let mut_err = utf8_vec_mut_from_utf16_units::<<[u8; WORD] as AssocInlineSize>::Size>(
@@ -178,10 +178,10 @@ fn utf16_to_utf8_handles_inline_heap_and_bounded_budgets() {
   assert!(mut_err.is_capacity());
   assert_eq!(
     mut_err.capacity_error(),
-    Some(TryReserveError::Bounded(TryPutError {
-      requested: one_word_cap + 1,
-      available: one_word_cap,
-    }))
+    Some(TryReserveError::Bounded(TryPutError::new(
+      one_word_cap + 1,
+      one_word_cap
+    )))
   );
 
   // Surrogate errors take precedence even on a zero-inline handle.
@@ -271,10 +271,7 @@ fn error_types_display_source_and_predicates() {
   assert!(js_surrogate.source().is_some());
   assert_eq!(js_surrogate.to_string(), msg);
 
-  let put_err = TryPutError {
-    requested: 20,
-    available: 8,
-  };
+  let put_err = TryPutError::new(20, 8);
   let js_cap = FromJsStringError::from(put_err);
   assert!(js_cap.is_capacity());
   assert!(!js_cap.is_invalid_utf16());
@@ -750,4 +747,69 @@ fn wasm_wrappers_and_errors_are_unwind_safe() {
   assert_unwind_safe::<FromJsStringError>();
   assert_unwind_safe::<FromUint8ArrayError>();
   assert_unwind_safe::<FromUint8ArrayUtf8Error>();
+}
+
+#[test]
+fn uint8_span_oversized_length_reports_capacity_overflow() {
+  let oversized = || super::Uint8Span {
+    len: (isize::MAX as usize) + 1,
+    source: super::Uint8Source::Empty,
+  };
+
+  assert_eq!(
+    super::vec_from_uint8_span::<crate::DefaultSize>(oversized()),
+    Err(TryReserveError::CapacityOverflow)
+  );
+  assert_eq!(
+    super::vec_from_uint8_span::<typenum::U0>(oversized()),
+    Err(TryReserveError::CapacityOverflow)
+  );
+  assert_eq!(
+    super::vec_from_uint8_span::<<[u8; WORD] as AssocInlineSize>::Size>(oversized()),
+    Err(TryReserveError::CapacityOverflow)
+  );
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  {
+    assert_eq!(
+      super::vec_mut_from_uint8_span::<crate::DefaultSize>(oversized()),
+      Err(TryReserveError::CapacityOverflow)
+    );
+    assert_eq!(
+      super::vec_mut_from_uint8_span::<typenum::U0>(oversized()),
+      Err(TryReserveError::CapacityOverflow)
+    );
+  }
+
+  let bounded_span = super::Uint8Span {
+    len: WORD,
+    source: super::Uint8Source::Empty,
+  };
+  assert_eq!(
+    super::vec_from_uint8_span::<<[u8; WORD] as AssocInlineSize>::Size>(bounded_span),
+    Err(TryReserveError::Bounded(TryPutError::new(WORD, WORD - 1)))
+  );
+}
+
+#[test]
+fn external_view_bounds_reject_high_offsets_and_overflow() {
+  assert_eq!(super::validate_external_view_bounds(0.0, 4, 4.0), Ok(0));
+  assert_eq!(super::validate_external_view_bounds(16.0, 4, 20.0), Ok(16));
+  assert_eq!(
+    super::validate_external_view_bounds(f64::from(u32::MAX), 4, 5_000_000_000.0),
+    Ok(u32::MAX)
+  );
+
+  // Offsets past `u32::MAX`, negative, non-finite, or fractional are rejected as bad views.
+  assert!(super::validate_external_view_bounds(4_294_967_296.0, 4, 8_000_000_000.0).is_err());
+  assert!(super::validate_external_view_bounds(-1.0, 4, 16.0).is_err());
+  assert!(super::validate_external_view_bounds(1.5, 4, 16.0).is_err());
+  assert!(super::validate_external_view_bounds(f64::NAN, 4, 16.0).is_err());
+  assert!(super::validate_external_view_bounds(f64::INFINITY, 4, 16.0).is_err());
+
+  // Views that extend past their backing buffer (including detached zero-length buffers) fail.
+  assert!(super::validate_external_view_bounds(16.0, 5, 20.0).is_err());
+  assert!(super::validate_external_view_bounds(0.0, 1, 0.0).is_err());
+  assert!(super::validate_external_view_bounds(0.0, 4, -1.0).is_err());
+  assert!(super::validate_external_view_bounds(0.0, 4, f64::NAN).is_err());
 }

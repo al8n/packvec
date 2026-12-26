@@ -296,10 +296,7 @@ where
     let a_rem = self.a.remaining_mut();
     let available = a_rem.saturating_add(self.b.remaining_mut());
     if cnt > available {
-      return Err(TryPutError {
-        requested: cnt,
-        available,
-      });
+      return Err(TryPutError::new(cnt, available));
     }
 
     if a_rem != 0 {
@@ -311,15 +308,11 @@ where
 
       // SAFETY: As in `advance_mut`, `cnt` passes the first part's room, and the call vouches for
       // every byte it advances over, in both parts.
-      unsafe { self.a.try_advance_mut(a_rem) }.map_err(|error| TryPutError {
-        requested: cnt,
-        available: error.available,
-      })?;
+      unsafe { self.a.try_advance_mut(a_rem) }
+        .map_err(|error| TryPutError::new(cnt, error.available()))?;
       // SAFETY: As above, for the rest of `cnt`, in the last part.
-      return unsafe { self.b.try_advance_mut(cnt - a_rem) }.map_err(|error| TryPutError {
-        requested: cnt,
-        available: a_rem.saturating_add(error.available),
-      });
+      return unsafe { self.b.try_advance_mut(cnt - a_rem) }
+        .map_err(|error| TryPutError::new(cnt, a_rem.saturating_add(error.available())));
     }
 
     // SAFETY: As in `advance_mut`, the first part has no room, so the chunk was the last part's

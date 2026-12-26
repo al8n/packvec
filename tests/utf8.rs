@@ -54,7 +54,7 @@ fn default_utf8_aliases_require_no_type_annotations() {
 #[test]
 fn multi_byte_char_boundaries_reject_splits_slices_and_edits() {
   let text = "aéb🦀c"; // indices: a[0..1], é[1..3], b[3..4], 🦀[4..8], c[8..9]
-  let utf8 = Utf8Bytes::copy_from_str(text);
+  let utf8 = Utf8Bytes::try_copy_from_str(text).unwrap();
 
   for bad in [2_usize, 5, 6, 7] {
     assert!(matches!(
@@ -96,7 +96,7 @@ fn multi_byte_char_boundaries_reject_splits_slices_and_edits() {
     });
   }
 
-  let mut buf = Utf8BytesMut::copy_from_str(text);
+  let mut buf = Utf8BytesMut::try_copy_from_str(text).unwrap();
   for bad in [2_usize, 5, 6, 7] {
     assert!(matches!(
       buf.try_insert(bad, 'x'),
@@ -178,7 +178,7 @@ fn utf8_buf_and_utf8_buf_mut_traits_work_generically() {
 
 #[test]
 fn drain_and_mem_forget_preserve_utf8_across_storage_modes() {
-  let mut small = Utf8BytesMutN::<16>::copy_from_str("h🦀i");
+  let mut small = Utf8BytesMutN::<16>::try_copy_from_str("h🦀i").unwrap();
   let mut d = small.drain(1..5);
   assert_eq!(d.next(), Some('🦀'));
   core::mem::forget(d);
@@ -237,7 +237,7 @@ fn try_write_fmt_rollbacks_and_format_macro_work() {
   ));
   assert_eq!(raw.as_slice(), b"ab");
 
-  let mut utf8 = Utf8BytesMutN::<WORD>::copy_from_str("a");
+  let mut utf8 = Utf8BytesMutN::<WORD>::try_copy_from_str("a").unwrap();
   assert!(matches!(
     utf8.try_write_fmt(format_args!("{}", BuggyDisplay(true))),
     Err(Utf8FormatError::Capacity(TryReserveError::Bounded(_)))
@@ -248,7 +248,7 @@ fn try_write_fmt_rollbacks_and_format_macro_work() {
 #[test]
 fn comparisons_indexing_borrow_and_conversions_match_str() {
   let ro = Utf8Bytes::from_static("bcd");
-  let rw = Utf8BytesMut::copy_from_str("bcd");
+  let rw = Utf8BytesMut::try_copy_from_str("bcd").unwrap();
   let wide = Utf8BytesN::<24>::try_from_static("bcd").unwrap();
 
   assert_eq!(ro, rw);
@@ -328,7 +328,7 @@ fn comparisons_indexing_borrow_and_conversions_match_str() {
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[test]
 fn alloc_comparisons_conversions_and_str_ext() {
-  let ro = Utf8Bytes::copy_from_str("hello");
+  let ro = Utf8Bytes::try_copy_from_str("hello").unwrap();
   let mut rw = Utf8BytesMut::from("hello");
   let owned = String::from("hello");
   let cow_borrowed = Cow::Borrowed("hello");
@@ -354,7 +354,7 @@ fn alloc_comparisons_conversions_and_str_ext() {
   let s: String = ro.into_string();
   assert_eq!(s, "hello");
 
-  let bad_bytes = Bytes::copy_from_slice(&[b'h', b'i', 0xff]);
+  let bad_bytes = Bytes::try_copy_from_slice(&[b'h', b'i', 0xff]).unwrap();
   assert_eq!(Utf8Bytes::from_utf8_lossy(bad_bytes), "hi\u{FFFD}");
 
   // `into_mut` works across inline and static backings.
@@ -595,7 +595,7 @@ fn assert_public_utf8_error_eq(got: core::str::Utf8Error, expected: core::str::U
 fn check_public_utf8_parity(bytes: &[u8]) {
   let expected = core::str::from_utf8(bytes);
 
-  if let Some(raw) = Bytes::try_from_slice(bytes) {
+  if let Some(raw) = Bytes::try_inline_from_slice(bytes) {
     match (Utf8Bytes::from_utf8(raw), expected) {
       (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
       (Err(got), Err(exp)) => {
@@ -605,7 +605,7 @@ fn check_public_utf8_parity(bytes: &[u8]) {
       _ => panic!("Utf8Bytes::from_utf8 inline mismatch"),
     }
   }
-  if let Some(raw) = BytesMut::try_from_slice(bytes) {
+  if let Some(raw) = BytesMut::try_inline_from_slice(bytes) {
     match (Utf8BytesMut::from_utf8(raw), expected) {
       (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
       (Err(got), Err(exp)) => {
@@ -616,7 +616,7 @@ fn check_public_utf8_parity(bytes: &[u8]) {
     }
   }
 
-  if let Some(raw) = BytesN::<256>::try_from_slice(bytes) {
+  if let Some(raw) = BytesN::<256>::try_inline_from_slice(bytes) {
     match (Utf8BytesN::<256>::from_utf8(raw), expected) {
       (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
       (Err(got), Err(exp)) => {
@@ -631,7 +631,7 @@ fn check_public_utf8_parity(bytes: &[u8]) {
       (got, exp) => panic!("Utf8BytesN::<256>::try_from mismatch: {got:?} vs {exp:?}"),
     }
   }
-  if let Some(raw) = BytesMutN::<256>::try_from_slice(bytes) {
+  if let Some(raw) = BytesMutN::<256>::try_inline_from_slice(bytes) {
     match (Utf8BytesMutN::<256>::from_utf8(raw), expected) {
       (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
       (Err(got), Err(exp)) => {

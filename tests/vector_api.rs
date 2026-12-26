@@ -81,7 +81,7 @@ fn slice_ref_accepts_subsets_and_rejects_nonempty_out_of_range_slices() {
     assert!(catch_unwind(AssertUnwindSafe(|| data.slice_ref(b"other"))).is_err());
   }
 
-  check(Vec::<u8>::try_from_slice(b"abcde").unwrap());
+  check(Vec::<u8>::try_inline_from_slice(b"abcde").unwrap());
   static VALUES: &[u8] = b"abcdef";
   let shared = Vec::from_static(&VALUES[1..5]);
   let inside = &VALUES[2..4];
@@ -122,7 +122,7 @@ fn slice_ref_uses_a_checked_prefix_for_zero_sized_elements() {
     byte: u8,
   }
 
-  let data = Vec::<Aligned>::try_from_slice(&[Aligned; 4]).unwrap();
+  let data = Vec::<Aligned>::try_inline_from_slice(&[Aligned; 4]).unwrap();
   let view = data.as_slice();
   assert_eq!(data.slice_ref(&view[2..4]).len(), 2);
   let short = data.slice(..2);
@@ -153,7 +153,7 @@ fn splits_cover_all_boundaries_without_changing_a_rejected_request() {
       assert_eq!(tail.as_slice().as_ptr(), VALUES[at..].as_ptr());
     }
 
-    let mut tail = Vec::<u8>::try_from_slice(VALUES).unwrap();
+    let mut tail = Vec::<u8>::try_inline_from_slice(VALUES).unwrap();
     let head = tail.split_to(at);
     assert_eq!(head.as_slice(), &VALUES[..at]);
     assert_eq!(tail.as_slice(), &VALUES[at..]);
@@ -168,7 +168,7 @@ fn splits_cover_all_boundaries_without_changing_a_rejected_request() {
 
 #[test]
 fn truncate_and_clear_follow_the_current_window() {
-  let mut data = Vec::<u8>::try_from_slice(b"abcdef").unwrap();
+  let mut data = Vec::<u8>::try_inline_from_slice(b"abcdef").unwrap();
   data.advance(2);
   data.truncate(usize::MAX);
   assert_eq!(data.as_slice(), b"cdef");
@@ -186,7 +186,7 @@ fn inline_truncation_preserves_advanced_windows_in_each_cursor_encoding() {
     let values: StdVec<u8> = (0..Vec::<u8, S>::INLINE_CAPACITY)
       .map(|i| (i ^ (i >> 8)) as u8)
       .collect();
-    let mut vector = Vec::<u8, S>::try_from_slice(&values).unwrap();
+    let mut vector = Vec::<u8, S>::try_inline_from_slice(&values).unwrap();
     vector.advance(skip);
     let start = vector.as_slice().as_ptr();
     vector.truncate(keep);
@@ -207,17 +207,13 @@ fn inline_truncation_preserves_advanced_windows_in_each_cursor_encoding() {
 #[test]
 fn copied_values_use_inline_capacity_and_report_unsupported_overflow() {
   let source = [1u8, 2, 3];
-  let copy = Vec::<u8>::copy_from_slice(&source);
+  let copy = Vec::<u8>::try_copy_from_slice(&source).unwrap();
   assert_eq!(copy.as_slice(), &source);
   type OneWord = VecN<u8, { size_of::<usize>() }>;
   assert_eq!(
     OneWord::try_copy_from_slice(&[9; 64]).err(),
-    Some(TryPutError {
-      requested: 64,
-      available: OneWord::INLINE_CAPACITY,
-    })
+    Some(TryPutError::new(64, OneWord::INLINE_CAPACITY))
   );
-  assert!(catch_unwind(|| OneWord::copy_from_slice(&[9; 64])).is_err());
 }
 
 #[cfg(packvec_atomic)]
@@ -225,7 +221,7 @@ fn copied_values_use_inline_capacity_and_report_unsupported_overflow() {
 fn two_word_borrowed_copy_spills_when_the_owned_vector_fits() {
   type TwoWords = VecN<u8, { 2 * size_of::<usize>() }>;
   let input = [17; 64];
-  assert!(TwoWords::try_from_slice(&input).is_none());
+  assert!(TwoWords::try_inline_from_slice(&input).is_none());
   let copied = TwoWords::try_copy_from_slice(&input);
   if TwoWords::try_from_vec(input.to_vec()).is_ok() {
     let copied = copied.unwrap();
@@ -235,7 +231,6 @@ fn two_word_borrowed_copy_spills_when_the_owned_vector_fits() {
       copied.clone().as_slice().as_ptr(),
       copied.as_slice().as_ptr()
     );
-    assert_eq!(TwoWords::copy_from_slice(&input).as_slice(), &input);
   } else {
     assert!(copied.is_err());
   }
@@ -257,10 +252,10 @@ fn copied_values_spill_and_reject_unrepresentable_zst_lengths() {
   let too_long = &[(); isize::MAX as usize + 1];
   assert_eq!(
     VecN::<(), 0>::try_copy_from_slice(too_long).err(),
-    Some(TryPutError {
-      requested: isize::MAX as usize + 1,
-      available: isize::MAX as usize,
-    })
+    Some(TryPutError::new(
+      isize::MAX as usize + 1,
+      isize::MAX as usize
+    ))
   );
 }
 
@@ -272,7 +267,9 @@ fn core_only_copy_does_not_require_send_or_sync() {
 
   let source = [Local(core::ptr::null_mut())];
   assert!(
-    Vec::<Local>::copy_from_slice(&source).as_slice()[0]
+    Vec::<Local>::try_copy_from_slice(&source)
+      .unwrap()
+      .as_slice()[0]
       .0
       .is_null()
   );

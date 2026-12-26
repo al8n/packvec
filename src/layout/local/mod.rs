@@ -24,9 +24,11 @@ use std::{rc::Rc, vec::Vec as StdVec};
 /// A positive `S` specifies the exact size in bytes. Zero also selects four words.
 ///
 /// The handle has this size for every allocator `A`, which lives in the heap block of the vector or
-/// the owner. No method asks for `A: Clone`. An `Rc<[T]>` is std's block, so a handle over one is on
-/// the default allocator, and [`Self::allocator`] is `None`. Every `LocalVec` holds an external
-/// owner, so it has no allocator-free [`Vec::blank`](crate::Vec::blank) constructor.
+/// the owner. No method asks for `A: Clone`. An `Rc<[T]>` adopted through [`LocalVec::from_rc`],
+/// [`LocalVec::try_from_rc`], or `TryFrom<Rc<[T]>>` uses std's block, so such a handle is on the
+/// default allocator and [`Self::allocator`] is `None`; passing an `Rc<[T]>` to an owner
+/// constructor treats it as a custom owner. Every `LocalVec` holds an external owner, so it has no
+/// allocator-free [`Vec::blank`](crate::Vec::blank) constructor.
 ///
 /// ```compile_fail
 /// fn send<T: Send>() {}
@@ -338,8 +340,10 @@ impl<T, S: InlineSize> LocalVec<T, S> {
   }
 
   /// Returns a strong reference to the entire original `Rc<[T]>` allocation,
-  /// including any elements outside this window, or returns `self` if this
-  /// handle is backed by a custom owner rather than an `Rc<[T]>`.
+  /// including any elements outside this window, for a handle built with
+  /// [`LocalVec::from_rc`], [`LocalVec::try_from_rc`], or `TryFrom<Rc<[T]>>`.
+  /// Returns `self` if this handle was built from a vector or through an owner
+  /// constructor (including when an `Rc<[T]>` was passed as a custom owner).
   pub fn try_into_original_rc(self) -> Result<Rc<[T]>, Self> {
     let backing = self.backing();
     match backing {
@@ -541,7 +545,9 @@ impl<T, S: InlineSize, A: Allocator> LocalVec<T, S, A> {
     Self::window(data, tag(block), len)
   }
 
-  /// Borrows the allocator in this handle's heap block. `None` over an `Rc<[T]>`, whose block is std's.
+  /// Borrows the allocator in this handle's heap block. Returns `None` for handles built with
+  /// [`LocalVec::from_rc`], [`LocalVec::try_from_rc`], or `TryFrom<Rc<[T]>>`, whose block is std's;
+  /// an `Rc<[T]>` passed to an owner constructor is stored as a custom owner and returns `Some`.
   pub fn allocator(&self) -> Option<&A> {
     match self.backing() {
       // SAFETY: The word is that of a managed owner over `A`, to which this handle has a reference.
@@ -647,8 +653,9 @@ impl<T, S: InlineSize, A: Allocator> LocalVec<T, S, A> {
   /// An empty range shares the owner too. This departs from
   /// [`Vec::slice`](crate::Vec::slice) and `bytes::Bytes::slice`, which return
   /// an empty handle that holds no storage: every `LocalVec` holds its owner,
-  /// so that [`LocalVec::try_into_original_rc`] gives the same answer for a window
-  /// of any length. `bytes` has no thread-local type and no original-`Rc` API.
+  /// so that on default-allocator handles [`LocalVec::try_into_original_rc`] gives
+  /// the same answer for a window of any length. `bytes` has no thread-local type
+  /// and no original-`Rc` API.
   ///
   /// # Panics
   ///

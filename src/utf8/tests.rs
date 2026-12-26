@@ -3,7 +3,7 @@ use super::{
 };
 use crate::{
   Bytes, BytesMut, BytesMutN, BytesN, FromBytesError, InvalidCharBoundary, OutOfBounds,
-  RangeOutOfBounds, TryPutError, TryReserveError, Utf8EditError, Utf8FormatError, Utf8IndexError,
+  RangeOutOfBounds, TryReserveError, Utf8EditError, Utf8FormatError, Utf8IndexError,
 };
 use core::{
   borrow::Borrow,
@@ -30,7 +30,7 @@ fn size_alignment_and_option_niche_match_byte_handles() {
 
 #[test]
 fn drain_partial_double_ended_and_mem_forget_preserve_utf8() {
-  let mut buf = Utf8BytesMutN::<16>::copy_from_str("aéz🦀b");
+  let mut buf = Utf8BytesMutN::<16>::try_copy_from_str("aéz🦀b").unwrap();
   {
     let mut d = buf.drain(1..8);
     assert_eq!(d.as_str(), "éz🦀");
@@ -42,7 +42,7 @@ fn drain_partial_double_ended_and_mem_forget_preserve_utf8() {
   assert_eq!(buf.as_str(), "ab");
 
   // Partly consumed drain dropped early removes entire selected range.
-  let mut buf = Utf8BytesMutN::<16>::copy_from_str("aé🦀z");
+  let mut buf = Utf8BytesMutN::<16>::try_copy_from_str("aé🦀z").unwrap();
   {
     let mut d = buf.drain(1..7);
     assert_eq!(d.next(), Some('é'));
@@ -50,7 +50,7 @@ fn drain_partial_double_ended_and_mem_forget_preserve_utf8() {
   assert_eq!(buf.as_str(), "az");
 
   // Full consumption returns None and fuses cleanly.
-  let mut buf = Utf8BytesMutN::<16>::copy_from_str("xéz");
+  let mut buf = Utf8BytesMutN::<16>::try_copy_from_str("xéz").unwrap();
   {
     let mut d = buf.drain(1..3);
     assert_eq!(d.next(), Some('é'));
@@ -61,7 +61,7 @@ fn drain_partial_double_ended_and_mem_forget_preserve_utf8() {
   assert_eq!(buf.as_str(), "xz");
 
   // Forgetting a drain mid-iteration leaves the original buffer whole and valid UTF-8.
-  let mut buf = Utf8BytesMutN::<16>::copy_from_str("aéz🦀b");
+  let mut buf = Utf8BytesMutN::<16>::try_copy_from_str("aéz🦀b").unwrap();
   let mut d = buf.drain(1..8);
   assert_eq!(d.next(), Some('é'));
   assert_eq!(d.next_back(), Some('🦀'));
@@ -87,15 +87,13 @@ fn all_or_nothing_bounded_edits_and_split_off_len_bound() {
   type Tiny = Utf8BytesMutN<WORD>;
   assert_eq!(Tiny::INLINE_CAPACITY, WORD - 1);
 
-  let mut buf = Tiny::copy_from_str("aé");
+  let mut buf = Tiny::try_copy_from_str("aé").unwrap();
   assert_eq!(buf.len(), 3);
 
   assert!(matches!(
     buf.try_push_str("12345"),
-    Err(TryReserveError::Bounded(TryPutError {
-      requested: 5,
-      available,
-    })) if available == Tiny::INLINE_CAPACITY - 3
+    Err(TryReserveError::Bounded(error))
+      if error.requested() == 5 && error.available() == Tiny::INLINE_CAPACITY - 3
   ));
   assert_eq!(buf.as_str(), "aé");
 
@@ -122,7 +120,7 @@ fn all_or_nothing_bounded_edits_and_split_off_len_bound() {
     Err(Utf8EditError::Index(Utf8IndexError::InvalidCharBoundary(_)))
   ));
 
-  let mut multi_buf = Utf8BytesMutN::<16>::copy_from_str("aé🦀");
+  let mut multi_buf = Utf8BytesMutN::<16>::try_copy_from_str("aé🦀").unwrap();
   assert!(matches!(
     multi_buf.try_replace_range(1..5, ""),
     Err(Utf8EditError::Index(Utf8IndexError::InvalidCharBoundary(_)))
@@ -152,19 +150,19 @@ fn all_or_nothing_bounded_edits_and_split_off_len_bound() {
   assert_eq!(partial.as_str(), "bc");
 
   // `try_extend` rolls back partial chars when capacity runs out mid-iterator.
-  let mut tiny = Tiny::copy_from_str("hi");
+  let mut tiny = Tiny::try_copy_from_str("hi").unwrap();
   assert!(tiny.try_extend(['a', 'é', '🦀']).is_err());
   assert_eq!(tiny.as_str(), "hi");
 
   // `remove`, `pop`, and `retain` keep multi-byte characters valid.
-  let mut multi = Utf8BytesMutN::<16>::copy_from_str("aéb");
+  let mut multi = Utf8BytesMutN::<16>::try_copy_from_str("aéb").unwrap();
   assert_eq!(multi.try_remove(1), Ok('é'));
   assert_eq!(multi.as_str(), "ab");
   assert_eq!(multi.try_remove(2), Err(OutOfBounds::new(2, 2).into()));
   assert_eq!(multi.pop(), Some('b'));
   assert_eq!(multi.as_str(), "a");
 
-  let mut retain_buf = Utf8BytesMutN::<16>::copy_from_str("aé🦀");
+  let mut retain_buf = Utf8BytesMutN::<16>::try_copy_from_str("aé🦀").unwrap();
   retain_buf.retain(|ch| ch != 'é');
   assert_eq!(retain_buf.as_str(), "a🦀");
 }
@@ -206,7 +204,7 @@ fn try_write_fmt_on_bytes_mut_and_utf8_bytes_mut_is_all_or_nothing() {
   assert!(raw.try_write_fmt(format_args!("{}", 'c')).is_ok());
   assert_eq!(raw.as_slice(), b"okc");
 
-  let mut utf8 = Utf8BytesMutN::<WORD>::copy_from_str("a");
+  let mut utf8 = Utf8BytesMutN::<WORD>::try_copy_from_str("a").unwrap();
   assert_eq!(
     utf8.try_write_fmt(format_args!("b{}", MultiChunkFail)),
     Err(Utf8FormatError::Formatter(fmt::Error))
@@ -241,7 +239,7 @@ fn immutable_constructors_conversions_and_borrow_hash_coherence() {
   assert_eq!(unchecked.as_str(), "café");
 
   // `from_utf8` preserves original Bytes untouched on failure.
-  let bad_raw = BytesMutN::<8>::try_from_slice(&[b'a', 0xff, b'b']).unwrap();
+  let bad_raw = BytesMutN::<8>::try_inline_from_slice(&[b'a', 0xff, b'b']).unwrap();
   let err = Utf8BytesMutN::<8>::from_utf8(bad_raw).unwrap_err();
   assert_eq!(err.as_bytes(), &[b'a', 0xff, b'b']);
   assert_eq!(err.utf8_error().valid_up_to(), 1);
@@ -305,9 +303,9 @@ fn error_values_expose_details_cleanly() {
   let idx_err: Utf8IndexError = e1.into();
   assert!(matches!(idx_err, Utf8IndexError::InvalidCharBoundary(x) if x.index() == 3));
   let idx_oob: Utf8IndexError = OutOfBounds::new(9, 4).into();
-  assert!(matches!(idx_oob, Utf8IndexError::IndexOutOfBounds(x) if x.requested == 9));
+  assert!(matches!(idx_oob, Utf8IndexError::IndexOutOfBounds(x) if x.requested() == 9));
   let range_oob: Utf8IndexError = RangeOutOfBounds::new(2, 5, 3).into();
-  assert!(matches!(range_oob, Utf8IndexError::RangeOutOfBounds(x) if x.end == 5));
+  assert!(matches!(range_oob, Utf8IndexError::RangeOutOfBounds(x) if x.end() == 5));
   let edit_idx: Utf8EditError = e1.into();
   assert!(matches!(edit_idx, Utf8EditError::Index(_)));
   let edit_cap: Utf8EditError = TryReserveError::AllocError.into();
@@ -396,7 +394,7 @@ fn assert_core_utf8_parity(bytes: &[u8]) {
     (got, exp) => panic!("validate_utf8 mismatch: got {got:?}, expected {exp:?}"),
   }
 
-  if let Some(raw) = Bytes::try_from_slice(bytes) {
+  if let Some(raw) = Bytes::try_inline_from_slice(bytes) {
     match (Utf8Bytes::from_utf8(raw), expected) {
       (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
       (Err(got), Err(exp)) => {
@@ -406,7 +404,7 @@ fn assert_core_utf8_parity(bytes: &[u8]) {
       _ => panic!("Utf8Bytes::from_utf8 parity mismatch"),
     }
   }
-  if let Some(raw) = BytesMut::try_from_slice(bytes) {
+  if let Some(raw) = BytesMut::try_inline_from_slice(bytes) {
     match (Utf8BytesMut::from_utf8(raw), expected) {
       (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
       (Err(got), Err(exp)) => {
@@ -417,7 +415,7 @@ fn assert_core_utf8_parity(bytes: &[u8]) {
     }
   }
 
-  if let Some(raw) = BytesN::<256>::try_from_slice(bytes) {
+  if let Some(raw) = BytesN::<256>::try_inline_from_slice(bytes) {
     match (Utf8BytesN::<256>::from_utf8(raw), expected) {
       (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
       (Err(got), Err(exp)) => {
@@ -432,7 +430,7 @@ fn assert_core_utf8_parity(bytes: &[u8]) {
       (got, exp) => panic!("Utf8BytesN::<256>::try_from mismatch: got {got:?}, expected {exp:?}"),
     }
   }
-  if let Some(raw) = BytesMutN::<256>::try_from_slice(bytes) {
+  if let Some(raw) = BytesMutN::<256>::try_inline_from_slice(bytes) {
     match (Utf8BytesMutN::<256>::from_utf8(raw), expected) {
       (Ok(got), Ok(exp)) => assert_eq!(got.as_str(), exp),
       (Err(got), Err(exp)) => {
@@ -678,7 +676,7 @@ mod alloc_tests {
     const WORD: usize = core::mem::size_of::<usize>();
     assert!(
       Utf8BytesN::<WORD>::try_from_utf8_lossy(
-        BytesN::<WORD>::try_from_slice(&[0xff, 0xff, 0xff]).unwrap(),
+        BytesN::<WORD>::try_inline_from_slice(&[0xff, 0xff, 0xff]).unwrap(),
       )
       .is_err()
     );
@@ -723,7 +721,7 @@ mod alloc_tests {
 
   #[test]
   fn try_write_fmt_grows_heap_and_utf8_debug_matches_str() {
-    let mut buf = Utf8BytesMut::copy_from_str("head:");
+    let mut buf = Utf8BytesMut::from("head:");
     let tail = "é".repeat(30);
     buf.try_write_fmt(format_args!("{tail}")).unwrap();
     assert_eq!(buf.as_str(), format!("head:{tail}"));
@@ -908,12 +906,13 @@ mod alloc_tests {
     assert_eq!(short_mut.as_str(), "\u{FFFD}");
     assert!(lives_inline(&short_mut, short_mut.as_bytes()));
 
-    let short_ro = Utf8Bytes::try_from_utf8_lossy(Bytes::copy_from_slice(b"\xff")).unwrap();
+    let short_ro =
+      Utf8Bytes::try_from_utf8_lossy(Bytes::try_copy_from_slice(b"\xff").unwrap()).unwrap();
     assert_eq!(short_ro.as_str(), "\u{FFFD}");
     assert!(lives_inline(&short_ro, short_ro.as_bytes()));
 
     let short_ro_infallible =
-      Utf8Bytes::from_utf8_lossy(Bytes::try_from_slice(b"a\xff\xe2\x82z").unwrap());
+      Utf8Bytes::from_utf8_lossy(Bytes::try_inline_from_slice(b"a\xff\xe2\x82z").unwrap());
     assert_eq!(short_ro_infallible.as_str(), "a\u{FFFD}\u{FFFD}z");
     assert!(lives_inline(
       &short_ro_infallible,
@@ -921,7 +920,7 @@ mod alloc_tests {
     ));
 
     let short_word =
-      Utf8BytesN::<WORD>::from_utf8_lossy(BytesN::<WORD>::try_from_slice(b"\xff").unwrap());
+      Utf8BytesN::<WORD>::from_utf8_lossy(BytesN::<WORD>::try_inline_from_slice(b"\xff").unwrap());
     assert_eq!(short_word.as_str(), "\u{FFFD}");
     assert!(lives_inline(&short_word, short_word.as_bytes()));
 
@@ -932,7 +931,7 @@ mod alloc_tests {
     assert_eq!(returned_mut.len(), cap_word);
     assert!(returned_mut.as_slice().iter().all(|&b| b == 0xFF));
 
-    let bounded_ro = BytesN::<WORD>::try_from_slice(&[0xFF; 3]).unwrap();
+    let bounded_ro = BytesN::<WORD>::try_inline_from_slice(&[0xFF; 3]).unwrap();
     let returned_ro = Utf8BytesN::<WORD>::try_from_utf8_lossy(bounded_ro).unwrap_err();
     assert_eq!(returned_ro.as_slice(), &[0xFF; 3]);
   }
@@ -986,18 +985,15 @@ mod alloc_tests {
       let err = "aa".try_replace_utf8bytes("a", &big_rep).unwrap_err();
       assert_eq!(
         err,
-        TryPutError {
-          requested: 2 * Utf8Bytes::INLINE_CAPACITY,
-          available: Utf8Bytes::INLINE_CAPACITY,
-        }
+        crate::TryPutError::new(2 * Utf8Bytes::INLINE_CAPACITY, Utf8Bytes::INLINE_CAPACITY)
       );
       let err_n = "aaa".try_replacen_utf8bytes("a", &big_rep, 2).unwrap_err();
       assert_eq!(
         err_n,
-        TryPutError {
-          requested: 2 * Utf8Bytes::INLINE_CAPACITY + 1,
-          available: Utf8Bytes::INLINE_CAPACITY,
-        }
+        crate::TryPutError::new(
+          2 * Utf8Bytes::INLINE_CAPACITY + 1,
+          Utf8Bytes::INLINE_CAPACITY
+        )
       );
     }
   }
@@ -1013,7 +1009,7 @@ mod std_tests {
   #[test]
   fn retain_and_try_write_fmt_unwind_safely_on_panic() {
     // Mid-iteration panic inside `retain` compacts kept prefix + unvisited tail.
-    let mut text = Utf8BytesMut::copy_from_str("a🦀é中z!");
+    let mut text = Utf8BytesMut::from("a🦀é中z!");
     let res = catch_unwind(AssertUnwindSafe(|| {
       text.retain(|ch| match ch {
         'a' => false,

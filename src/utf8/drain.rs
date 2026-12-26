@@ -15,7 +15,7 @@ use crate::{DefaultSize, InlineSize, layout::DefaultAlloc};
 /// ```
 /// use packvec::Utf8BytesMut;
 ///
-/// let mut text = Utf8BytesMut::copy_from_str("aéz");
+/// let mut text = Utf8BytesMut::try_copy_from_str("aéz").unwrap();
 /// let removed: String = text.drain(1..3).collect();
 /// assert_eq!(removed, "é");
 /// assert_eq!(text.as_str(), "az");

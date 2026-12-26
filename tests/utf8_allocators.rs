@@ -17,9 +17,13 @@ fn each_constructor_uses_the_allocator_it_is_given() {
   const HANDLES: [fn(&str, Ledger) -> Utf8Bytes<Ledger>; 3] = [
     Utf8Bytes::copy_from_str_in,
     |text, alloc| Utf8Bytes::try_copy_from_str_in(text, alloc).unwrap(),
-    |text, alloc| Utf8BytesMut::copy_from_str_in(text, alloc).freeze(),
+    |text, alloc| {
+      Utf8BytesMut::try_copy_from_str_in(text, alloc)
+        .unwrap()
+        .freeze()
+    },
   ];
-  const BUFFERS: [fn(&str, Ledger) -> Utf8BytesMut<Ledger>; 5] = [
+  const BUFFERS: [fn(&str, Ledger) -> Utf8BytesMut<Ledger>; 4] = [
     |text, alloc| {
       let mut buffer = Utf8BytesMut::new_in(alloc);
       buffer.push_str(text);
@@ -35,7 +39,6 @@ fn each_constructor_uses_the_allocator_it_is_given() {
       buffer.push_str(text);
       buffer
     },
-    Utf8BytesMut::copy_from_str_in,
     |text, alloc| Utf8BytesMut::try_copy_from_str_in(text, alloc).unwrap(),
   ];
   for text in ["", "é", LONG] {
@@ -90,7 +93,7 @@ fn each_constructor_uses_the_allocator_it_is_given() {
 fn a_string_never_touches_the_default_allocator() {
   let book = Book::new();
   let requests = allocation_counter::measure(|| {
-    let mut buffer = Utf8BytesMut::copy_from_str_in(LONG, book.ledger());
+    let mut buffer = Utf8BytesMut::try_copy_from_str_in(LONG, book.ledger()).unwrap();
     buffer.insert(0, 'ß');
     buffer.push_str(LONG);
     let part = buffer.slice(..60);
@@ -166,10 +169,10 @@ fn a_buffer_without_a_clonable_allocator_still_edits() {
   text.retain(|ch| ch != 'z');
   assert_eq!(text.as_str(), "ßaero on");
   text.advance(2);
-  text.unsplit(Utf8BytesMut::copy_from_str_in("!", Token::new()));
+  text.unsplit(Utf8BytesMut::try_copy_from_str_in("!", Token::new()).unwrap());
   assert_eq!(text.drain(..1).collect::<String>(), "a");
   assert_eq!(text, *"ero on!");
-  let mut other = Utf8BytesMut::copy_from_str_in(LONG, Token::new());
+  let mut other = Utf8BytesMut::try_copy_from_str_in(LONG, Token::new()).unwrap();
   other.clear();
   assert!(other.is_empty());
   assert_eq!(text.freeze().as_str(), "ero on!");
@@ -178,7 +181,7 @@ fn a_buffer_without_a_clonable_allocator_still_edits() {
 #[test]
 fn a_slice_of_a_buffer_is_made_by_a_clone() {
   let book = Book::new();
-  let buffer = Utf8BytesMut::copy_from_str_in(LONG, book.ledger());
+  let buffer = Utf8BytesMut::try_copy_from_str_in(LONG, book.ledger()).unwrap();
   let part = buffer.slice(5..);
   assert_eq!(part.as_str(), &LONG[5..]);
   assert_ne!(part.allocator().id(), buffer.allocator().id());
@@ -195,7 +198,7 @@ fn two_allocators_compare() {
   let arena = Bump::new();
   let ours = Utf8Bytes::copy_from_str_in(LONG, &arena);
   let theirs = Utf8Bytes::from(LONG);
-  let buffer = Utf8BytesMut::copy_from_str_in(LONG, Token::new());
+  let buffer = Utf8BytesMut::try_copy_from_str_in(LONG, Token::new()).unwrap();
   assert_eq!(ours, theirs);
   assert_eq!(theirs, ours);
   assert_eq!(ours, buffer);
@@ -229,7 +232,7 @@ fn refused_memory_leaves_the_text() {
 
   // An exact buffer, so that each edit has to grow it.
   book.refuse(None);
-  let mut text = Utf8BytesMut::copy_from_str_in(LONG, book.ledger());
+  let mut text = Utf8BytesMut::try_copy_from_str_in(LONG, book.ledger()).unwrap();
   let base = text.as_str().as_ptr();
   assert_eq!(text.capacity(), LONG.len());
   refuse();

@@ -236,7 +236,7 @@ fn shared_byte_and_utf8_scalars_preserve_heap_allocations_zero_copy() {
   assert_eq!(parsed_two_utf8.as_str(), two_utf8);
 
   // Inline `Bytes` copies on output without sharing a stack pointer.
-  let inline_bytes = Bytes::copy_from_slice(b"inline-only");
+  let inline_bytes = Bytes::try_copy_from_slice(b"inline-only").unwrap();
   match <Bytes as ScalarType>::to_value(&inline_bytes) {
     Value::Binary(out) => assert_eq!(&out[..], b"inline-only"),
     other => panic!("expected Value::Binary, got {other:?}"),

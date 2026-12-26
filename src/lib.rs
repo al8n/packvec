@@ -61,13 +61,17 @@ use core::{
   ops::{Bound, Range, RangeBounds},
 };
 #[cfg(feature = "cower")]
+#[doc(hidden)]
+pub use cower_interop::PackedRepr;
+#[cfg(feature = "cower")]
 #[cfg_attr(docsrs, doc(cfg(feature = "cower")))]
-pub use cower_interop::{Packed, PackedMut, PackedRepr};
+pub use cower_interop::{Packed, PackedMut};
 pub use error::{
   ByteEditError, ConversionError, ConversionErrorKind, FromBytesError, FromUtf8Error,
-  InvalidCharBoundary, InvalidIntegerLength, LengthMismatch, OutOfBounds, RangeOutOfBounds,
-  TryCopyToBytesError, TryGetError, TryGetIntegerError, TryPutError, TryPutIntegerCheckedError,
-  TryPutIntegerError, TryReserveError, Utf8EditError, Utf8FormatError, Utf8IndexError,
+  IntegerOutOfRange, InvalidCharBoundary, InvalidIntegerLength, LengthMismatch, OutOfBounds,
+  RangeOutOfBounds, TryCopyToBytesError, TryGetError, TryGetIntegerError, TryPutError,
+  TryPutIntegerCheckedError, TryPutIntegerError, TryReserveError, Utf8EditError, Utf8FormatError,
+  Utf8IndexError,
 };
 #[cfg(any(feature = "bytemuck", feature = "zerocopy"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "bytemuck", feature = "zerocopy"))))]
@@ -137,13 +141,13 @@ pub type DefaultSize = typenum::U32;
 /// one is good for as long as a handle over it lives, as a driver needs that gives it to a device or to
 /// the kernel.
 ///
-/// Borrow a static string slice without copying via [`Self::try_from_static`], and adopt a `String`'s
-/// buffer via `From<std::vec::Vec<u8>>`:
+/// Static slices, strings, owned `String`s, `ThinVec`s, and (with feature `bytes`) `bytes::Bytes`
+/// and `bytes::BytesMut` convert directly into `BytesN<0>` / `VecN<T, 0>` through `From`:
 ///
 /// ```
 /// use packvec::BytesN;
 ///
-/// let borrowed = BytesN::<0>::try_from_static("hello".as_bytes()).unwrap();
+/// let borrowed = BytesN::<0>::from("hello");
 /// assert_eq!(borrowed.as_slice(), b"hello");
 /// ```
 ///
@@ -154,7 +158,7 @@ pub type DefaultSize = typenum::U32;
 ///
 /// let text = String::from("hello");
 /// let ptr = text.as_ptr();
-/// let adopted = BytesN::<0>::from(text.into_bytes());
+/// let adopted = BytesN::<0>::from(text);
 /// assert_eq!(adopted.as_slice().as_ptr(), ptr);
 /// # }
 /// ```
@@ -228,8 +232,11 @@ impl<T, S: InlineSize> Vec<T, S> {
   /// the handle have capacity zero.
   pub const INLINE_CAPACITY: usize = Layout::<T, S>::INLINE_CAPACITY;
 
-  /// Copies `values` inline. Returns `None` if their length exceeds [`Self::INLINE_CAPACITY`].
-  pub fn try_from_slice(values: &[T]) -> Option<Self>
+  /// Copies `values` inline, returning `None` for any slice that would need the heap.
+  ///
+  /// Returns `None` if `values.len()` exceeds [`Self::INLINE_CAPACITY`]. Use
+  /// [`Self::try_copy_from_slice`] to spill larger inputs into shared storage when available.
+  pub fn try_inline_from_slice(values: &[T]) -> Option<Self>
   where
     T: Copy,
   {

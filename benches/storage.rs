@@ -131,7 +131,7 @@ fn clone_preflight<T: Clone>(source: &T, method: CloneMethod, empty: fn() -> T) 
 }
 
 fn empty_vector<S: InlineSize>() -> Vec<u8, S> {
-  Vec::<u8, S>::try_from_slice(&[]).unwrap()
+  Vec::<u8, S>::try_inline_from_slice(&[]).unwrap()
 }
 
 fn vector_bytes<const N: usize>(source: &VecN<u8, N>) -> &[u8]
@@ -201,7 +201,7 @@ where
   let label = format!("n_{N}_handle_{}", size_of::<VecN<u8, N>>());
   let empty = empty_vector::<<[u8; N] as AssocInlineSize>::Size>;
   let contents = &PAYLOAD[..7];
-  if let Some(source) = VecN::<u8, N>::try_from_slice(contents) {
+  if let Some(source) = VecN::<u8, N>::try_inline_from_slice(contents) {
     register_case(
       group,
       "inline",

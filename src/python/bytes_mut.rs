@@ -100,13 +100,7 @@ impl PyBytesMut {
   fn reserve_put(&mut self, cnt: usize) -> PyResult<()> {
     let available = BufMut::remaining_mut(&self.inner);
     if cnt > available {
-      return Err(
-        TryPutError {
-          requested: cnt,
-          available,
-        }
-        .into(),
-      );
+      return Err(TryPutError::new(cnt, available).into());
     }
     self.inner.try_reserve(cnt).map_err(Into::into)
   }
@@ -211,11 +205,7 @@ impl PyBytesMut {
   fn py_with_capacity(capacity: usize) -> PyResult<Self> {
     if capacity > BytesMut::INLINE_CAPACITY && !BytesMut::GROWS {
       return Err(
-        TryReserveError::Bounded(TryPutError {
-          requested: capacity,
-          available: BytesMut::INLINE_CAPACITY,
-        })
-        .into(),
+        TryReserveError::Bounded(TryPutError::new(capacity, BytesMut::INLINE_CAPACITY)).into(),
       );
     }
     BytesMut::try_with_capacity(capacity)
@@ -248,11 +238,7 @@ impl PyBytesMut {
   fn py_zeroed(len: usize) -> PyResult<Self> {
     if len > BytesMut::INLINE_CAPACITY && !BytesMut::GROWS {
       return Err(
-        TryReserveError::Bounded(TryPutError {
-          requested: len,
-          available: BytesMut::INLINE_CAPACITY,
-        })
-        .into(),
+        TryReserveError::Bounded(TryPutError::new(len, BytesMut::INLINE_CAPACITY)).into(),
       );
     }
     BytesMut::try_zeroed(len).map(Self::new).map_err(Into::into)
@@ -301,11 +287,7 @@ impl PyBytesMut {
   fn py_from_utf8(s: &str) -> PyResult<Self> {
     if s.len() > BytesMut::INLINE_CAPACITY && !BytesMut::GROWS {
       return Err(
-        TryReserveError::Bounded(TryPutError {
-          requested: s.len(),
-          available: BytesMut::INLINE_CAPACITY,
-        })
-        .into(),
+        TryReserveError::Bounded(TryPutError::new(s.len(), BytesMut::INLINE_CAPACITY)).into(),
       );
     }
     BytesMut::try_copy_from_slice(s.as_bytes())
@@ -780,7 +762,7 @@ impl PyBytesMut {
         }
         Err(error) => {
           let unfrozen = error.into_value();
-          match Bytes::try_copy_from_slice(unfrozen.as_slice()) {
+          match Bytes::try_copy_from_slice_in(unfrozen.as_slice(), crate::DEFAULT_ALLOC) {
             Ok(copied) => Ok(PySharedBytes::new(copied)),
             Err(err) => {
               self.inner = unfrozen;
@@ -1270,7 +1252,7 @@ impl PyBytesMut {
   #[pyo3(name = "put_uint")]
   fn py_put_uint(&mut self, value: u64, nbytes: usize) -> PyResult<()> {
     if nbytes > 8 {
-      return Err(InvalidIntegerLength(nbytes).into());
+      return Err(InvalidIntegerLength::new(nbytes).into());
     }
     self.reserve_put(nbytes)?;
     self.inner.put_uint(value, nbytes);
@@ -1285,7 +1267,7 @@ impl PyBytesMut {
   #[pyo3(name = "put_uint_le")]
   fn py_put_uint_le(&mut self, value: u64, nbytes: usize) -> PyResult<()> {
     if nbytes > 8 {
-      return Err(InvalidIntegerLength(nbytes).into());
+      return Err(InvalidIntegerLength::new(nbytes).into());
     }
     self.reserve_put(nbytes)?;
     self.inner.put_uint_le(value, nbytes);
@@ -1300,7 +1282,7 @@ impl PyBytesMut {
   #[pyo3(name = "put_int")]
   fn py_put_int(&mut self, value: i64, nbytes: usize) -> PyResult<()> {
     if nbytes > 8 {
-      return Err(InvalidIntegerLength(nbytes).into());
+      return Err(InvalidIntegerLength::new(nbytes).into());
     }
     self.reserve_put(nbytes)?;
     self.inner.put_int(value, nbytes);
@@ -1315,7 +1297,7 @@ impl PyBytesMut {
   #[pyo3(name = "put_int_le")]
   fn py_put_int_le(&mut self, value: i64, nbytes: usize) -> PyResult<()> {
     if nbytes > 8 {
-      return Err(InvalidIntegerLength(nbytes).into());
+      return Err(InvalidIntegerLength::new(nbytes).into());
     }
     self.reserve_put(nbytes)?;
     self.inner.put_int_le(value, nbytes);

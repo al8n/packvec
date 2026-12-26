@@ -2,7 +2,7 @@
 
 use core::marker::PhantomData;
 use packvec::{AssocInlineSize, InlineSize, SharedSize, TryPutError, Utf8Vec, Vec};
-use std::{panic::catch_unwind, vec::Vec as StdVec};
+use std::vec::Vec as StdVec;
 
 // The type-level budget of `N` bytes.
 type Budget<const N: usize> = <[u8; N] as AssocInlineSize>::Size;
@@ -38,8 +38,6 @@ fn reads_back<S: SharedSize>() {
     assert_eq!(copied.as_slice(), source.as_slice());
     let tried = Vec::<u8, S>::try_copy_from_slice(&source).unwrap();
     assert_eq!(tried.as_slice(), source.as_slice());
-    let aliased = Vec::<u8, S>::from_slice(&source);
-    assert_eq!(aliased.as_slice(), source.as_slice());
   }
 
   let capacity = Vec::<u32, S>::INLINE_CAPACITY;
@@ -163,12 +161,8 @@ fn refuses_long_copies<S: InlineSize>() {
   let source = [(); FAR];
   assert_eq!(
     Vec::<(), S>::try_copy_from_slice(&source).err(),
-    Some(TryPutError {
-      requested: FAR,
-      available: capacity
-    })
+    Some(TryPutError::new(FAR, capacity))
   );
-  assert!(catch_unwind(|| Vec::<(), S>::copy_from_slice(&source)).is_err());
 }
 
 #[test]
@@ -185,20 +179,17 @@ fn a_one_word_budget_refuses_every_copy_past_its_inline_capacity() {
     let source = bytes(len);
     assert_eq!(
       Vec::<u8, One>::try_copy_from_slice(&source).err(),
-      Some(TryPutError {
-        requested: len,
-        available: capacity
-      })
+      Some(TryPutError::new(len, capacity))
     );
-    assert!(catch_unwind(|| Vec::<u8, One>::copy_from_slice(&source)).is_err());
 
     let string = text(len);
     assert!(Utf8Vec::<One>::try_copy_from_str(&string).is_err());
-    assert!(catch_unwind(|| Utf8Vec::<One>::copy_from_str(&string)).is_err());
   }
   let inline = bytes(capacity);
   assert_eq!(
-    Vec::<u8, One>::copy_from_slice(&inline).as_slice(),
+    Vec::<u8, One>::try_copy_from_slice(&inline)
+      .unwrap()
+      .as_slice(),
     inline.as_slice()
   );
 }
@@ -212,7 +203,6 @@ fn a_two_word_budget_refuses_a_vector_past_its_length_limit() {
   type Two = Budget<{ 2 * WORD }>;
   let source = bytes(32_768);
   let error = Vec::<u8, Two>::try_copy_from_slice(&source).unwrap_err();
-  assert_eq!(error.requested, 32_768);
-  assert!(error.available <= 32_767);
-  assert!(catch_unwind(|| Vec::<u8, Two>::copy_from_slice(&source)).is_err());
+  assert_eq!(error.requested(), 32_768);
+  assert!(error.available() <= 32_767);
 }

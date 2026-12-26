@@ -119,34 +119,18 @@ fn trait_conversions_compile_across_budgets_and_tiers() {
     assert_try_from::<&Uint8Array, LocalVecN<u8, 0>, FromUint8ArrayError>();
   }
 
-  // Incoming `Uint8Array` conversions across `packvec_atomic` and `std`/`alloc` tiers.
-  #[cfg(packvec_atomic)]
-  {
-    assert_from::<&Uint8Array, Bytes>();
-    assert_from::<Uint8Array, Bytes>();
-    assert_from::<&Uint8Array, BytesN<0>>();
-    assert_from::<Uint8Array, BytesN<64>>();
-  }
-  #[cfg(not(packvec_atomic))]
-  {
-    assert_try_from::<&Uint8Array, Bytes, FromUint8ArrayError>();
-    assert_try_from::<Uint8Array, Bytes, FromUint8ArrayError>();
-    assert_try_from::<&Uint8Array, BytesN<WORD>, FromUint8ArrayError>();
-  }
+  // Incoming `Uint8Array` conversions are fallible `TryFrom` across every budget and tier.
+  assert_try_from::<&Uint8Array, Bytes, FromUint8ArrayError>();
+  assert_try_from::<Uint8Array, Bytes, FromUint8ArrayError>();
+  assert_try_from::<&Uint8Array, BytesN<0>, FromUint8ArrayError>();
+  assert_try_from::<&Uint8Array, BytesN<WORD>, FromUint8ArrayError>();
+  assert_try_from::<Uint8Array, BytesN<64>, FromUint8ArrayError>();
 
-  #[cfg(any(feature = "std", feature = "alloc"))]
-  {
-    assert_from::<&Uint8Array, BytesMut>();
-    assert_from::<Uint8Array, BytesMut>();
-    assert_from::<&Uint8Array, BytesMutN<0>>();
-    assert_from::<Uint8Array, BytesMutN<{ 2 * WORD }>>();
-  }
-  #[cfg(not(any(feature = "std", feature = "alloc")))]
-  {
-    assert_try_from::<&Uint8Array, BytesMut, FromUint8ArrayError>();
-    assert_try_from::<Uint8Array, BytesMut, FromUint8ArrayError>();
-    assert_try_from::<&Uint8Array, BytesMutN<WORD>, FromUint8ArrayError>();
-  }
+  assert_try_from::<&Uint8Array, BytesMut, FromUint8ArrayError>();
+  assert_try_from::<Uint8Array, BytesMut, FromUint8ArrayError>();
+  assert_try_from::<&Uint8Array, BytesMutN<0>, FromUint8ArrayError>();
+  assert_try_from::<&Uint8Array, BytesMutN<WORD>, FromUint8ArrayError>();
+  assert_try_from::<Uint8Array, BytesMutN<{ 2 * WORD }>, FromUint8ArrayError>();
 
   // Incoming `Uint8Array` -> `Utf8Vec`/`Utf8VecMut` and `JsString` -> all 4 handles.
   assert_try_from::<&Uint8Array, Utf8Bytes, FromUint8ArrayUtf8Error>();
@@ -300,19 +284,13 @@ mod wasm32_js_tests {
     assert_eq!(
       BytesN::<WORD>::try_from_uint8_array(&js_over),
       Err(FromUint8ArrayError::Capacity(TryReserveError::Bounded(
-        TryPutError {
-          requested: one_word_cap + 1,
-          available: one_word_cap,
-        }
+        TryPutError::new(one_word_cap + 1, one_word_cap)
       )))
     );
     assert_eq!(
       BytesMutN::<WORD>::try_from_uint8_array(&js_over),
       Err(FromUint8ArrayError::Capacity(TryReserveError::Bounded(
-        TryPutError {
-          requested: one_word_cap + 1,
-          available: one_word_cap,
-        }
+        TryPutError::new(one_word_cap + 1, one_word_cap)
       )))
     );
 
@@ -378,7 +356,7 @@ mod wasm32_js_tests {
       Err(FromJsStringError::InvalidJsString)
     );
 
-    let empty_thin = ThinVec::<u8>::empty();
+    let empty_thin = ThinVec::<u8>::new();
     assert!(Uint8Array::from(&empty_thin).to_vec().is_empty());
     assert!(
       JsValue::from(empty_thin)
@@ -393,7 +371,7 @@ mod wasm32_js_tests {
       let long: std::vec::Vec<u8> = (0_u8..120).collect();
       let js_long = Uint8Array::from(long.as_slice());
 
-      let bm_long = BytesMut::from(&js_long);
+      let bm_long = BytesMut::try_from(&js_long).unwrap();
       assert_eq!(bm_long.as_slice(), long.as_slice());
 
       let local = LocalVec::<u8>::try_from(&js_long).unwrap();
@@ -438,9 +416,9 @@ mod wasm32_js_tests {
     {
       let long: std::vec::Vec<u8> = (0_u8..120).collect();
       let js_long = Uint8Array::from(long.as_slice());
-      let b_long = Bytes::from(&js_long);
+      let b_long = Bytes::try_from(&js_long).unwrap();
       assert_eq!(b_long.as_slice(), long.as_slice());
-      let b_owned = Bytes::from(js_long);
+      let b_owned = Bytes::try_from(js_long).unwrap();
       assert_eq!(b_owned.as_slice(), long.as_slice());
 
       let thin = ThinVec::<u8>::from_slice(&[9, 8, 7]);
@@ -455,10 +433,7 @@ mod wasm32_js_tests {
       assert_eq!(
         Bytes::try_from(&js_over),
         Err(FromUint8ArrayError::Capacity(TryReserveError::Bounded(
-          TryPutError {
-            requested: cap + 1,
-            available: cap,
-          }
+          TryPutError::new(cap + 1, cap)
         )))
       );
     }
@@ -1175,13 +1150,10 @@ fn four_gib_uint8_array_is_rejected_without_u32_wraparound() {
   assert_eq!(four_gib.byte_length(), 0);
 
   let err_b = Bytes::try_from_uint8_array(&four_gib).unwrap_err();
-  assert!(matches!(
+  assert_eq!(
     err_b,
-    FromUint8ArrayError::Capacity(TryReserveError::Bounded(TryPutError {
-      requested: usize::MAX,
-      ..
-    }))
-  ));
+    FromUint8ArrayError::Capacity(TryReserveError::CapacityOverflow)
+  );
 
   let err_bm = BytesMut::try_from_uint8_array(&four_gib).unwrap_err();
   assert!(matches!(
@@ -1192,10 +1164,10 @@ fn four_gib_uint8_array_is_rejected_without_u32_wraparound() {
   let err_bm_word = BytesMutN::<WORD>::try_from_uint8_array(&four_gib).unwrap_err();
   assert_eq!(
     err_bm_word,
-    FromUint8ArrayError::Capacity(TryReserveError::Bounded(TryPutError {
-      requested: usize::MAX,
-      available: BytesMutN::<WORD>::INLINE_CAPACITY,
-    }))
+    FromUint8ArrayError::Capacity(TryReserveError::Bounded(TryPutError::new(
+      usize::MAX,
+      BytesMutN::<WORD>::INLINE_CAPACITY
+    )))
   );
 
   #[cfg(any(feature = "std", feature = "alloc"))]
@@ -1203,10 +1175,7 @@ fn four_gib_uint8_array_is_rejected_without_u32_wraparound() {
     let err_local = LocalVec::<u8>::try_from(&four_gib).unwrap_err();
     assert!(matches!(
       err_local,
-      FromUint8ArrayError::Capacity(TryReserveError::Bounded(TryPutError {
-        requested: usize::MAX,
-        ..
-      }))
+      FromUint8ArrayError::Capacity(TryReserveError::Bounded(error)) if error.requested() == usize::MAX
     ));
   }
 
@@ -1498,13 +1467,52 @@ fn wasm_js_boundary_rejects_wrapping_sizes_and_imports_resizable_buffers() {
   }
 }
 
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn uint8_array_subclass_species_does_not_truncate_copy() {
+  use wasm_bindgen::JsCast;
+
+  let make_framed = js_sys::Function::new_no_args(
+    "class Framed extends Uint8Array {
+       constructor(buf, off, len) {
+         if (buf instanceof ArrayBuffer && arguments.length === 3) {
+           super(buf, off + 1, Math.max(0, len - 1));
+         } else {
+           super(...arguments);
+         }
+       }
+     }
+     return new Framed([10, 20, 30, 40]);",
+  );
+  let framed: Uint8Array = make_framed
+    .call0(&JsValue::UNDEFINED)
+    .unwrap()
+    .dyn_into()
+    .unwrap();
+  assert_eq!(framed.byte_length(), 4);
+  assert_eq!(framed.subarray(0, 4).to_vec(), [20, 30, 40]);
+
+  assert_eq!(
+    Bytes::try_from_uint8_array(&framed).unwrap().as_slice(),
+    &[10, 20, 30, 40]
+  );
+  assert_eq!(
+    BytesMut::try_from_uint8_array(&framed).unwrap().as_slice(),
+    &[10, 20, 30, 40]
+  );
+  assert_eq!(
+    WasmBytes::from_bytes_wasm(&framed).unwrap().as_slice(),
+    &[10, 20, 30, 40]
+  );
+}
+
 #[cfg(all(feature = "std", not(miri)))]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn short_lossy_and_str_ext_inline_operations_do_not_allocate() {
   use packvec::StrExt;
 
-  let bad_inline = Bytes::try_from_slice(b"a\xffb").unwrap();
+  let bad_inline = Bytes::try_inline_from_slice(b"a\xffb").unwrap();
   let bad_inline_copy = bad_inline.clone();
   let info = allocation_counter::measure(|| {
     let try_lossy = Utf8Bytes::try_from_utf8_lossy(bad_inline).unwrap();

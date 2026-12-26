@@ -910,20 +910,16 @@ mod vectors {
 
   type Handle<T, S, A> = packvec::Vec<T, S, A>;
 
-  /// How the driver copies a slice into an allocator, or gives the allocator back.
+  /// How the driver copies a slice into an allocator, or declines to copy.
   trait CopyIn<T> {
-    fn copy<S: InlineSize, A: Allocator>(values: &[T], alloc: A) -> Result<Handle<T, S, A>, A>;
+    fn copy<S: InlineSize, A: Allocator>(values: &[T], alloc: A) -> Option<Handle<T, S, A>>;
   }
 
   struct Copies;
 
   impl<T: Copy + Send + Sync> CopyIn<T> for Copies {
-    fn copy<S: InlineSize, A: Allocator>(values: &[T], alloc: A) -> Result<Handle<T, S, A>, A> {
-      // Two words hold no zero-sized elements past the inline capacity.
-      if size_of::<T>() == 0 && S::HANDLE_BYTES <= 2 * WORD {
-        return Err(alloc);
-      }
-      Ok(Handle::copy_from_slice_in(values, alloc))
+    fn copy<S: InlineSize, A: Allocator>(values: &[T], alloc: A) -> Option<Handle<T, S, A>> {
+      Handle::try_copy_from_slice_in(values, alloc).ok()
     }
   }
 
@@ -931,8 +927,9 @@ mod vectors {
   struct NoCopies;
 
   impl<T> CopyIn<T> for NoCopies {
-    fn copy<S: InlineSize, A: Allocator>(_: &[T], alloc: A) -> Result<Handle<T, S, A>, A> {
-      Err(alloc)
+    fn copy<S: InlineSize, A: Allocator>(_: &[T], alloc: A) -> Option<Handle<T, S, A>> {
+      drop(alloc);
+      None
     }
   }
 
@@ -987,7 +984,7 @@ mod vectors {
       1 if room => Some(adopt(elements(3), 40, fresh())),
       2 if room => {
         let model = elements(40);
-        let copy = C::copy(&model, fresh()).ok();
+        let copy = C::copy(&model, fresh());
         copy.map(|handle| View { handle, model })
       }
       0..=2 => None,
@@ -1845,7 +1842,7 @@ mod owners {
       let count = |handle: Handle<u8, S, Ledger>| {
         assert_eq!(requests_of_the_pieces(handle, || book.requests()), 0);
       };
-      count(Handle::copy_from_slice_in(&BYTES, book.ledger()));
+      count(Handle::try_copy_from_slice_in(&BYTES, book.ledger()).unwrap());
       if S::HANDLE_BYTES > 2 * WORD {
         count(Handle::try_from_owner_in(BYTES, book.ledger()).unwrap());
       }
@@ -1858,7 +1855,10 @@ mod owners {
       let count = |handle: Handle<u8, S, TlsBump>, asks: usize| {
         assert_eq!(requests_of_the_pieces(handle, TlsBump::requests), asks);
       };
-      count(Handle::copy_from_slice_in(&BYTES, TlsBump::new()), 0);
+      count(
+        Handle::try_copy_from_slice_in(&BYTES, TlsBump::new()).unwrap(),
+        0,
+      );
       if S::HANDLE_BYTES > 2 * WORD {
         count(Handle::try_from_owner_in(BYTES, TlsBump::new()).unwrap(), 0);
       }
@@ -1874,6 +1874,151 @@ mod owners {
     check::<Words<{ 4 * WORD }>>();
     check::<U136>();
     check::<U0>();
+  }
+
+  #[test]
+  fn shared_header_spare_holds_the_promise_tightly() {
+    #[repr(align(32))]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Align32([u8; 32]);
+
+    assert_eq!(size_of::<TlsBump>(), 0);
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(size_of::<Ledger>(), 16);
+
+    // Zero where a budget takes no vector over, and for zero-sized element types.
+    type OneWord = Words<WORD>;
+    assert_eq!(Handle::<u8, OneWord, TlsBump>::SHARED_HEADER_SPARE, 0);
+    assert_eq!(Handle::<u8, OneWord, Ledger>::SHARED_HEADER_SPARE, 0);
+    assert_eq!(Handle::<u16, OneWord, Ledger>::SHARED_HEADER_SPARE, 0);
+    assert_eq!(Handle::<u64, OneWord, Ledger>::SHARED_HEADER_SPARE, 0);
+    assert_eq!(Handle::<[u8; 3], OneWord, Ledger>::SHARED_HEADER_SPARE, 0);
+    assert_eq!(Handle::<Align32, OneWord, Ledger>::SHARED_HEADER_SPARE, 0);
+    assert_eq!(Handle::<(), DefaultSize, TlsBump>::SHARED_HEADER_SPARE, 0);
+    assert_eq!(Handle::<(), DefaultSize, Ledger>::SHARED_HEADER_SPARE, 0);
+    assert_eq!(Handle::<(), U0, Ledger>::SHARED_HEADER_SPARE, 0);
+    assert_eq!(Handle::<(), TwoWords, Ledger>::SHARED_HEADER_SPARE, 0);
+
+    fn exact_vec<T: Clone, A: Allocator>(
+      len: usize,
+      spare: usize,
+      value: T,
+      mut fresh: impl FnMut() -> A,
+    ) -> Vec<T, A> {
+      let cap = len + spare;
+      loop {
+        let mut values = Vec::with_capacity_in(cap, fresh());
+        if values.capacity() == cap {
+          values.resize(len, value);
+          return values;
+        }
+      }
+    }
+
+    fn exercise<T: Clone + Send + Sync, S: InlineSize, A: Allocator>(
+      len: usize,
+      spare: usize,
+      value: T,
+      fresh: impl FnMut() -> A,
+      requests: impl Fn() -> usize,
+    ) -> usize {
+      let values = exact_vec(len, spare, value, fresh);
+      let before = requests();
+      let mut handle = Handle::<T, S, A>::try_from_shared_vec(values).unwrap();
+      let clone = handle.clone();
+      let slice = handle.slice(1..len);
+      let front = handle.split_to(1);
+      let back = handle.split_off(1);
+      let asked = requests() - before;
+      assert_eq!(clone.len(), len);
+      assert_eq!(slice.len(), len - 1);
+      assert_eq!(front.len(), 1);
+      assert_eq!(handle.len(), 1);
+      assert_eq!(back.len(), len - 2);
+      drop((clone, slice, front, back, handle));
+      asked
+    }
+
+    fn check_one<T: Clone + Send + Sync, S: InlineSize>(value: T) {
+      let spare_zero = Handle::<T, S, TlsBump>::SHARED_HEADER_SPARE;
+      assert!(spare_zero > 0);
+      let mut asked_when_short = false;
+      for len in 3..=10 {
+        assert_eq!(
+          exercise::<T, S, TlsBump>(
+            len,
+            spare_zero,
+            value.clone(),
+            TlsBump::new,
+            TlsBump::requests
+          ),
+          0,
+          "TlsBump asked with exact SHARED_HEADER_SPARE={spare_zero} at len={len}"
+        );
+        if exercise::<T, S, TlsBump>(
+          len,
+          spare_zero - 1,
+          value.clone(),
+          TlsBump::new,
+          TlsBump::requests,
+        ) > 0
+        {
+          asked_when_short = true;
+        }
+      }
+      assert!(
+        asked_when_short,
+        "TlsBump never asked with SHARED_HEADER_SPARE - 1 ({})",
+        spare_zero - 1
+      );
+      assert_eq!(TlsBump::live_blocks(), 0);
+
+      let book = Book::new();
+      let spare_sized = Handle::<T, S, Ledger>::SHARED_HEADER_SPARE;
+      assert!(spare_sized > 0);
+      let mut asked_when_short = false;
+      for len in 3..=10 {
+        assert_eq!(
+          exercise::<T, S, Ledger>(
+            len,
+            spare_sized,
+            value.clone(),
+            || book.ledger(),
+            || book.requests(),
+          ),
+          0,
+          "Ledger asked with exact SHARED_HEADER_SPARE={spare_sized} at len={len}"
+        );
+        if exercise::<T, S, Ledger>(
+          len,
+          spare_sized - 1,
+          value.clone(),
+          || book.ledger(),
+          || book.requests(),
+        ) > 0
+        {
+          asked_when_short = true;
+        }
+      }
+      assert!(
+        asked_when_short,
+        "Ledger never asked with SHARED_HEADER_SPARE - 1 ({})",
+        spare_sized - 1
+      );
+      book.check();
+    }
+
+    fn check_budget<S: InlineSize>() {
+      check_one::<u8, S>(7);
+      check_one::<u16, S>(0x1234);
+      check_one::<u64, S>(0x0123_4567_89ab_cdef);
+      check_one::<[u8; 3], S>([1, 2, 3]);
+      check_one::<Align32, S>(Align32([9; 32]));
+    }
+
+    check_budget::<DefaultSize>();
+    check_budget::<U0>();
+    check_budget::<TwoWords>();
   }
 
   // ---- an arena of one thread ----
@@ -2075,6 +2220,56 @@ mod owners {
     assert_eq!(handle.as_slice(), [1, 2]);
     drop(handle);
     book.check();
+  }
+
+  #[test]
+  fn empty_boxed_slice_returns_blank_handle_without_allocating() {
+    fn check<T: Send + Sync + Debug, S: InlineSize>() {
+      for refuse in [Some(0), None] {
+        let book = Book::new();
+        book.refuse(refuse);
+        let empty = Vec::<T, Ledger>::new_in(book.ledger()).into_boxed_slice();
+        let handle = Handle::<T, S, Ledger>::try_from_boxed_slice(empty)
+          .ok()
+          .unwrap();
+        assert!(handle.is_empty());
+        assert!(handle.allocator().is_none());
+        assert!(handle.is_unique());
+        assert_eq!(book.requests(), 0);
+        assert_eq!(book.live_blocks(), 0);
+        // The allocator was dropped on conversion while the empty handle stays alive.
+        book.check();
+        drop(handle);
+      }
+    }
+
+    fn check_unrepresentable<T: Send + Sync + Debug, S: InlineSize>() {
+      let book = Book::new();
+      book.refuse(Some(0));
+      let empty = Vec::<T, Ledger>::new_in(book.ledger()).into_boxed_slice();
+      let error = Handle::<T, S, Ledger>::try_from_boxed_slice(empty)
+        .err()
+        .unwrap();
+      assert_eq!(error.kind(), ConversionErrorKind::Unrepresentable);
+      assert!(error.into_value().is_empty());
+      assert_eq!(book.requests(), 0);
+      book.check();
+    }
+
+    check::<(), U0>();
+    check::<(), Words<{ 3 * WORD }>>();
+    check::<(), DefaultSize>();
+    check::<(), U136>();
+
+    check::<u8, U0>();
+    check::<u8, TwoWords>();
+    check::<u8, Words<{ 3 * WORD }>>();
+    check::<u8, DefaultSize>();
+    check::<u8, U136>();
+
+    check_unrepresentable::<(), Words<WORD>>();
+    check_unrepresentable::<(), TwoWords>();
+    check_unrepresentable::<u8, Words<WORD>>();
   }
 
   #[test]

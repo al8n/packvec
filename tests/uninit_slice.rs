@@ -135,10 +135,7 @@ fn uninit_slice_twins_refuse_where_the_methods_panic() {
   for src in [&b"ab"[..], &b"abcd"[..], &b""[..]] {
     assert_eq!(
       slice.try_copy_from_slice(src),
-      Err(LengthMismatch {
-        expected: 3,
-        found: src.len(),
-      })
+      Err(LengthMismatch::new(3, src.len()))
     );
     assert!(catch_unwind(AssertUnwindSafe(|| slice.copy_from_slice(src))).is_err());
   }
@@ -193,9 +190,9 @@ fn uninit_slice_twins_refuse_where_the_methods_panic() {
     .is_err()
   );
   let refused = slice.try_index(exhausted.clone()).map(UninitSlice::len);
-  assert_eq!(refused.map_err(|error| error.available), Err(3));
+  assert_eq!(refused.map_err(|error| error.available()), Err(3));
   let refused = slice.try_index_mut(exhausted).map(|part| part.len());
-  assert_eq!(refused.map_err(|error| error.available), Err(3));
+  assert_eq!(refused.map_err(|error| error.available()), Err(3));
   let mut exhausted = 1..=1;
   assert_eq!(exhausted.next(), Some(1));
   assert_eq!(slice[exhausted.clone()].len(), 0);

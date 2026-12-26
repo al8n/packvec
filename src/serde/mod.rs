@@ -107,7 +107,7 @@ impl<'de, S: WritableSize<u8>> Visitor<'de> for BytesVisitor<S> {
   }
 
   fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
-    Vec::<u8, S>::try_copy_from_slice(bytes).map_err(E::custom)
+    Vec::<u8, S>::try_copy_from_slice_in(bytes, crate::DEFAULT_ALLOC).map_err(E::custom)
   }
 
   fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
@@ -128,12 +128,9 @@ impl<'de, S: WritableSize<u8>> Visitor<'de> for BytesVisitor<S> {
     let limit = Vec::<u8, S>::copy_limit();
     // A buffer within the limit freezes: from inline storage where it fits there, and otherwise,
     // where shared ownership makes the limit longer, from a heap window that it owns alone.
-    collect::<A, S>(seq, limit)?.try_freeze().map_err(|error| {
-      A::Error::custom(TryPutError {
-        requested: error.unfit().len(),
-        available: limit,
-      })
-    })
+    collect::<A, S>(seq, limit)?
+      .try_freeze()
+      .map_err(|error| A::Error::custom(TryPutError::new(error.unfit().len(), limit)))
   }
 }
 
@@ -158,16 +155,16 @@ impl<'de, S: WritableSize<u8>> Visitor<'de> for BytesMutVisitor<S> {
   fn visit_byte_buf<E: Error>(self, bytes: StdVec<u8>) -> Result<Self::Value, E> {
     // As smol-bytes' `From<Vec<u8>>`: bytes that fit inline are copied there, and a longer vector
     // becomes the heap window, which only a one-word buffer cannot hold.
-    if let Some(inline) = VecMut::<u8, S>::try_from_slice(&bytes) {
+    if let Some(inline) = VecMut::<u8, S>::try_inline_from_slice(&bytes) {
       return Ok(inline);
     }
     let requested = bytes.len();
     VecMut::<u8, S>::try_from_vec(bytes).map_err(|error| {
       drop(error.unfit());
-      E::custom(TryPutError {
+      E::custom(TryPutError::new(
         requested,
-        available: VecMut::<u8, S>::INLINE_CAPACITY,
-      })
+        VecMut::<u8, S>::INLINE_CAPACITY,
+      ))
     })
   }
 
@@ -219,7 +216,7 @@ impl<'de, S: InlineSize + class::External> Visitor<'de> for LocalBytesVisitor<S>
 // ownership is available and the budget holds its length.
 #[cfg(any(feature = "std", feature = "alloc"))]
 fn adopt<S: InlineSize>(bytes: StdVec<u8>) -> Result<Vec<u8, S>, TryPutError> {
-  if let Some(inline) = Vec::<u8, S>::try_from_slice(&bytes) {
+  if let Some(inline) = Vec::<u8, S>::try_inline_from_slice(&bytes) {
     return Ok(inline);
   }
   let requested = bytes.len();
@@ -228,22 +225,14 @@ fn adopt<S: InlineSize>(bytes: StdVec<u8>) -> Result<Vec<u8, S>, TryPutError> {
     Ok(vector) => return Ok(vector),
     Err(error) => drop(error.unfit()),
   }
-  Err(TryPutError {
-    requested,
-    available: Vec::<u8, S>::copy_limit(),
-  })
+  Err(TryPutError::new(requested, Vec::<u8, S>::copy_limit()))
 }
 
 // The `LocalVec` of `bytes`, copied into a new `Rc`, or the error that refuses more bytes than an
 // `Rc` holds. Every budget of three words or more holds an `Rc` of any length.
 #[cfg(any(feature = "std", feature = "alloc"))]
 fn local<S: InlineSize, E: Error>(bytes: &[u8]) -> Result<LocalVec<u8, S>, E> {
-  let refused = |requested| {
-    E::custom(TryPutError {
-      requested,
-      available: MAX_RC_BYTES,
-    })
-  };
+  let refused = |requested| E::custom(TryPutError::new(requested, MAX_RC_BYTES));
   if bytes.len() > MAX_RC_BYTES {
     return Err(refused(bytes.len()));
   }
@@ -262,18 +251,15 @@ where
 {
   let hint = seq.size_hint().unwrap_or(0);
   if hint > limit {
-    return Err(A::Error::custom(TryPutError {
-      requested: hint,
-      available: limit,
-    }));
+    return Err(A::Error::custom(TryPutError::new(hint, limit)));
   }
   let mut bytes = VecMut::<u8, S>::with_capacity(hint.min(PREALLOCATED));
   while let Some(byte) = seq.next_element::<u8>()? {
     if bytes.len() == limit {
-      return Err(A::Error::custom(TryPutError {
-        requested: limit.saturating_add(1),
-        available: limit,
-      }));
+      return Err(A::Error::custom(TryPutError::new(
+        limit.saturating_add(1),
+        limit,
+      )));
     }
     bytes.extend_from_slice(&[byte]);
   }
@@ -294,10 +280,7 @@ fn buffer_limit<S: InlineSize>() -> usize {
 fn buffer<S: WritableSize<u8>>(bytes: &[u8]) -> Result<VecMut<u8, S>, TryPutError> {
   let limit = buffer_limit::<S>();
   if bytes.len() > limit {
-    return Err(TryPutError {
-      requested: bytes.len(),
-      available: limit,
-    });
+    return Err(TryPutError::new(bytes.len(), limit));
   }
   let mut copy = VecMut::<u8, S>::with_capacity(bytes.len());
   copy.extend_from_slice(bytes);
@@ -323,7 +306,7 @@ impl<T: Serialize, A: Allocator> Serialize for LocalThinVec<T, A> {
 
 /// Deserializes a sequence into a [`ThinVec`], as std's `Vec` does.
 ///
-/// An empty sequence deserializes into [`ThinVec::empty`] without allocating. A sequence longer
+/// An empty sequence deserializes into [`ThinVec::new`] without allocating. A sequence longer
 /// than one block holds, `isize::MAX` bytes with its header, is refused with the deserializer's
 /// custom error, whose message is that of a
 /// [capacity overflow](crate::TryReserveError::CapacityOverflow), and a refused allocation aborts,
@@ -338,7 +321,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for ThinVec<T> {
 
 /// Deserializes a sequence into a [`LocalThinVec`], as std's `Vec` does.
 ///
-/// An empty sequence deserializes into [`LocalThinVec::empty`] without allocating. A sequence
+/// An empty sequence deserializes into [`LocalThinVec::new`] without allocating. A sequence
 /// longer than one block holds, `isize::MAX` bytes with its header, is refused with the
 /// deserializer's custom error, whose message is that of a
 /// [capacity overflow](crate::TryReserveError::CapacityOverflow), and a refused allocation aborts,
@@ -367,7 +350,7 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for ThinVecVisitor<T> {
   #[cfg(not(packvec_atomic))]
   fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
     if seq.next_element::<T>()?.is_none() {
-      Ok(ThinVec::empty())
+      Ok(ThinVec::new())
     } else {
       Err(A::Error::custom(
         "non-empty ThinVec requires alloc or std with pointer-width atomics or extra-platforms",
@@ -474,13 +457,13 @@ impl<S: InlineSize> Visitor<'_> for Utf8BytesVisitor<S> {
   }
 
   fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
-    Utf8Vec::<S>::try_copy_from_str(text).map_err(E::custom)
+    Utf8Vec::<S>::try_copy_from_str_in(text, crate::DEFAULT_ALLOC).map_err(E::custom)
   }
 
   #[cfg(any(feature = "std", feature = "alloc"))]
   fn visit_string<E: Error>(self, text: String) -> Result<Self::Value, E> {
     if text.len() <= Utf8Vec::<S>::INLINE_CAPACITY {
-      return Utf8Vec::<S>::try_copy_from_str(&text).map_err(E::custom);
+      return Utf8Vec::<S>::try_copy_from_str_in(&text, crate::DEFAULT_ALLOC).map_err(E::custom);
     }
     let requested = text.len();
     #[cfg(packvec_atomic)]
@@ -489,19 +472,16 @@ impl<S: InlineSize> Visitor<'_> for Utf8BytesVisitor<S> {
     }
     #[cfg(not(packvec_atomic))]
     let _ = text;
-    Err(E::custom(TryPutError {
+    Err(E::custom(TryPutError::new(
       requested,
-      available: Utf8Vec::<S>::copy_limit(),
-    }))
+      Utf8Vec::<S>::copy_limit(),
+    )))
   }
 
   fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
     let available = Utf8Vec::<S>::copy_limit();
     if bytes.len() > available {
-      return Err(E::custom(TryPutError {
-        requested: bytes.len(),
-        available,
-      }));
+      return Err(E::custom(TryPutError::new(bytes.len(), available)));
     }
     let text = crate::utf8::validate_utf8(bytes)
       .map_err(|_| E::invalid_value(Unexpected::Bytes(bytes), &self))?;
@@ -512,15 +492,12 @@ impl<S: InlineSize> Visitor<'_> for Utf8BytesVisitor<S> {
   fn visit_byte_buf<E: Error>(self, bytes: StdVec<u8>) -> Result<Self::Value, E> {
     let available = Utf8Vec::<S>::copy_limit();
     if bytes.len() > available {
-      return Err(E::custom(TryPutError {
-        requested: bytes.len(),
-        available,
-      }));
+      return Err(E::custom(TryPutError::new(bytes.len(), available)));
     }
     if bytes.len() <= Utf8Vec::<S>::INLINE_CAPACITY {
       let text = crate::utf8::validate_utf8(&bytes)
         .map_err(|_| E::invalid_value(Unexpected::Bytes(&bytes), &self))?;
-      return Utf8Vec::<S>::try_copy_from_str(text).map_err(E::custom);
+      return Utf8Vec::<S>::try_copy_from_str_in(text, crate::DEFAULT_ALLOC).map_err(E::custom);
     }
     #[cfg(packvec_atomic)]
     {
@@ -530,10 +507,7 @@ impl<S: InlineSize> Visitor<'_> for Utf8BytesVisitor<S> {
           .map_err(|err| E::invalid_value(Unexpected::Bytes(err.as_bytes()), &self)),
         Err(error) => {
           drop(error.unfit());
-          Err(E::custom(TryPutError {
-            requested,
-            available,
-          }))
+          Err(E::custom(TryPutError::new(requested, available)))
         }
       }
     }
@@ -556,12 +530,9 @@ impl<S: WritableSize<u8>> Visitor<'_> for Utf8BytesMutVisitor<S> {
   fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
     let limit = buffer_limit::<S>();
     if text.len() > limit {
-      return Err(E::custom(TryPutError {
-        requested: text.len(),
-        available: limit,
-      }));
+      return Err(E::custom(TryPutError::new(text.len(), limit)));
     }
-    Ok(Utf8VecMut::copy_from_str(text))
+    Ok(Utf8VecMut::copy_in(text, crate::DEFAULT_ALLOC))
   }
 
   #[cfg(any(feature = "std", feature = "alloc"))]
@@ -571,34 +542,28 @@ impl<S: WritableSize<u8>> Visitor<'_> for Utf8BytesMutVisitor<S> {
     }
     let requested = text.len();
     Utf8VecMut::<S>::try_from_string(text).map_err(|_| {
-      E::custom(TryPutError {
+      E::custom(TryPutError::new(
         requested,
-        available: Utf8VecMut::<S>::INLINE_CAPACITY,
-      })
+        Utf8VecMut::<S>::INLINE_CAPACITY,
+      ))
     })
   }
 
   fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
     let limit = buffer_limit::<S>();
     if bytes.len() > limit {
-      return Err(E::custom(TryPutError {
-        requested: bytes.len(),
-        available: limit,
-      }));
+      return Err(E::custom(TryPutError::new(bytes.len(), limit)));
     }
     let text = crate::utf8::validate_utf8(bytes)
       .map_err(|_| E::invalid_value(Unexpected::Bytes(bytes), &self))?;
-    Ok(Utf8VecMut::copy_from_str(text))
+    Ok(Utf8VecMut::copy_in(text, crate::DEFAULT_ALLOC))
   }
 
   #[cfg(any(feature = "std", feature = "alloc"))]
   fn visit_byte_buf<E: Error>(self, bytes: StdVec<u8>) -> Result<Self::Value, E> {
     let limit = buffer_limit::<S>();
     if bytes.len() > limit {
-      return Err(E::custom(TryPutError {
-        requested: bytes.len(),
-        available: limit,
-      }));
+      return Err(E::custom(TryPutError::new(bytes.len(), limit)));
     }
     if bytes.len() <= Utf8VecMut::<S>::INLINE_CAPACITY {
       let text = crate::utf8::validate_utf8(&bytes)
@@ -611,10 +576,7 @@ impl<S: WritableSize<u8>> Visitor<'_> for Utf8BytesMutVisitor<S> {
         .map_err(|err| E::invalid_value(Unexpected::Bytes(err.as_bytes()), &self)),
       Err(error) => {
         drop(error.unfit());
-        Err(E::custom(TryPutError {
-          requested,
-          available: limit,
-        }))
+        Err(E::custom(TryPutError::new(requested, limit)))
       }
     }
   }

@@ -16,14 +16,14 @@ use super::{
   bytes_mut::Utf8VecMut,
   traits::{Utf8Buf, sealed},
 };
+#[cfg(any(feature = "std", feature = "alloc"))]
+use crate::error::ConversionError;
 use crate::{
   AssocInlineSize, DefaultSize, InlineSize, TryPutError, TryReserveError, Vec, VecMut,
   WritableSize,
   error::{FromBytesError, FromUtf8Error, InvalidCharBoundary, Utf8IndexError},
-  layout::{DefaultAlloc, class},
+  layout::{DEFAULT_ALLOC, DefaultAlloc, class},
 };
-#[cfg(any(feature = "std", feature = "alloc"))]
-use crate::{error::ConversionError, layout::DEFAULT_ALLOC};
 
 /// An immutable UTF-8 validated string handle backed by inline storage, static
 /// borrows, or shared heap allocations.
@@ -178,26 +178,13 @@ impl<S: InlineSize> Utf8Vec<S> {
     })
   }
 
-  /// Copies `s` inline if its byte length fits in [`Self::INLINE_CAPACITY`].
-  #[inline]
-  pub fn try_from_str(s: &str) -> Option<Self> {
-    Vec::try_from_slice(s.as_bytes()).map(|inner| Self { inner })
-  }
-
-  /// Copies `s` into a new handle, using inline storage when it fits and
-  /// shared heap storage when supported.
+  /// Copies `s` inline, returning `None` for any string that would need the heap.
   ///
-  /// # Panics
-  ///
-  /// Panics if `s` exceeds [`Self::INLINE_CAPACITY`] when shared storage is
-  /// unavailable or unsupported by this budget. [`Self::try_copy_from_str`]
-  /// returns an error instead.
-  #[track_caller]
+  /// Returns `None` if `s.len()` exceeds [`Self::INLINE_CAPACITY`]. Use
+  /// [`Self::try_copy_from_str`] to spill larger strings into shared storage when available.
   #[inline]
-  pub fn copy_from_str(s: &str) -> Self {
-    Self {
-      inner: Vec::copy_from_slice(s.as_bytes()),
-    }
+  pub fn try_inline_from_str(s: &str) -> Option<Self> {
+    Vec::try_inline_from_slice(s.as_bytes()).map(|inner| Self { inner })
   }
 
   /// Copies `s` into a new handle, or returns [`TryPutError`] if it cannot fit.
@@ -342,7 +329,7 @@ impl<S: InlineSize> Utf8Vec<S> {
   #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
   #[inline]
   pub fn try_from_string(s: String) -> Result<Self, String> {
-    if let Some(inline) = Self::try_from_str(&s) {
+    if let Some(inline) = Self::try_inline_from_str(&s) {
       return Ok(inline);
     }
     Vec::try_from_vec(s.into_bytes())
@@ -400,6 +387,47 @@ impl<S: InlineSize> Utf8Vec<S> {
   #[inline]
   pub(crate) fn copy_limit() -> usize {
     Vec::<u8, S>::copy_limit()
+  }
+}
+
+impl<S: crate::SharedSize> Utf8Vec<S> {
+  /// Copies `s` into a new UTF-8 handle, inline when it fits and into shared storage otherwise.
+  ///
+  /// Available for [`SharedSize`](crate::SharedSize) budgets (`U0` and handles of at least three
+  /// machine words) when shared ownership is enabled. Smaller budgets and builds without shared
+  /// ownership do not implement `SharedSize` and use [`Utf8Vec::try_copy_from_str`] or
+  /// [`Utf8Vec::try_inline_from_str`] instead.
+  ///
+  /// Refused memory ends the process.
+  ///
+  /// ```compile_fail
+  /// use packvec::Utf8BytesN;
+  ///
+  /// let _ = Utf8BytesN::<8>::copy_from_str("too long for one word");
+  /// ```
+  #[inline]
+  #[track_caller]
+  pub fn copy_from_str(s: &str) -> Self {
+    Self {
+      inner: Vec::copy_from_slice(s.as_bytes()),
+    }
+  }
+}
+
+impl<S: crate::SharedSize, A: Allocator> Utf8Vec<S, A> {
+  /// Copies `s` into a handle over `A`, as [`Vec::copy_from_slice_in`] does: inline where it fits
+  /// (dropping `alloc`), and into memory from `alloc` otherwise.
+  ///
+  /// Available for [`SharedSize`](crate::SharedSize) budgets when shared ownership is enabled; use
+  /// [`Utf8Vec::try_copy_from_str_in`] for smaller budgets or builds without shared ownership.
+  ///
+  /// Refused memory ends the process. [`Utf8Vec::try_copy_from_str_in`] returns an error instead.
+  #[inline]
+  #[track_caller]
+  pub fn copy_from_str_in(s: &str, alloc: A) -> Self {
+    Self {
+      inner: Vec::copy_from_slice_in(s.as_bytes(), alloc),
+    }
   }
 }
 
@@ -477,22 +505,8 @@ impl<S: InlineSize, A: Allocator> Utf8Vec<S, A> {
     Vec::try_from_static_in(s.as_bytes(), alloc).map(|inner| Self { inner })
   }
 
-  /// Copies `s` into a handle over `A`, inline where it fits, and `alloc` is then dropped. A longer
-  /// string is copied into memory from `alloc`, by one request that leaves room for the block that
-  /// clones share.
-  ///
-  /// # Panics
-  ///
-  /// Panics if the handle cannot hold the string, as [`Utf8Vec::copy_from_str`] does. Refused memory
-  /// ends the process. [`Self::try_copy_from_str_in`] returns an error in both cases.
-  #[track_caller]
-  pub fn copy_from_str_in(s: &str, alloc: A) -> Self {
-    Self {
-      inner: Vec::copy_from_slice_in(s.as_bytes(), alloc),
-    }
-  }
-
-  /// Copies `s` into a handle over `A`, as [`Self::copy_from_str_in`] does.
+  /// Copies `s` into a handle over `A`, returning an error where the handle cannot hold the string
+  /// or allocation fails.
   ///
   /// # Errors
   ///
@@ -1019,13 +1033,21 @@ impl From<&'static str> for Utf8Vec<DefaultSize> {
   }
 }
 
+/// Borrows a static string slice without copying in a zero-inline handle.
+impl From<&'static str> for Utf8Vec<typenum::U0> {
+  #[inline]
+  fn from(s: &'static str) -> Self {
+    Self::try_from_static(s).expect("static string fits zero-inline handle")
+  }
+}
+
 /// Copies a string that fits inline, or adopts its allocation without copying.
 #[cfg(packvec_atomic)]
 #[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
 impl From<String> for Utf8Vec<DefaultSize> {
   #[inline]
   fn from(s: String) -> Self {
-    if let Some(inline) = Self::try_from_str(&s) {
+    if let Some(inline) = Self::try_inline_from_str(&s) {
       return inline;
     }
     Self {
@@ -1041,7 +1063,7 @@ impl From<String> for Utf8Vec<DefaultSize> {
 impl From<String> for Utf8Vec<typenum::U0> {
   #[inline]
   fn from(s: String) -> Self {
-    if let Some(inline) = Self::try_from_str(&s) {
+    if let Some(inline) = Self::try_inline_from_str(&s) {
       return inline;
     }
     Self {
@@ -1107,7 +1129,7 @@ impl TryFrom<StdVec<u8>> for Utf8Vec<DefaultSize> {
   fn try_from(bytes: StdVec<u8>) -> Result<Self, Self::Error> {
     match super::validate_utf8(&bytes) {
       Ok(text) => {
-        if let Some(inline) = Self::try_from_str(text) {
+        if let Some(inline) = Self::try_inline_from_str(text) {
           return Ok(inline);
         }
         Ok(Self {
@@ -1129,7 +1151,7 @@ impl TryFrom<StdVec<u8>> for Utf8Vec<typenum::U0> {
   fn try_from(bytes: StdVec<u8>) -> Result<Self, Self::Error> {
     match super::validate_utf8(&bytes) {
       Ok(text) => {
-        if let Some(inline) = Self::try_from_str(text) {
+        if let Some(inline) = Self::try_inline_from_str(text) {
           return Ok(inline);
         }
         Ok(Self {
@@ -1223,16 +1245,10 @@ impl<S: InlineSize> TryFrom<&[u8]> for Utf8Vec<S> {
   fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
     let available = Self::copy_limit();
     if bytes.len() > available {
-      return Err(
-        TryPutError {
-          requested: bytes.len(),
-          available,
-        }
-        .into(),
-      );
+      return Err(TryPutError::new(bytes.len(), available).into());
     }
     let s = super::validate_utf8(bytes)?;
-    Ok(Self::try_copy_from_str(s)?)
+    Ok(Self::try_copy_from_str_in(s, DEFAULT_ALLOC)?)
   }
 }
 

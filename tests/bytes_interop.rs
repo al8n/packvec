@@ -84,7 +84,7 @@ fn try_get_error_bidirectional_conversion() {
 
 #[test]
 fn direct_bytes_buf_on_inline_and_static_vec() {
-  let mut inline = Bytes::copy_from_slice(b"\x01\x02\x03\x04\x05\x06\x07ok");
+  let mut inline = Bytes::try_copy_from_slice(b"\x01\x02\x03\x04\x05\x06\x07ok").unwrap();
   assert_eq!(bytes::Buf::remaining(&inline), 9);
   assert!(bytes::Buf::has_remaining(&inline));
   assert_eq!(
@@ -159,7 +159,7 @@ fn direct_bytes_buf_on_inline_and_static_vec() {
   // Non-default inline budget past Bytes::INLINE_CAPACITY still converts via copy_to_bytes even
   // when `packvec_atomic` is disabled.
   let long_inline = [b'x'; 80];
-  let mut wide_inline = BytesN::<128>::try_from_slice(&long_inline).unwrap();
+  let mut wide_inline = BytesN::<128>::try_inline_from_slice(&long_inline).unwrap();
   let copied = bytes::Buf::copy_to_bytes(&mut wide_inline, 80);
   assert_eq!(&copied[..], &long_inline[..]);
   assert_eq!(bytes::Buf::remaining(&wide_inline), 0);
@@ -368,7 +368,9 @@ fn reverse_packvec_buf_on_bytes_and_bytes_mut() {
   assert_eq!(Buf::try_get_int(&mut b, 2), Ok(i64::from(0x4671_i16)));
   assert_eq!(
     Buf::try_get_uint(&mut b, 9),
-    Err(TryGetIntegerError::InvalidLength(InvalidIntegerLength(9)))
+    Err(TryGetIntegerError::InvalidLength(
+      InvalidIntegerLength::new(9)
+    ))
   );
   assert_eq!(Buf::remaining(&b), 61);
   assert_eq!(Buf::try_advance(&mut b, 1), Ok(()));
@@ -402,10 +404,10 @@ fn reverse_packvec_buf_on_bytes_and_bytes_mut() {
     let _ = long_ptr;
     assert_eq!(
       Buf::try_copy_to_bytes(&mut b, long.len()),
-      Err(TryCopyToBytesError::Capacity(TryPutError {
-        requested: long.len(),
-        available: Bytes::INLINE_CAPACITY,
-      }))
+      Err(TryCopyToBytesError::Capacity(TryPutError::new(
+        long.len(),
+        Bytes::INLINE_CAPACITY
+      )))
     );
     assert_eq!(Buf::remaining(&b), long.len());
   }
@@ -443,10 +445,7 @@ fn reverse_packvec_buf_mut_on_bytes_mut() {
   assert_eq!(
     // SAFETY: `cnt` exceeds spare capacity; verifying non-panicking bounds check leaves buffer clean.
     unsafe { BufMut::try_advance_mut(&mut dst, 9) },
-    Err(TryPutError {
-      requested: 9,
-      available: 8,
-    })
+    Err(TryPutError::new(9, 8))
   );
   assert_eq!(dst.len(), 0);
 
@@ -483,10 +482,7 @@ fn reverse_packvec_buf_mut_on_bytes_mut() {
   let before = dst.len();
   assert_eq!(
     BufMut::try_put(&mut dst, Stall),
-    Err(TryPutError {
-      requested: 4,
-      available: BufMut::remaining_mut(&dst),
-    })
+    Err(TryPutError::new(4, BufMut::remaining_mut(&dst)))
   );
   assert_eq!(dst.len(), before);
 
@@ -506,10 +502,7 @@ fn reverse_packvec_buf_mut_on_bytes_mut() {
 
   assert_eq!(
     BufMut::try_put(&mut dst, Saturated),
-    Err(TryPutError {
-      requested: usize::MAX,
-      available: BufMut::remaining_mut(&dst),
-    })
+    Err(TryPutError::new(usize::MAX, BufMut::remaining_mut(&dst)))
   );
   assert_eq!(dst.len(), before);
 
@@ -549,10 +542,7 @@ fn reverse_packvec_buf_mut_on_bytes_mut() {
   let over = BufMut::remaining_mut(&prefixed) + 1;
   assert_eq!(
     BufMut::try_put_bytes(&mut prefixed, b'x', over),
-    Err(TryPutError {
-      requested: over,
-      available: BufMut::remaining_mut(&prefixed),
-    })
+    Err(TryPutError::new(over, BufMut::remaining_mut(&prefixed)))
   );
   assert!(BufMut::chunk_mut(&mut prefixed).len() >= 64);
   assert_eq!(BufMut::try_put_u8(&mut prefixed, b'!'), Ok(()));
@@ -677,12 +667,12 @@ fn zero_copy_from_and_utf8_conversions() {
   let bad_mut_err = Utf8Bytes::try_from(text_bmut).unwrap_err();
   assert_eq!(bad_mut_err.as_bytes(), b"bad-\xfe");
 
-  let pv_utf8_mut = Utf8BytesMut::copy_from_str("hello-utf8-mut-with-heap-storage-bytes");
+  let pv_utf8_mut = Utf8BytesMut::from("hello-utf8-mut-with-heap-storage-bytes");
   let pv_utf8_ptr = pv_utf8_mut.as_ptr();
   let bb_from_utf8_mut = bytes::Bytes::from(pv_utf8_mut);
   assert_eq!(bb_from_utf8_mut.as_ptr(), pv_utf8_ptr);
 
-  let u_narrow = Utf8BytesN::<0>::try_from_str("").unwrap();
+  let u_narrow = Utf8BytesN::<0>::try_inline_from_str("").unwrap();
   assert!(bytes::Bytes::from(u_narrow).is_empty());
 }
 
@@ -733,27 +723,39 @@ fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
     let before = Buf::remaining(&fb);
     assert_eq!(
       Buf::try_get_uint(&mut fb, 9),
-      Err(TryGetIntegerError::InvalidLength(InvalidIntegerLength(9)))
+      Err(TryGetIntegerError::InvalidLength(
+        InvalidIntegerLength::new(9)
+      ))
     );
     assert_eq!(
       Buf::try_get_uint_le(&mut fb, 12),
-      Err(TryGetIntegerError::InvalidLength(InvalidIntegerLength(12)))
+      Err(TryGetIntegerError::InvalidLength(
+        InvalidIntegerLength::new(12)
+      ))
     );
     assert_eq!(
       Buf::try_get_uint_ne(&mut fb, 9),
-      Err(TryGetIntegerError::InvalidLength(InvalidIntegerLength(9)))
+      Err(TryGetIntegerError::InvalidLength(
+        InvalidIntegerLength::new(9)
+      ))
     );
     assert_eq!(
       Buf::try_get_int(&mut fb, 9),
-      Err(TryGetIntegerError::InvalidLength(InvalidIntegerLength(9)))
+      Err(TryGetIntegerError::InvalidLength(
+        InvalidIntegerLength::new(9)
+      ))
     );
     assert_eq!(
       Buf::try_get_int_le(&mut fb, 9),
-      Err(TryGetIntegerError::InvalidLength(InvalidIntegerLength(9)))
+      Err(TryGetIntegerError::InvalidLength(
+        InvalidIntegerLength::new(9)
+      ))
     );
     assert_eq!(
       Buf::try_get_int_ne(&mut fb, 9),
-      Err(TryGetIntegerError::InvalidLength(InvalidIntegerLength(9)))
+      Err(TryGetIntegerError::InvalidLength(
+        InvalidIntegerLength::new(9)
+      ))
     );
     assert_eq!(Buf::remaining(&fb), before);
   }
@@ -853,10 +855,10 @@ fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
   {
     assert_eq!(
       Buf::try_copy_to_bytes(&mut fb_bytes, 40),
-      Err(TryCopyToBytesError::Capacity(TryPutError {
-        requested: 40,
-        available: Bytes::INLINE_CAPACITY,
-      }))
+      Err(TryCopyToBytesError::Capacity(TryPutError::new(
+        40,
+        Bytes::INLINE_CAPACITY
+      )))
     );
     let inline_frame = Buf::try_copy_to_bytes(&mut fb_bytes, 4).unwrap();
     assert_eq!(&inline_frame[..], &INPUT[..4]);
@@ -883,14 +885,14 @@ fn compat_from_bytes_and_to_bytes_full_surface_and_nbytes_parity() {
   let over_limit = (isize::MAX as usize) + 1;
   assert_eq!(
     Buf::try_copy_to_bytes(&mut huge_fb, over_limit),
-    Err(TryCopyToBytesError::Capacity(TryPutError {
-      requested: over_limit,
-      available: if cfg!(packvec_atomic) {
+    Err(TryCopyToBytesError::Capacity(TryPutError::new(
+      over_limit,
+      if cfg!(packvec_atomic) {
         isize::MAX as usize
       } else {
         Bytes::INLINE_CAPACITY
       },
-    }))
+    )))
   );
 
   // Stalled `packvec::Buf` wrapped in `PackvecBuf` panics cleanly on `copy_to_bytes` past
@@ -1145,10 +1147,7 @@ fn compat_preserves_custom_buf_and_bufmut_overrides() {
   // `try_put` past remaining_mut refuses cleanly before calling put/mutating dst.
   assert_eq!(
     BufMut::try_put(&mut fm, Bytes::from_static(b"12")),
-    Err(TryPutError {
-      requested: 2,
-      available: 1,
-    })
+    Err(TryPutError::new(2, 1))
   );
   assert_eq!(fm.get_ref().len, 15);
 
@@ -1206,7 +1205,7 @@ fn compat_preserves_custom_buf_and_bufmut_overrides() {
     fn try_get_uint(&mut self, nbytes: usize) -> Result<u64, TryGetIntegerError> {
       self.try_get_uint_calls += 1;
       if nbytes > 8 {
-        return Err(InvalidIntegerLength(nbytes).into());
+        return Err(InvalidIntegerLength::new(nbytes).into());
       }
       let mut arr = [0u8; 8];
       self.try_copy_to_slice(&mut arr[8 - nbytes..])?;
@@ -1324,7 +1323,7 @@ fn cross_trait_put_transfers_and_accessors() {
   BufMut::put(&mut bytes_mut_dst, Bytes::from_static(b"abc"));
   BufMut::put(
     &mut bytes_mut_dst,
-    BytesMut::try_from_slice(b"def").unwrap(),
+    BytesMut::try_inline_from_slice(b"def").unwrap(),
   );
   assert_eq!(&bytes_mut_dst.into_inner()[..], b"abcdef");
 

@@ -149,6 +149,7 @@ impl From<InvalidUtf16> for std::io::Error {
 /// Failure to decode a UTF-16 sequence or JavaScript string as a single Unicode
 /// scalar value (`char`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum InvalidUtf16Scalar {
   /// The UTF-16 sequence contained zero code units.
   Empty,
@@ -252,6 +253,7 @@ impl From<InvalidUtf16Scalar> for std::io::Error {
 /// Failure to convert a JavaScript string (`js_sys::JsString`) into a `packvec`
 /// byte or UTF-8 handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum FromJsStringError {
   /// The JavaScript value was not a string.
   InvalidJsString,
@@ -402,6 +404,7 @@ impl From<FromJsStringError> for std::io::Error {
 /// Failure to convert a JavaScript `Uint8Array` (`js_sys::Uint8Array`) into a
 /// `packvec` byte handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum FromUint8ArrayError {
   /// The JavaScript value was not a `Uint8Array`.
   InvalidUint8Array,
@@ -500,6 +503,7 @@ impl From<FromUint8ArrayError> for std::io::Error {
 /// Failure to convert and validate a JavaScript `Uint8Array`
 /// (`js_sys::Uint8Array`) into a `packvec` UTF-8 handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FromUint8ArrayUtf8Error {
   /// The JavaScript value was not a `Uint8Array`.
   InvalidUint8Array,
@@ -859,13 +863,7 @@ fn utf8_vec_from_utf16_units<S: WritableSize<u8>>(
   }
   let available = Utf8Vec::<S>::copy_limit();
   if utf8_len > available {
-    return Err(
-      TryPutError {
-        requested: utf8_len,
-        available,
-      }
-      .into(),
-    );
+    return Err(TryPutError::new(utf8_len, available).into());
   }
   #[cfg(packvec_atomic)]
   {
@@ -875,13 +873,8 @@ fn utf8_vec_from_utf16_units<S: WritableSize<u8>>(
       .map_err(|_| TryReserveError::AllocError)?;
     decode_validated_utf16_units(len, code_unit, |ch| text.push(ch));
     debug_assert_eq!(text.len(), utf8_len);
-    Utf8Vec::<S>::try_from_string(text).map_err(|left| {
-      TryPutError {
-        requested: left.len(),
-        available,
-      }
-      .into()
-    })
+    Utf8Vec::<S>::try_from_string(text)
+      .map_err(|left| TryPutError::new(left.len(), available).into())
   }
   #[cfg(not(packvec_atomic))]
   {
@@ -982,13 +975,27 @@ fn inspect_uint8_array(array: &Uint8Array) -> Result<Uint8Span, &'static str> {
       source: Uint8Source::Empty,
     });
   };
-  // `subarray(0, length)` supplies an explicit `end`, producing a fixed-length `Uint8Array` view
-  // so concurrent `SharedArrayBuffer.prototype.grow` on another worker cannot change the view's
-  // length between capacity checks and `copy_to`.
-  let fixed = array.subarray(0, length);
-  let fixed_len = fixed.byte_length() as usize;
-  if fixed_len == 0 {
-    return Ok(Uint8Span::EMPTY);
+  let full_offset = js_sys::Reflect::get(array.as_ref(), &JsValue::from_str("byteOffset"))
+    .ok()
+    .and_then(|value| value.as_f64())
+    .ok_or("expected a Uint8Array")?;
+  let buffer_len = js_sys::Reflect::get(&view_buffer, &JsValue::from_str("byteLength"))
+    .ok()
+    .and_then(|value| value.as_f64())
+    .ok_or("expected a Uint8Array")?;
+  let offset = validate_external_view_bounds(full_offset, length, buffer_len)?;
+  if offset != byte_offset {
+    return Err("expected a Uint8Array");
+  }
+  // Construct a fixed-length native `Uint8Array` directly over `view_buffer` instead of calling
+  // `array.subarray(...)`. This fixes the view length against concurrent `SharedArrayBuffer.grow`
+  // while bypassing subclass `Symbol.species` and constructor overrides.
+  let fixed = Uint8Array::new_with_byte_offset_and_length(&view_buffer, offset, length);
+  if fixed.byte_length() != length
+    || fixed.byte_offset() != offset
+    || !js_sys::Object::is(&fixed.buffer(), &view_buffer)
+  {
+    return Err("expected a Uint8Array");
   }
   // A shared memory's `SharedArrayBuffer` changes identity when the memory grows, while one taken
   // before still reads the same bytes. Such a view is not recognized as module memory, so it is
@@ -998,12 +1005,36 @@ fn inspect_uint8_array(array: &Uint8Array) -> Result<Uint8Span, &'static str> {
     .is_some_and(|buffer| !buffer.is_instance_of::<js_sys::ArrayBuffer>());
   let may_alias_module = shared_module && !view_buffer.is_instance_of::<js_sys::ArrayBuffer>();
   Ok(Uint8Span {
-    len: fixed_len,
+    len,
     source: Uint8Source::External {
       view: fixed,
       may_alias_module,
     },
   })
+}
+
+fn js_u32_exact(value: f64) -> Option<u32> {
+  if !value.is_finite() || value < 0.0 || value > f64::from(u32::MAX) {
+    return None;
+  }
+  let int = value as u32;
+  (f64::from(int) == value).then_some(int)
+}
+
+fn validate_external_view_bounds(
+  full_offset: f64,
+  length: u32,
+  buffer_len: f64,
+) -> Result<u32, &'static str> {
+  let offset = js_u32_exact(full_offset).ok_or("expected a Uint8Array")?;
+  if !buffer_len.is_finite() || buffer_len < 0.0 {
+    return Err("expected a Uint8Array");
+  }
+  let end = u64::from(offset) + u64::from(length);
+  if (end as f64) > buffer_len {
+    return Err("expected a Uint8Array");
+  }
+  Ok(offset)
 }
 
 // A JavaScript byte length as a `usize`, saturating where it does not fit.
@@ -1033,11 +1064,6 @@ impl Uint8Span {
   #[inline]
   fn try_inspect(array: &Uint8Array) -> Result<Self, &'static str> {
     inspect_uint8_array(array)
-  }
-
-  #[cfg(any(feature = "std", feature = "alloc"))]
-  fn inspect(array: &Uint8Array) -> Self {
-    Self::try_inspect(array).expect("expected a Uint8Array")
   }
 
   #[inline]
@@ -1135,12 +1161,12 @@ fn vec_from_uint8_span<S: WritableSize<u8>>(
     }
     return Ok(inline.freeze());
   }
+  if len > isize::MAX as usize {
+    return Err(TryReserveError::CapacityOverflow);
+  }
   let available = Vec::<u8, S>::copy_limit();
   if len > available {
-    return Err(TryReserveError::Bounded(TryPutError {
-      requested: len,
-      available,
-    }));
+    return Err(TryReserveError::Bounded(TryPutError::new(len, available)));
   }
   #[cfg(packvec_atomic)]
   {
@@ -1181,10 +1207,10 @@ fn vec_mut_from_uint8_span<S: WritableSize<u8>>(
     source.copy_to(buf.as_mut_slice());
     return Ok(buf);
   }
-  Err(TryReserveError::Bounded(TryPutError {
-    requested: len,
-    available: VecMut::<u8, S>::INLINE_CAPACITY,
-  }))
+  Err(TryReserveError::Bounded(TryPutError::new(
+    len,
+    VecMut::<u8, S>::INLINE_CAPACITY,
+  )))
 }
 
 pub(super) fn try_vec_from_uint8_array<S: WritableSize<u8>>(
@@ -1309,13 +1335,7 @@ pub(super) fn append_uint8_array<S: WritableSize<u8>>(
   let len = span.len();
   let available = crate::BufMut::remaining_mut(dst);
   if len > available {
-    return Err(
-      TryPutError {
-        requested: len,
-        available,
-      }
-      .into(),
-    );
+    return Err(TryPutError::new(len, available).into());
   }
   if len == 0 {
     return Ok(());
@@ -1845,60 +1865,14 @@ impl<A: Allocator> From<LocalThinVec<u8, A>> for JsValue {
 }
 
 // ---------------------------------------------------------------------------
-// Incoming `From` and `TryFrom` conversions from `Uint8Array` and `JsString`
+// Incoming `TryFrom` conversions from `Uint8Array` and `JsString`
 // ---------------------------------------------------------------------------
 
 /// Copies a `Uint8Array` into a new byte handle, storing short inputs inline
-/// and larger inputs in shared heap storage.
-///
-/// # Panics
-///
-/// Panics if `array` is not a `Uint8Array` or if the array length exceeds
-/// `isize::MAX`. Refused allocations abort via the standard allocation-error
-/// handler. [`Vec::try_from_uint8_array`] returns [`FromUint8ArrayError`]
-/// instead.
-#[cfg(packvec_atomic)]
-#[cfg_attr(docsrs, doc(cfg(all(feature = "wasm", packvec_atomic))))]
-impl<S: WritableSize<u8> + class::External> From<&Uint8Array> for Vec<u8, S> {
-  #[track_caller]
-  fn from(array: &Uint8Array) -> Self {
-    let span = Uint8Span::inspect(array);
-    let len = span.len();
-    if len <= Self::INLINE_CAPACITY {
-      let mut inline = VecMut::<u8, S>::zeroed(len);
-      if len != 0 {
-        span.into_source().copy_to(inline.as_mut_slice());
-      }
-      return inline.freeze();
-    }
-    if len > Self::copy_limit() {
-      panic!("Uint8Array length exceeds handle capacity");
-    }
-    let source = span.into_source();
-    let mut buf = alloc::vec![0_u8; len];
-    source.copy_to(&mut buf);
-    Self::try_from_vec(buf).unwrap_or_else(|error| {
-      drop(error.unfit());
-      unreachable!("representable length fits external handle")
-    })
-  }
-}
-
-/// Copies a `Uint8Array` into a new byte handle.
-#[cfg(packvec_atomic)]
-#[cfg_attr(docsrs, doc(cfg(all(feature = "wasm", packvec_atomic))))]
-impl<S: WritableSize<u8> + class::External> From<Uint8Array> for Vec<u8, S> {
-  #[inline]
-  #[track_caller]
-  fn from(array: Uint8Array) -> Self {
-    Self::from(&array)
-  }
-}
-
-/// Copies a `Uint8Array` into inline storage when shared ownership is
-/// unavailable, or returns [`FromUint8ArrayError`] if `array` is not a
-/// `Uint8Array` or exceeds [`Vec::INLINE_CAPACITY`].
-#[cfg(not(packvec_atomic))]
+/// and larger inputs in shared heap storage when available, or returns
+/// [`FromUint8ArrayError`] if `array` is not a `Uint8Array`, does not fit this
+/// handle on the active feature set, or allocation fails.
+#[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
 impl<S: WritableSize<u8>> TryFrom<&Uint8Array> for Vec<u8, S> {
   type Error = FromUint8ArrayError;
 
@@ -1908,9 +1882,8 @@ impl<S: WritableSize<u8>> TryFrom<&Uint8Array> for Vec<u8, S> {
   }
 }
 
-/// Copies a `Uint8Array` into inline storage when shared ownership is
-/// unavailable, or returns [`FromUint8ArrayError`].
-#[cfg(not(packvec_atomic))]
+/// Copies a `Uint8Array` into a new byte handle, or returns [`FromUint8ArrayError`].
+#[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
 impl<S: WritableSize<u8>> TryFrom<Uint8Array> for Vec<u8, S> {
   type Error = FromUint8ArrayError;
 
@@ -1920,60 +1893,11 @@ impl<S: WritableSize<u8>> TryFrom<Uint8Array> for Vec<u8, S> {
   }
 }
 
-/// Copies a `Uint8Array` into a new growable mutable byte buffer, storing short
-/// inputs inline and larger inputs on the heap.
-///
-/// # Panics
-///
-/// Panics if `array` is not a `Uint8Array` or if the array length exceeds
-/// `isize::MAX`. Refused allocations abort via the standard allocation-error
-/// handler. [`VecMut::try_from_uint8_array`] returns [`FromUint8ArrayError`]
-/// instead.
-#[cfg(any(feature = "std", feature = "alloc"))]
-#[cfg_attr(
-  docsrs,
-  doc(cfg(all(feature = "wasm", any(feature = "std", feature = "alloc"))))
-)]
-impl<S: WritableSize<u8> + class::Growable> From<&Uint8Array> for VecMut<u8, S> {
-  #[track_caller]
-  fn from(array: &Uint8Array) -> Self {
-    let span = Uint8Span::inspect(array);
-    let len = span.len();
-    if len <= Self::INLINE_CAPACITY {
-      let mut buf = Self::zeroed(len);
-      if len != 0 {
-        span.into_source().copy_to(buf.as_mut_slice());
-      }
-      return buf;
-    }
-    if len > isize::MAX as usize {
-      panic!("Uint8Array length exceeds buffer capacity");
-    }
-    let source = span.into_source();
-    let mut buf = Self::zeroed(len);
-    source.copy_to(buf.as_mut_slice());
-    buf
-  }
-}
-
-/// Copies a `Uint8Array` into a new growable mutable byte buffer.
-#[cfg(any(feature = "std", feature = "alloc"))]
-#[cfg_attr(
-  docsrs,
-  doc(cfg(all(feature = "wasm", any(feature = "std", feature = "alloc"))))
-)]
-impl<S: WritableSize<u8> + class::Growable> From<Uint8Array> for VecMut<u8, S> {
-  #[inline]
-  #[track_caller]
-  fn from(array: Uint8Array) -> Self {
-    Self::from(&array)
-  }
-}
-
-/// Copies a `Uint8Array` into inline storage without `alloc` or `std`, or
-/// returns [`FromUint8ArrayError`] if `array` is not a `Uint8Array` or exceeds
-/// [`VecMut::INLINE_CAPACITY`].
-#[cfg(not(any(feature = "std", feature = "alloc")))]
+/// Copies a `Uint8Array` into a new mutable byte buffer, storing short inputs
+/// inline and larger inputs on the heap when growable, or returns
+/// [`FromUint8ArrayError`] if `array` is not a `Uint8Array`, does not fit this
+/// buffer on the active feature set, or allocation fails.
+#[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
 impl<S: WritableSize<u8>> TryFrom<&Uint8Array> for VecMut<u8, S> {
   type Error = FromUint8ArrayError;
 
@@ -1983,9 +1907,8 @@ impl<S: WritableSize<u8>> TryFrom<&Uint8Array> for VecMut<u8, S> {
   }
 }
 
-/// Copies a `Uint8Array` into inline storage without `alloc` or `std`, or
-/// returns [`FromUint8ArrayError`].
-#[cfg(not(any(feature = "std", feature = "alloc")))]
+/// Copies a `Uint8Array` into a new mutable byte buffer, or returns [`FromUint8ArrayError`].
+#[cfg_attr(docsrs, doc(cfg(feature = "wasm")))]
 impl<S: WritableSize<u8>> TryFrom<Uint8Array> for VecMut<u8, S> {
   type Error = FromUint8ArrayError;
 
@@ -2011,33 +1934,16 @@ impl<S: InlineSize + class::External> TryFrom<&Uint8Array> for LocalVec<u8, S> {
     let span = Uint8Span::try_inspect(array).map_err(|_| FromUint8ArrayError::InvalidUint8Array)?;
     let len = span.len();
     if len > MAX_RC_BYTES {
-      return Err(
-        TryPutError {
-          requested: len,
-          available: MAX_RC_BYTES,
-        }
-        .into(),
-      );
+      return Err(TryPutError::new(len, MAX_RC_BYTES).into());
     }
     if len == 0 {
-      return Self::try_from_rc(Rc::from(&[][..])).map_err(|_| {
-        TryPutError {
-          requested: 0,
-          available: MAX_RC_BYTES,
-        }
-        .into()
-      });
+      return Self::try_from_rc(Rc::from(&[][..]))
+        .map_err(|_| TryPutError::new(0, MAX_RC_BYTES).into());
     }
     let source = span.into_source();
     let mut rc: Rc<[u8]> = core::iter::repeat_n(0_u8, len).collect();
     source.copy_to(Rc::get_mut(&mut rc).expect("fresh Rc allocation is unique"));
-    Self::try_from_rc(rc).map_err(|bytes| {
-      TryPutError {
-        requested: bytes.len(),
-        available: MAX_RC_BYTES,
-      }
-      .into()
-    })
+    Self::try_from_rc(rc).map_err(|bytes| TryPutError::new(bytes.len(), MAX_RC_BYTES).into())
   }
 }
 

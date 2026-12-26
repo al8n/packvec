@@ -209,7 +209,7 @@ mod writable {
 /// impl Copy for Element<fn(&())> {}
 /// impl Clone for Element<fn(&())> { fn clone(&self) -> Self { *self } }
 /// let value = Element::<fn(&())>(1, PhantomData);
-/// let original = VecMut::<_>::try_from_slice(&[value]).unwrap();
+/// let original = VecMut::<_>::try_inline_from_slice(&[value]).unwrap();
 /// let widened: VecMut<Element<fn(&'static ())>> = original;
 /// let _ = widened.freeze();
 /// ```
@@ -388,8 +388,11 @@ impl<T, S: InlineSize> VecMut<T, S> {
     Self::try_with_capacity_in(capacity, DEFAULT_ALLOC)
   }
 
-  /// Copies `values` inline, returning `None` when they exceed the inline capacity.
-  pub fn try_from_slice(values: &[T]) -> Option<Self>
+  /// Copies `values` inline, returning `None` for any slice that would need the heap.
+  ///
+  /// Returns `None` if `values.len()` exceeds [`Self::INLINE_CAPACITY`]. Use
+  /// [`Self::try_copy_from_slice`] to allocate on the heap when the buffer can grow.
+  pub fn try_inline_from_slice(values: &[T]) -> Option<Self>
   where
     T: Copy,
   {
@@ -399,7 +402,7 @@ impl<T, S: InlineSize> VecMut<T, S> {
   /// Copies `values` into a new buffer: inline when they fit, and otherwise
   /// into a heap window where the buffer can grow. It allocates as
   /// [`Self::try_with_capacity`] does and copies as
-  /// [`Self::try_extend_from_slice`] does. [`Self::try_from_slice`] copies
+  /// [`Self::try_extend_from_slice`] does. [`Self::try_inline_from_slice`] copies
   /// inline only.
   ///
   /// # Errors
@@ -615,10 +618,10 @@ impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
         None => Err(window::exact_error::<T>(capacity)),
       };
     }
-    Err(TryReserveError::Bounded(TryPutError {
-      requested: capacity,
-      available: Layout::<T, S>::INLINE_CAPACITY,
-    }))
+    Err(TryReserveError::Bounded(TryPutError::new(
+      capacity,
+      Layout::<T, S>::INLINE_CAPACITY,
+    )))
   }
 
   /// Copies `values` into a new buffer in `alloc`, as [`Self::try_copy_from_slice`] does with the
@@ -944,10 +947,10 @@ impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
       return self.spill(additional).map_err(TryReserveError::from);
     }
     let layout = self.layout_mut();
-    Err(TryReserveError::Bounded(TryPutError {
-      requested: additional,
-      available: layout.inline_limit() - layout.writable_range().len(),
-    }))
+    Err(TryReserveError::Bounded(TryPutError::new(
+      additional,
+      layout.inline_limit() - layout.writable_range().len(),
+    )))
   }
 
   // Moves the inline elements into a new window with room for `additional` more. A refusal leaves the
@@ -973,6 +976,11 @@ impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
   }
 
   /// Copies `elements` onto the end of the buffer.
+  ///
+  /// # Panics
+  ///
+  /// Panics on capacity overflow, or when a bounded buffer cannot fit the combined length.
+  /// [`Self::try_extend_from_slice`] returns an error instead, allocation failure included.
   #[track_caller]
   pub fn extend_from_slice(&mut self, elements: &[T])
   where
@@ -1170,7 +1178,9 @@ impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
   }
 
   /// Joins adjacent views of the same heap allocation without moving elements.
-  /// Returns the original `other` when the views cannot be joined in place.
+  /// A zero-capacity `other` is always accepted and returns `Ok(())`, even when
+  /// the views are unrelated or shared ownership is unavailable. Otherwise,
+  /// returns the original `other` when the views cannot be joined in place.
   pub fn try_unsplit(&mut self, other: Self) -> Result<(), Self> {
     if other.capacity() == 0 {
       return Ok(());
@@ -1193,6 +1203,10 @@ impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
 
   /// Appends `other`, joining adjacent heap views in place when possible. An empty buffer takes the
   /// other one as it is, with its storage and its allocator.
+  ///
+  /// # Panics
+  ///
+  /// Panics on capacity overflow, or when a bounded buffer cannot fit the combined length.
   #[track_caller]
   pub fn unsplit(&mut self, other: Self) {
     if self.is_empty() {
@@ -1305,10 +1319,12 @@ impl<T, S: InlineSize, A: Allocator + Clone> VecMut<T, S, A> {
   /// does, or returns [`OutOfBounds`] if `at` exceeds the capacity. The `try_` is for that bound
   /// alone: **refused memory still ends the process.**
   ///
-  /// Each half needs one small block from a clone of the allocator, and the first split two. To split
-  /// without that risk, freeze the buffer once, with [`Self::try_freeze`], and split the handle, whose
-  /// parts share its block and ask for nothing. A two-word handle alone can still ask for one, at its
-  /// first split: if the buffer was full, and its allocator has no size and no destructor.
+  /// Each half needs one small block from a clone of the allocator, and the first split two. Where
+  /// shared ownership is enabled (targets with pointer-width atomics or feature `extra-platforms`),
+  /// `T: Send + Sync`, and [`Self::try_freeze`] succeeds, freezing the buffer once and splitting the
+  /// resulting immutable handle avoids that risk: its parts share that block and ask for nothing. A
+  /// two-word handle alone can still ask for one, at its first split: if the buffer was full, and its
+  /// allocator has no size and no destructor.
   pub fn try_split_off(&mut self, at: usize) -> Result<Self, OutOfBounds> {
     let capacity = self.capacity();
     if at > capacity {
@@ -1410,7 +1426,7 @@ impl<T, S: InlineSize, A: Allocator + Clone> VecMut<T, S, A> {
   /// Removes and returns the first `at` initialized elements, as
   /// [`Self::split_to`] does, or an error if there are not so many. The `try_` is for that bound
   /// alone: **refused memory still ends the process.** [`Self::try_split_off`] says what a split asks
-  /// for, and how to split without that risk.
+  /// for, and when freezing first avoids that risk.
   ///
   /// # Errors
   ///
@@ -1809,10 +1825,10 @@ impl<S: InlineSize, A: Allocator> VecMut<u8, S, A> {
         None => Err(window::exact_error::<u8>(len)),
       };
     }
-    Err(TryReserveError::Bounded(TryPutError {
-      requested: len,
-      available: Layout::<u8, S>::INLINE_CAPACITY,
-    }))
+    Err(TryReserveError::Bounded(TryPutError::new(
+      len,
+      Layout::<u8, S>::INLINE_CAPACITY,
+    )))
   }
 
   /// Formats `args` into this buffer without changing its visible bytes on failure.

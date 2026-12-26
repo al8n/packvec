@@ -298,57 +298,54 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
   }
 }
 
-impl<T, S: InlineSize> Vec<T, S> {
-  /// Copies elements into a new vector.
+impl<T, S: crate::SharedSize> Vec<T, S> {
+  /// Copies elements into a new vector, inline when they fit and into shared storage otherwise.
   ///
-  /// Elements are stored inline if they fit. When shared ownership is
-  /// available through native atomics or `extra-platforms`, larger inputs use
-  /// shared storage when the handle is large enough to hold it.
+  /// Available for [`SharedSize`](crate::SharedSize) budgets (`U0` and handles of at least three
+  /// machine words) when shared ownership is enabled. Smaller budgets and builds without shared
+  /// ownership do not implement `SharedSize` and use [`Vec::try_copy_from_slice`] or
+  /// [`Vec::try_inline_from_slice`] instead.
   ///
   /// # Panics
   ///
-  /// Panics when the input does not fit inline and shared storage is
-  /// unavailable, the handle is too small, or the length exceeds
-  /// `isize::MAX`. [`Self::try_copy_from_slice`] returns an error instead.
-  #[cfg(packvec_atomic)]
+  /// Panics only if a slice of zero-sized elements exceeds `isize::MAX` elements. Refused memory
+  /// ends the process.
+  ///
+  /// ```compile_fail
+  /// use packvec::BytesN;
+  ///
+  /// let _ = BytesN::<8>::copy_from_slice(b"too long for one word");
+  /// ```
   #[track_caller]
   pub fn copy_from_slice(values: &[T]) -> Self
   where
     T: Copy + Send + Sync,
   {
-    match Self::copy_slice(values) {
-      Some(copy) => copy,
-      None => slice_does_not_fit(),
+    #[cfg(packvec_atomic)]
+    {
+      match Self::copy_slice(values) {
+        Some(copy) => copy,
+        None => slice_does_not_fit(),
+      }
+    }
+    #[cfg(not(packvec_atomic))]
+    {
+      let _ = values;
+      unreachable!("no budget implements SharedSize without shared ownership")
     }
   }
+}
 
-  /// Copies elements into a new inline vector.
-  ///
-  /// # Panics
-  ///
-  /// Panics when the input does not fit inline. [`Self::try_copy_from_slice`]
-  /// returns an error instead.
-  #[cfg(not(packvec_atomic))]
-  #[track_caller]
-  pub fn copy_from_slice(values: &[T]) -> Self
-  where
-    T: Copy,
-  {
-    match Self::try_from_slice(values) {
-      Some(copy) => copy,
-      None => slice_does_not_fit(),
-    }
-  }
-
+impl<T, S: InlineSize> Vec<T, S> {
   /// Copies elements inline when possible, or into shared storage when needed.
   ///
   /// Shared copies use the vector limits of [`Self::try_from_vec`].
   ///
   /// # Errors
   ///
-  /// Returns [`TryPutError`] where [`Self::copy_from_slice`] panics: when
-  /// neither the inline payload nor a vector can represent the input. Its
-  /// `available` is the longest input that this handle accepts.
+  /// Returns [`TryPutError`] when neither the inline payload nor a vector can
+  /// represent the input. Its `available` is the longest input that this handle
+  /// accepts.
   #[cfg(packvec_atomic)]
   pub fn try_copy_from_slice(values: &[T]) -> Result<Self, TryPutError>
   where
@@ -361,14 +358,14 @@ impl<T, S: InlineSize> Vec<T, S> {
   ///
   /// # Errors
   ///
-  /// Returns [`TryPutError`] where [`Self::copy_from_slice`] panics: when the
-  /// input does not fit inline. Its `available` is the inline capacity.
+  /// Returns [`TryPutError`] when the input does not fit inline. Its
+  /// `available` is the inline capacity.
   #[cfg(not(packvec_atomic))]
   pub fn try_copy_from_slice(values: &[T]) -> Result<Self, TryPutError>
   where
     T: Copy,
   {
-    Self::try_from_slice(values).ok_or_else(|| Self::copy_error(values.len()))
+    Self::try_inline_from_slice(values).ok_or_else(|| Self::copy_error(values.len()))
   }
 
   // The copy that both forms share. `None` where neither the inline payload
@@ -379,7 +376,7 @@ impl<T, S: InlineSize> Vec<T, S> {
   where
     T: Copy + Send + Sync,
   {
-    if let Some(inline) = Self::try_from_slice(values) {
+    if let Some(inline) = Self::try_inline_from_slice(values) {
       return Some(inline);
     }
     if values.len() > isize::MAX as usize
@@ -400,10 +397,7 @@ impl<T, S: InlineSize> Vec<T, S> {
   // The error for a copy of `requested` elements that does not fit.
   #[cold]
   fn copy_error(requested: usize) -> TryPutError {
-    TryPutError {
-      requested,
-      available: Self::copy_limit(),
-    }
+    TryPutError::new(requested, Self::copy_limit())
   }
 
   // The longest input that `copy_from_slice` accepts for this handle.
@@ -418,40 +412,6 @@ impl<T, S: InlineSize> Vec<T, S> {
       }
     }
     Self::INLINE_CAPACITY
-  }
-
-  /// Copies elements into a new vector, as [`Self::copy_from_slice`] does.
-  /// [`Self::try_from_slice`] copies inline only.
-  ///
-  /// # Panics
-  ///
-  /// Panics where [`Self::copy_from_slice`] panics.
-  /// [`Self::try_copy_from_slice`] returns an error instead.
-  #[cfg(packvec_atomic)]
-  #[inline]
-  #[track_caller]
-  pub fn from_slice(values: &[T]) -> Self
-  where
-    T: Copy + Send + Sync,
-  {
-    Self::copy_from_slice(values)
-  }
-
-  /// Copies elements into a new inline vector, as [`Self::copy_from_slice`]
-  /// does.
-  ///
-  /// # Panics
-  ///
-  /// Panics where [`Self::copy_from_slice`] panics.
-  /// [`Self::try_copy_from_slice`] returns an error instead.
-  #[cfg(not(packvec_atomic))]
-  #[inline]
-  #[track_caller]
-  pub fn from_slice(values: &[T]) -> Self
-  where
-    T: Copy,
-  {
-    Self::copy_from_slice(values)
   }
 }
 
@@ -471,31 +431,46 @@ impl<T, A: Allocator> Vec<T, crate::DefaultSize, A> {
   }
 }
 
-#[cfg(packvec_atomic)]
-impl<T: Copy + Send + Sync, S: InlineSize, A: Allocator> Vec<T, S, A> {
+impl<T: Copy + Send + Sync, S: crate::SharedSize, A: Allocator> Vec<T, S, A> {
   /// Copies `values` into a handle over `A`, inline where they fit, and `alloc` is then dropped.
   ///
   /// A longer slice is copied into memory from `alloc`, by one request that leaves room for the block
   /// that clones share. So no clone, slice or trim of the handle asks for memory again.
   ///
+  /// Available for [`SharedSize`](crate::SharedSize) budgets when shared ownership is enabled; use
+  /// [`Vec::try_copy_from_slice_in`] for smaller budgets or builds without shared ownership.
+  ///
   /// # Panics
   ///
-  /// Panics if the handle cannot hold the slice, as [`Vec::copy_from_slice`] does. Refused memory
-  /// ends the process. [`Self::try_copy_from_slice_in`] returns an error in both cases.
+  /// Panics if a slice of zero-sized elements exceeds `isize::MAX`, or if the copy and its shared
+  /// block would exceed `isize::MAX` bytes (`capacity overflow`). Refused memory ends the process.
+  /// [`Vec::try_copy_from_slice_in`] returns an error in all of these cases.
   #[track_caller]
   pub fn copy_from_slice_in(values: &[T], alloc: A) -> Self {
-    match Self::copy_with_room(values, alloc) {
-      Ok(copy) => copy,
-      Err(TryReserveError::Bounded(_)) => slice_does_not_fit(),
-      Err(TryReserveError::CapacityOverflow) => panic!("capacity overflow"),
-      Err(TryReserveError::AllocError) => {
-        let layout = Self::copy_layout(values.len()).expect("the layout was asked for");
-        std::alloc::handle_alloc_error(layout)
+    #[cfg(packvec_atomic)]
+    {
+      match Self::copy_with_room(values, alloc) {
+        Ok(copy) => copy,
+        Err(TryReserveError::Bounded(_)) => slice_does_not_fit(),
+        Err(TryReserveError::CapacityOverflow) => panic!("capacity overflow"),
+        Err(TryReserveError::AllocError) => {
+          let layout = Self::copy_layout(values.len()).expect("the layout was asked for");
+          std::alloc::handle_alloc_error(layout)
+        }
       }
     }
+    #[cfg(not(packvec_atomic))]
+    {
+      let _ = (values, alloc);
+      unreachable!("no budget implements SharedSize without shared ownership")
+    }
   }
+}
 
-  /// Copies `values` into a handle over `A`, as [`Self::copy_from_slice_in`] does.
+#[cfg(packvec_atomic)]
+impl<T: Copy + Send + Sync, S: InlineSize, A: Allocator> Vec<T, S, A> {
+  /// Copies `values` into a handle over `A`, as [`Vec::copy_from_slice_in`] does, returning an
+  /// error where the handle cannot hold the slice or allocation fails.
   ///
   /// # Errors
   ///
@@ -547,20 +522,6 @@ impl<T: Copy + Send + Sync, S: InlineSize, A: Allocator> Vec<T, S, A> {
 impl<T: Copy, S: InlineSize, A: Allocator> Vec<T, S, A> {
   /// Copies `values` inline, in a handle over `A`. It has no heap block, so `alloc` is dropped.
   ///
-  /// # Panics
-  ///
-  /// Panics if the slice exceeds the inline capacity: a build without shared ownership has no other
-  /// storage for it. [`Self::try_copy_from_slice_in`] returns an error instead.
-  #[track_caller]
-  pub fn copy_from_slice_in(values: &[T], alloc: A) -> Self {
-    match Self::try_copy_from_slice_in(values, alloc) {
-      Ok(copy) => copy,
-      Err(_) => slice_does_not_fit(),
-    }
-  }
-
-  /// Copies `values` inline, as [`Self::copy_from_slice_in`] does.
-  ///
   /// # Errors
   ///
   /// Returns [`TryReserveError::Bounded`] if the slice exceeds the inline capacity.
@@ -593,6 +554,7 @@ fn split_index_out_of_bounds() -> ! {
   panic!("split index out of bounds")
 }
 
+#[cfg(packvec_atomic)]
 #[cold]
 #[inline(never)]
 #[track_caller]
