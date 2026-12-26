@@ -975,13 +975,27 @@ fn inspect_uint8_array(array: &Uint8Array) -> Result<Uint8Span, &'static str> {
       source: Uint8Source::Empty,
     });
   };
-  // `subarray(0, length)` supplies an explicit `end`, producing a fixed-length `Uint8Array` view
-  // so concurrent `SharedArrayBuffer.prototype.grow` on another worker cannot change the view's
-  // length between capacity checks and `copy_to`.
-  let fixed = array.subarray(0, length);
-  let fixed_len = fixed.byte_length() as usize;
-  if fixed_len == 0 {
-    return Ok(Uint8Span::EMPTY);
+  let full_offset = js_sys::Reflect::get(array.as_ref(), &JsValue::from_str("byteOffset"))
+    .ok()
+    .and_then(|value| value.as_f64())
+    .ok_or("expected a Uint8Array")?;
+  let buffer_len = js_sys::Reflect::get(&view_buffer, &JsValue::from_str("byteLength"))
+    .ok()
+    .and_then(|value| value.as_f64())
+    .ok_or("expected a Uint8Array")?;
+  let offset = validate_external_view_bounds(full_offset, length, buffer_len)?;
+  if offset != byte_offset {
+    return Err("expected a Uint8Array");
+  }
+  // Construct a fixed-length native `Uint8Array` directly over `view_buffer` instead of calling
+  // `array.subarray(...)`. This fixes the view length against concurrent `SharedArrayBuffer.grow`
+  // while bypassing subclass `Symbol.species` and constructor overrides.
+  let fixed = Uint8Array::new_with_byte_offset_and_length(&view_buffer, offset, length);
+  if fixed.byte_length() != length
+    || fixed.byte_offset() != offset
+    || !js_sys::Object::is(&fixed.buffer(), &view_buffer)
+  {
+    return Err("expected a Uint8Array");
   }
   // A shared memory's `SharedArrayBuffer` changes identity when the memory grows, while one taken
   // before still reads the same bytes. Such a view is not recognized as module memory, so it is
@@ -991,12 +1005,36 @@ fn inspect_uint8_array(array: &Uint8Array) -> Result<Uint8Span, &'static str> {
     .is_some_and(|buffer| !buffer.is_instance_of::<js_sys::ArrayBuffer>());
   let may_alias_module = shared_module && !view_buffer.is_instance_of::<js_sys::ArrayBuffer>();
   Ok(Uint8Span {
-    len: fixed_len,
+    len,
     source: Uint8Source::External {
       view: fixed,
       may_alias_module,
     },
   })
+}
+
+fn js_u32_exact(value: f64) -> Option<u32> {
+  if !value.is_finite() || value < 0.0 || value > f64::from(u32::MAX) {
+    return None;
+  }
+  let int = value as u32;
+  (f64::from(int) == value).then_some(int)
+}
+
+fn validate_external_view_bounds(
+  full_offset: f64,
+  length: u32,
+  buffer_len: f64,
+) -> Result<u32, &'static str> {
+  let offset = js_u32_exact(full_offset).ok_or("expected a Uint8Array")?;
+  if !buffer_len.is_finite() || buffer_len < 0.0 {
+    return Err("expected a Uint8Array");
+  }
+  let end = u64::from(offset) + u64::from(length);
+  if (end as f64) > buffer_len {
+    return Err("expected a Uint8Array");
+  }
+  Ok(offset)
 }
 
 // A JavaScript byte length as a `usize`, saturating where it does not fit.

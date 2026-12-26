@@ -790,3 +790,26 @@ fn uint8_span_oversized_length_reports_capacity_overflow() {
     Err(TryReserveError::Bounded(TryPutError::new(WORD, WORD - 1)))
   );
 }
+
+#[test]
+fn external_view_bounds_reject_high_offsets_and_overflow() {
+  assert_eq!(super::validate_external_view_bounds(0.0, 4, 4.0), Ok(0));
+  assert_eq!(super::validate_external_view_bounds(16.0, 4, 20.0), Ok(16));
+  assert_eq!(
+    super::validate_external_view_bounds(f64::from(u32::MAX), 4, 5_000_000_000.0),
+    Ok(u32::MAX)
+  );
+
+  // Offsets past `u32::MAX`, negative, non-finite, or fractional are rejected as bad views.
+  assert!(super::validate_external_view_bounds(4_294_967_296.0, 4, 8_000_000_000.0).is_err());
+  assert!(super::validate_external_view_bounds(-1.0, 4, 16.0).is_err());
+  assert!(super::validate_external_view_bounds(1.5, 4, 16.0).is_err());
+  assert!(super::validate_external_view_bounds(f64::NAN, 4, 16.0).is_err());
+  assert!(super::validate_external_view_bounds(f64::INFINITY, 4, 16.0).is_err());
+
+  // Views that extend past their backing buffer (including detached zero-length buffers) fail.
+  assert!(super::validate_external_view_bounds(16.0, 5, 20.0).is_err());
+  assert!(super::validate_external_view_bounds(0.0, 1, 0.0).is_err());
+  assert!(super::validate_external_view_bounds(0.0, 4, -1.0).is_err());
+  assert!(super::validate_external_view_bounds(0.0, 4, f64::NAN).is_err());
+}

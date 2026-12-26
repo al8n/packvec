@@ -1150,10 +1150,10 @@ fn four_gib_uint8_array_is_rejected_without_u32_wraparound() {
   assert_eq!(four_gib.byte_length(), 0);
 
   let err_b = Bytes::try_from_uint8_array(&four_gib).unwrap_err();
-  assert!(matches!(
+  assert_eq!(
     err_b,
-    FromUint8ArrayError::Capacity(TryReserveError::Bounded(error)) if error.requested() == usize::MAX
-  ));
+    FromUint8ArrayError::Capacity(TryReserveError::CapacityOverflow)
+  );
 
   let err_bm = BytesMut::try_from_uint8_array(&four_gib).unwrap_err();
   assert!(matches!(
@@ -1465,6 +1465,45 @@ fn wasm_js_boundary_rejects_wrapping_sizes_and_imports_resizable_buffers() {
       .unwrap();
     assert_eq!(js_sab_out.to_vec(), b"cdefgh\0\0\0\0");
   }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn uint8_array_subclass_species_does_not_truncate_copy() {
+  use wasm_bindgen::JsCast;
+
+  let make_framed = js_sys::Function::new_no_args(
+    "class Framed extends Uint8Array {
+       constructor(buf, off, len) {
+         if (buf instanceof ArrayBuffer && arguments.length === 3) {
+           super(buf, off + 1, Math.max(0, len - 1));
+         } else {
+           super(...arguments);
+         }
+       }
+     }
+     return new Framed([10, 20, 30, 40]);",
+  );
+  let framed: Uint8Array = make_framed
+    .call0(&JsValue::UNDEFINED)
+    .unwrap()
+    .dyn_into()
+    .unwrap();
+  assert_eq!(framed.byte_length(), 4);
+  assert_eq!(framed.subarray(0, 4).to_vec(), [20, 30, 40]);
+
+  assert_eq!(
+    Bytes::try_from_uint8_array(&framed).unwrap().as_slice(),
+    &[10, 20, 30, 40]
+  );
+  assert_eq!(
+    BytesMut::try_from_uint8_array(&framed).unwrap().as_slice(),
+    &[10, 20, 30, 40]
+  );
+  assert_eq!(
+    WasmBytes::from_bytes_wasm(&framed).unwrap().as_slice(),
+    &[10, 20, 30, 40]
+  );
 }
 
 #[cfg(all(feature = "std", not(miri)))]
