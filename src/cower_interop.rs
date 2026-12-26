@@ -157,10 +157,11 @@ pub struct Packed<S: InlineSize = DefaultSize>(PhantomData<S>);
 /// let _ = text.into_owned();
 /// ```
 ///
-/// Without `alloc` and `std`, `try_into_owned` and `try_to_mut` copy a `str` or a `[u8]` that fits
-/// inline, and return an error for a longer one. For other elements, and at a one-word budget with
-/// `alloc` or `std`, copy the borrow by [`Utf8VecMut::try_copy_from_str`] or
-/// `try_copy_from_slice` of [`VecMut`] and pass the result to `Cow::owned`.
+/// Without `alloc` and `std`, and at a one-word budget with `alloc` or `std`, `into_owned` and
+/// `to_mut` do not exist: copy the borrow by [`Utf8VecMut::try_copy_from_str`] or
+/// `try_copy_from_slice` of [`VecMut`] (or [`Utf8VecMut::try_inline_from_str`] /
+/// `try_inline_from_slice` of [`VecMut`] when only inline storage is wanted) and pass the result
+/// to `Cow::owned`.
 #[cfg_attr(docsrs, doc(cfg(feature = "cower")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PackedMut<S: InlineSize = DefaultSize>(PhantomData<S>);
