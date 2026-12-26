@@ -112,7 +112,7 @@ impl WasmUtf8Bytes {
       return Err(JsError::from(TryPutError::new(data.len(), available)));
     }
     if let Ok(text) = crate::utf8::validate_utf8(data) {
-      return Utf8Bytes::try_copy_from_str(text)
+      return Utf8Bytes::try_copy_from_str_in(text, crate::DEFAULT_ALLOC)
         .map(Self::from_inner)
         .map_err(JsError::from);
     }

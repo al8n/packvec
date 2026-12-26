@@ -616,7 +616,7 @@ impl PyUtf8BytesMut {
         }
         Err(error) => {
           let unfrozen = error.into_value();
-          match Utf8Bytes::try_copy_from_str(unfrozen.as_str()) {
+          match Utf8Bytes::try_copy_from_str_in(unfrozen.as_str(), crate::DEFAULT_ALLOC) {
             Ok(copied) => Ok(PySharedUtf8Bytes::new(copied)),
             Err(err) => {
               self.inner = unfrozen;

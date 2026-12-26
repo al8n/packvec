@@ -762,7 +762,7 @@ impl PyBytesMut {
         }
         Err(error) => {
           let unfrozen = error.into_value();
-          match Bytes::try_copy_from_slice(unfrozen.as_slice()) {
+          match Bytes::try_copy_from_slice_in(unfrozen.as_slice(), crate::DEFAULT_ALLOC) {
             Ok(copied) => Ok(PySharedBytes::new(copied)),
             Err(err) => {
               self.inner = unfrozen;

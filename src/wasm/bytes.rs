@@ -54,7 +54,7 @@ impl WasmBytes {
   /// Copies a byte slice into a new `Bytes` handle, using inline storage when
   /// it fits.
   pub fn from_bytes(data: &[u8]) -> Result<WasmBytes, JsError> {
-    Bytes::try_copy_from_slice(data)
+    Bytes::try_copy_from_slice_in(data, crate::DEFAULT_ALLOC)
       .map(Self::from_inner)
       .map_err(JsError::from)
   }

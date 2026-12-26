@@ -250,7 +250,7 @@ impl PySharedUtf8Bytes {
     let snapshot = py_readable_buffer_snapshot_bounded(data, limit)?;
     if snapshot.len() <= Utf8Bytes::INLINE_CAPACITY {
       if let Ok(valid) = crate::utf8::validate_utf8(&snapshot) {
-        return Utf8Bytes::try_copy_from_str(valid)
+        return Utf8Bytes::try_copy_from_str_in(valid, crate::DEFAULT_ALLOC)
           .map(Self::new)
           .map_err(Into::into);
       }

@@ -51,7 +51,7 @@ pub(crate) fn extract_vec_u8<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResult<
     }
     #[cfg(not(packvec_atomic))]
     {
-      return Vec::<u8, S>::try_copy_from_slice(slice).map_err(Into::into);
+      return Vec::<u8, S>::try_copy_from_slice_in(slice, crate::DEFAULT_ALLOC).map_err(Into::into);
     }
   }
 
@@ -62,7 +62,8 @@ pub(crate) fn extract_vec_u8<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResult<
       return Ok(Vec::new());
     }
     if inner.len() <= Vec::<u8, S>::INLINE_CAPACITY {
-      return Vec::<u8, S>::try_copy_from_slice(inner.as_slice()).map_err(Into::into);
+      return Vec::<u8, S>::try_copy_from_slice_in(inner.as_slice(), crate::DEFAULT_ALLOC)
+        .map_err(Into::into);
     }
     // The default budget takes the wrapper's own handle, which shares its storage and adds no
     // owner, so a handle that crosses into Python and back any number of times nests nothing.
@@ -91,7 +92,8 @@ pub(crate) fn extract_vec_u8<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResult<
     return Ok(Vec::new());
   }
   if snapshot.len() <= Vec::<u8, S>::INLINE_CAPACITY {
-    return Vec::<u8, S>::try_copy_from_slice(&snapshot).map_err(Into::into);
+    return Vec::<u8, S>::try_copy_from_slice_in(&snapshot, crate::DEFAULT_ALLOC)
+      .map_err(Into::into);
   }
   #[cfg(packvec_atomic)]
   {
@@ -99,7 +101,7 @@ pub(crate) fn extract_vec_u8<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResult<
   }
   #[cfg(not(packvec_atomic))]
   {
-    Vec::<u8, S>::try_copy_from_slice(&snapshot).map_err(Into::into)
+    Vec::<u8, S>::try_copy_from_slice_in(&snapshot, crate::DEFAULT_ALLOC).map_err(Into::into)
   }
 }
 
@@ -161,7 +163,7 @@ pub(crate) fn extract_utf8_vec<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResul
     }
     #[cfg(not(packvec_atomic))]
     {
-      return Utf8Vec::<S>::try_copy_from_str(s).map_err(Into::into);
+      return Utf8Vec::<S>::try_copy_from_str_in(s, crate::DEFAULT_ALLOC).map_err(Into::into);
     }
   }
 
@@ -172,7 +174,8 @@ pub(crate) fn extract_utf8_vec<S: InlineSize>(obj: &Bound<'_, PyAny>) -> PyResul
       return Ok(Utf8Vec::new());
     }
     if inner.len() <= Utf8Vec::<S>::INLINE_CAPACITY {
-      return Utf8Vec::<S>::try_copy_from_str(inner.as_str()).map_err(Into::into);
+      return Utf8Vec::<S>::try_copy_from_str_in(inner.as_str(), crate::DEFAULT_ALLOC)
+        .map_err(Into::into);
     }
     // As for `Bytes`: the default budget shares the wrapper's own handle, and any other copies.
     if let Some(shared) = Utf8Vec::<S>::share_default(inner) {

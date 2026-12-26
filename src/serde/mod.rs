@@ -107,7 +107,7 @@ impl<'de, S: WritableSize<u8>> Visitor<'de> for BytesVisitor<S> {
   }
 
   fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
-    Vec::<u8, S>::try_copy_from_slice(bytes).map_err(E::custom)
+    Vec::<u8, S>::try_copy_from_slice_in(bytes, crate::DEFAULT_ALLOC).map_err(E::custom)
   }
 
   fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
@@ -457,13 +457,13 @@ impl<S: InlineSize> Visitor<'_> for Utf8BytesVisitor<S> {
   }
 
   fn visit_str<E: Error>(self, text: &str) -> Result<Self::Value, E> {
-    Utf8Vec::<S>::try_copy_from_str(text).map_err(E::custom)
+    Utf8Vec::<S>::try_copy_from_str_in(text, crate::DEFAULT_ALLOC).map_err(E::custom)
   }
 
   #[cfg(any(feature = "std", feature = "alloc"))]
   fn visit_string<E: Error>(self, text: String) -> Result<Self::Value, E> {
     if text.len() <= Utf8Vec::<S>::INLINE_CAPACITY {
-      return Utf8Vec::<S>::try_copy_from_str(&text).map_err(E::custom);
+      return Utf8Vec::<S>::try_copy_from_str_in(&text, crate::DEFAULT_ALLOC).map_err(E::custom);
     }
     let requested = text.len();
     #[cfg(packvec_atomic)]
@@ -497,7 +497,7 @@ impl<S: InlineSize> Visitor<'_> for Utf8BytesVisitor<S> {
     if bytes.len() <= Utf8Vec::<S>::INLINE_CAPACITY {
       let text = crate::utf8::validate_utf8(&bytes)
         .map_err(|_| E::invalid_value(Unexpected::Bytes(&bytes), &self))?;
-      return Utf8Vec::<S>::try_copy_from_str(text).map_err(E::custom);
+      return Utf8Vec::<S>::try_copy_from_str_in(text, crate::DEFAULT_ALLOC).map_err(E::custom);
     }
     #[cfg(packvec_atomic)]
     {

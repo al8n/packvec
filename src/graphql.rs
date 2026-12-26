@@ -53,7 +53,7 @@ impl<S: InlineSize> ScalarType for Vec<u8, S> {
           Ok(shared) => return Ok(shared),
           Err(data) => data,
         };
-        Self::try_copy_from_slice(&data).map_err(InputValueError::custom)
+        Self::try_copy_from_slice_in(&data, crate::DEFAULT_ALLOC).map_err(InputValueError::custom)
       }
       _ => Err(InputValueError::expected_type(value)),
     }
@@ -133,7 +133,8 @@ impl<S: InlineSize> ScalarType for Utf8Vec<S> {
     match value {
       Value::String(text) => {
         if text.len() <= Self::INLINE_CAPACITY {
-          return Self::try_copy_from_str(&text).map_err(InputValueError::custom);
+          return Self::try_copy_from_str_in(&text, crate::DEFAULT_ALLOC)
+            .map_err(InputValueError::custom);
         }
         let requested = text.len();
         #[cfg(packvec_atomic)]
@@ -169,7 +170,8 @@ where
     match value {
       Value::String(text) => {
         if text.len() <= Self::INLINE_CAPACITY {
-          return Self::try_copy_from_str(&text).map_err(InputValueError::custom);
+          return Self::try_copy_from_str_in(&text, crate::DEFAULT_ALLOC)
+            .map_err(InputValueError::custom);
         }
         let requested = text.len();
         #[cfg(any(feature = "std", feature = "alloc"))]

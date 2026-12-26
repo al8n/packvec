@@ -202,7 +202,7 @@ impl PySharedBytes {
     }
     #[cfg(not(packvec_atomic))]
     {
-      Bytes::try_copy_from_slice(s.as_bytes())
+      Bytes::try_copy_from_slice_in(s.as_bytes(), crate::DEFAULT_ALLOC)
         .map(Self::new)
         .map_err(Into::into)
     }

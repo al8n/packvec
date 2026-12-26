@@ -20,7 +20,7 @@ use std::rc::Rc;
 impl<'a, S: InlineSize> Arbitrary<'a> for Vec<u8, S> {
   fn arbitrary(u: &mut Unstructured<'a>) -> Result<Self> {
     let bytes = draw(u, Self::INLINE_CAPACITY, Self::copy_limit())?;
-    Self::try_copy_from_slice(bytes).map_err(|_| Error::IncorrectFormat)
+    Self::try_copy_from_slice_in(bytes, crate::DEFAULT_ALLOC).map_err(|_| Error::IncorrectFormat)
   }
 }
 
@@ -74,7 +74,7 @@ fn draw<'a>(u: &mut Unstructured<'a>, inline: usize, limit: usize) -> Result<&'a
 impl<'a, S: InlineSize> Arbitrary<'a> for Utf8Vec<S> {
   fn arbitrary(u: &mut Unstructured<'a>) -> Result<Self> {
     let text = draw_str(u, Self::INLINE_CAPACITY, Self::copy_limit())?;
-    Self::try_copy_from_str(text).map_err(|_| Error::IncorrectFormat)
+    Self::try_copy_from_str_in(text, crate::DEFAULT_ALLOC).map_err(|_| Error::IncorrectFormat)
   }
 }
 
