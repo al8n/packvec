@@ -976,6 +976,11 @@ impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
   }
 
   /// Copies `elements` onto the end of the buffer.
+  ///
+  /// # Panics
+  ///
+  /// Panics on capacity overflow, or when a bounded buffer cannot fit the combined length.
+  /// [`Self::try_extend_from_slice`] returns an error instead, allocation failure included.
   #[track_caller]
   pub fn extend_from_slice(&mut self, elements: &[T])
   where
@@ -1173,7 +1178,9 @@ impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
   }
 
   /// Joins adjacent views of the same heap allocation without moving elements.
-  /// Returns the original `other` when the views cannot be joined in place.
+  /// A zero-capacity `other` is always accepted and returns `Ok(())`, even when
+  /// the views are unrelated or shared ownership is unavailable. Otherwise,
+  /// returns the original `other` when the views cannot be joined in place.
   pub fn try_unsplit(&mut self, other: Self) -> Result<(), Self> {
     if other.capacity() == 0 {
       return Ok(());
@@ -1196,6 +1203,10 @@ impl<T, S: InlineSize, A: Allocator> VecMut<T, S, A> {
 
   /// Appends `other`, joining adjacent heap views in place when possible. An empty buffer takes the
   /// other one as it is, with its storage and its allocator.
+  ///
+  /// # Panics
+  ///
+  /// Panics on capacity overflow, or when a bounded buffer cannot fit the combined length.
   #[track_caller]
   pub fn unsplit(&mut self, other: Self) {
     if self.is_empty() {
@@ -1308,10 +1319,12 @@ impl<T, S: InlineSize, A: Allocator + Clone> VecMut<T, S, A> {
   /// does, or returns [`OutOfBounds`] if `at` exceeds the capacity. The `try_` is for that bound
   /// alone: **refused memory still ends the process.**
   ///
-  /// Each half needs one small block from a clone of the allocator, and the first split two. To split
-  /// without that risk, freeze the buffer once, with [`Self::try_freeze`], and split the handle, whose
-  /// parts share its block and ask for nothing. A two-word handle alone can still ask for one, at its
-  /// first split: if the buffer was full, and its allocator has no size and no destructor.
+  /// Each half needs one small block from a clone of the allocator, and the first split two. Where
+  /// shared ownership is enabled (targets with pointer-width atomics or feature `extra-platforms`),
+  /// `T: Send + Sync`, and [`Self::try_freeze`] succeeds, freezing the buffer once and splitting the
+  /// resulting immutable handle avoids that risk: its parts share that block and ask for nothing. A
+  /// two-word handle alone can still ask for one, at its first split: if the buffer was full, and its
+  /// allocator has no size and no destructor.
   pub fn try_split_off(&mut self, at: usize) -> Result<Self, OutOfBounds> {
     let capacity = self.capacity();
     if at > capacity {
@@ -1413,7 +1426,7 @@ impl<T, S: InlineSize, A: Allocator + Clone> VecMut<T, S, A> {
   /// Removes and returns the first `at` initialized elements, as
   /// [`Self::split_to`] does, or an error if there are not so many. The `try_` is for that bound
   /// alone: **refused memory still ends the process.** [`Self::try_split_off`] says what a split asks
-  /// for, and how to split without that risk.
+  /// for, and when freezing first avoids that risk.
   ///
   /// # Errors
   ///

@@ -442,8 +442,9 @@ impl<T: Copy + Send + Sync, S: crate::SharedSize, A: Allocator> Vec<T, S, A> {
   ///
   /// # Panics
   ///
-  /// Panics if a slice of zero-sized elements exceeds `isize::MAX`. Refused memory ends the
-  /// process. [`Vec::try_copy_from_slice_in`] returns an error in both cases.
+  /// Panics if a slice of zero-sized elements exceeds `isize::MAX`, or if the copy and its shared
+  /// block would exceed `isize::MAX` bytes (`capacity overflow`). Refused memory ends the process.
+  /// [`Vec::try_copy_from_slice_in`] returns an error in all of these cases.
   #[track_caller]
   pub fn copy_from_slice_in(values: &[T], alloc: A) -> Self {
     #[cfg(packvec_atomic)]

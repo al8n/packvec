@@ -13,21 +13,23 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 Adding zero-inline (`U0`) `From` and `TryFrom` conversions beside the default-budget ones makes
 bare calls that left the budget parameter inferred fail with `E0283`. The default-budget aliases
-(`Bytes`, `Utf8Bytes`, `BytesMut`, `Utf8BytesMut`) still compile without type annotations. Update
-bare generic calls to name the alias or budget:
+(`Bytes`, `Utf8Bytes`, `BytesMut`, `Utf8BytesMut`) still compile without type annotations. Both
+the default and `U0` heap- and `bytes`-backed conversions below require shared ownership (`alloc`
+or `std` with pointer-width atomics or feature `extra-platforms`), and `LocalThinVec` conversion
+requires `alloc` or `std`. Update bare generic calls to name the alias or budget:
 
 - `Vec::from(&b"..."[..])` -> `packvec::Bytes::from(&b"..."[..])` or `packvec::BytesN::<0>::from(&b"..."[..])` (or `packvec::Vec::<T>::from(slice)` / `packvec::VecN::<T, 0>::from(slice)` for non-`u8` elements).
 - `Vec::from("...")` -> `packvec::Bytes::from("...")` or `packvec::BytesN::<0>::from("...")`.
-- `Vec::from(string)` -> `packvec::Bytes::from(string)` or `packvec::BytesN::<0>::from(string)`.
-- `Vec::from(bytes)` (feature `bytes`) -> `packvec::Bytes::from(bytes)` or `packvec::BytesN::<0>::from(bytes)`.
+- `Vec::from(string)` (shared ownership) -> `packvec::Bytes::from(string)` or `packvec::BytesN::<0>::from(string)`.
+- `Vec::from(bytes)` (feature `bytes` and shared ownership) -> `packvec::Bytes::from(bytes)` or `packvec::BytesN::<0>::from(bytes)`.
 - `Utf8Vec::from("...")` -> `packvec::Utf8Bytes::from("...")` or `packvec::Utf8BytesN::<0>::from("...")`.
-- `Vec::from(bytes_mut)` (feature `bytes`) -> `packvec::Bytes::from(bytes_mut)` or `packvec::BytesN::<0>::from(bytes_mut)`.
-- `bytes::Bytes::from(VecMut::new())` (feature `bytes`) -> `bytes::Bytes::from(packvec::BytesMut::new())` or `bytes::Bytes::from(packvec::BytesMutN::<0>::new())`.
-- `bytes::Bytes::from(Utf8VecMut::new())` (feature `bytes`) -> `bytes::Bytes::from(packvec::Utf8BytesMut::new())` or `bytes::Bytes::from(packvec::Utf8BytesMutN::<0>::new())`.
-- `Utf8Vec::try_from(bytes)` (feature `bytes`) -> `packvec::Utf8Bytes::try_from(bytes)` or `packvec::Utf8BytesN::<0>::try_from(bytes)`.
-- `Utf8Vec::try_from(bytes_mut)` (feature `bytes`) -> `packvec::Utf8Bytes::try_from(bytes_mut)` or `packvec::Utf8BytesN::<0>::try_from(bytes_mut)`.
-- `Vec::from(thin)` -> `packvec::Vec::<T>::from(thin)` / `packvec::Bytes::from(thin)` or `packvec::VecN::<T, 0>::from(thin)` / `packvec::BytesN::<0>::from(thin)`.
-- `LocalVec::from(local_thin)` -> `packvec::LocalVec::<T>::from(local_thin)` or `packvec::LocalVecN::<T, 0>::from(local_thin)`.
+- `Vec::from(bytes_mut)` (feature `bytes` and shared ownership) -> `packvec::Bytes::from(bytes_mut)` or `packvec::BytesN::<0>::from(bytes_mut)`.
+- `bytes::Bytes::from(VecMut::new())` (feature `bytes` and shared ownership) -> `bytes::Bytes::from(packvec::BytesMut::new())` or `bytes::Bytes::from(packvec::BytesMutN::<0>::new())`.
+- `bytes::Bytes::from(Utf8VecMut::new())` (feature `bytes` and shared ownership) -> `bytes::Bytes::from(packvec::Utf8BytesMut::new())` or `bytes::Bytes::from(packvec::Utf8BytesMutN::<0>::new())`.
+- `Utf8Vec::try_from(bytes)` (feature `bytes` and shared ownership) -> `packvec::Utf8Bytes::try_from(bytes)` or `packvec::Utf8BytesN::<0>::try_from(bytes)`.
+- `Utf8Vec::try_from(bytes_mut)` (feature `bytes` and shared ownership) -> `packvec::Utf8Bytes::try_from(bytes_mut)` or `packvec::Utf8BytesN::<0>::try_from(bytes_mut)`.
+- `Vec::from(thin)` (shared ownership) -> `packvec::Vec::<T>::from(thin)` / `packvec::Bytes::from(thin)` or `packvec::VecN::<T, 0>::from(thin)` / `packvec::BytesN::<0>::from(thin)`.
+- `LocalVec::from(local_thin)` (`alloc` or `std`) -> `packvec::LocalVec::<T>::from(local_thin)` or `packvec::LocalVecN::<T, 0>::from(local_thin)`.
 - Removed `Vec::from_slice`; use `Vec::copy_from_slice` (on `SharedSize` budgets) or `Vec::try_copy_from_slice`.
 - Renamed inline-only `Vec::try_from_slice` / `VecMut::try_from_slice` to `try_inline_from_slice` and `Utf8Vec::try_from_str` / `Utf8VecMut::try_from_str` to `try_inline_from_str` (use `try_copy_from_slice` / `try_copy_from_str` when heap fallback is wanted; `ThinVec::try_from_slice` and `LocalThinVec::try_from_slice` keep their names).
 - Bounded `Vec::copy_from_slice`, `Vec::copy_from_slice_in`, `Utf8Vec::copy_from_str`, and `Utf8Vec::copy_from_str_in` on `S: SharedSize`; smaller budgets (one or two words) and builds without shared ownership now use `try_copy_from_slice` / `try_copy_from_slice_in` / `try_copy_from_str` / `try_copy_from_str_in` (or `try_inline_from_slice` / `try_inline_from_str`).
@@ -37,21 +39,24 @@ bare generic calls to name the alias or budget:
 - Removed panicking `From<&Uint8Array>` and `From<Uint8Array>` for `Vec<u8, S>` and `VecMut<u8, S>` (feature `wasm`) and made `TryFrom<&Uint8Array>` / `TryFrom<Uint8Array>` (`Error = FromUint8ArrayError`) unconditional across all feature tiers; use `TryFrom::try_from` or `try_from_uint8_array`.
 - Removed `core`-only `TryFrom<&[u8]>` and `TryFrom<&str>` on `VecMut<u8, S>` and `TryFrom<&str>` on `Utf8VecMut<S>` (which disappeared when enabling `alloc` or `std`); use `try_copy_from_slice` / `try_copy_from_str` or `try_inline_from_slice` / `try_inline_from_str` without an allocator.
 - Made `From<VecMut<u8, S, A>> for Vec<u8, S, A>` and `From<Utf8VecMut<S, A>> for Utf8Vec<S, A>` strictly feature-additive on targets without pointer-width atomics: wider budgets (`>= 3` words and `U0`) no longer implement them in `core`-only builds unless `extra-platforms` is enabled; use `try_freeze` or `freeze`.
-- Replaced the struct variant `TryPutIntegerCheckedError::OutOfRange { value, min, max, nbytes }` with the newtype variant `TryPutIntegerCheckedError::OutOfRange(IntegerOutOfRange)`; read `err.value()`, `err.min()`, `err.max()`, and `err.nbytes()`.
+- Replaced the struct variant `TryPutIntegerCheckedError::OutOfRange { value, min, max, nbytes }` with the newtype variant `TryPutIntegerCheckedError::OutOfRange(IntegerOutOfRange)`; match `if let TryPutIntegerCheckedError::OutOfRange(err) = error` and read `err.value()`, `err.min()`, `err.max()`, and `err.nbytes()`.
 - Encapsulated the fields of `OutOfBounds`, `RangeOutOfBounds`, `LengthMismatch`, `TryPutError`, and `InvalidIntegerLength` behind `const fn new(...)` constructors and `const fn` accessors (`requested()`, `available()`, `start()`, `end()`, `expected()`, `found()`, `nbytes()`); `TryGetError` keeps its public fields to match `bytes::TryGetError`.
 - Marked every public error enum (`TryReserveError`, `ByteEditError`, `TryGetIntegerError`, `TryPutIntegerError`, `TryPutIntegerCheckedError`, `Utf8IndexError`, `Utf8EditError`, `Utf8FormatError`, `FromBytesError`, `wasm::InvalidUtf16Scalar`, `wasm::FromJsStringError`, `wasm::FromUint8ArrayError`, and `wasm::FromUint8ArrayUtf8Error`) `#[non_exhaustive]`; add a wildcard `_ => ...` arm to exhaustive `match` expressions.
-- Replaced the `proptest::{BytesStrategy, BytesMutStrategy, LocalBytesStrategy, Utf8BytesStrategy, Utf8BytesMutStrategy}` type aliases (feature `proptest`) with opaque newtype structs and corresponding `*ValueTree` shrink-tree structs implementing `proptest::strategy::Strategy` and `ValueTree`; depend on the `Strategy` / `ValueTree` traits instead of `proptest::strategy::Map`.
-- Bounded `proptest::local_bytes` and `proptest::arbitrary::Arbitrary for LocalVec<u8, S>` (feature `proptest`) on `S: SharedSize` instead of a private layout trait; generic callers can now bound on `SharedSize` (on builds without shared ownership, draw bytes with `proptest::collection::vec` and wrap via `LocalVec::try_from_rc`).
+- Replaced the `proptest::{BytesStrategy, BytesMutStrategy, LocalBytesStrategy, Utf8BytesStrategy, Utf8BytesMutStrategy}` type aliases (feature `proptest`, with `LocalBytesStrategy` / `LocalBytesValueTree` also requiring `alloc` or `std`) with opaque newtype structs and corresponding `*ValueTree` shrink-tree structs implementing `proptest::strategy::Strategy` and `ValueTree`; depend on the `Strategy` / `ValueTree` traits instead of `proptest::strategy::Map`.
+- Bounded `proptest::local_bytes` and `proptest::arbitrary::Arbitrary for LocalVec<u8, S>` (feature `proptest` with `alloc` or `std`) on `S: SharedSize` instead of a private layout trait; generic callers can now bound on `SharedSize` (with `alloc` or `std` when shared ownership is unavailable, draw bytes with `proptest::collection::vec` and wrap via `LocalVec::try_from_rc`).
 - Marked `PackedRepr` (feature `cower`) `#[doc(hidden)]`; it is an internal `cower::ToOwned::Storage` implementation detail, so use `cower::Cow<'_, T, Packed<S>>` / `cower::Cow<'_, T, PackedMut<S>>` and `into_repr` instead of naming `PackedRepr` directly.
 
 ### What is new
 
 - Added zero-inline (`typenum::U0`) counterparts for all 12 `DefaultSize`-only `From` / `TryFrom`
-  conversions: `From<&'static [T]>`, `From<&'static str>`, `From<String>`, `From<ThinVec<T>>`,
-  `From<bytes::Bytes>`, and `From<bytes::BytesMut>` for `Vec<_, U0>`; `From<&'static str>`,
-  `TryFrom<bytes::Bytes>`, and `TryFrom<bytes::BytesMut>` for `Utf8Vec<U0>`;
-  `From<VecMut<u8, U0, A>>` and `From<Utf8VecMut<U0, A>>` for `bytes::Bytes`; and
-  `From<LocalThinVec<T>>` for `LocalVec<T, U0>`.
+  conversions: unconditional `From<&'static [T]>` and `From<&'static str>` for `Vec<_, U0>` and
+  `From<&'static str>` for `Utf8Vec<U0>`; `From<LocalThinVec<T>>` for `LocalVec<T, U0>` (`alloc`
+  or `std`); and, requiring shared ownership (`alloc` or `std` with pointer-width atomics or
+  feature `extra-platforms`, matching the default-budget impls), `From<String>` and
+  `From<ThinVec<T>>` for `Vec<_, U0>`, plus with feature `bytes` and shared ownership
+  `From<bytes::Bytes>` and `From<bytes::BytesMut>` for `Vec<u8, U0>`, `TryFrom<bytes::Bytes>`
+  and `TryFrom<bytes::BytesMut>` for `Utf8Vec<U0>`, and `From<VecMut<u8, U0, A>>` and
+  `From<Utf8VecMut<U0, A>>` for `bytes::Bytes`.
 - Exported `DefaultAlloc` and `const DEFAULT_ALLOC: DefaultAlloc` at the crate root across every
   build tier: `std::alloc::Global` when `std` or `alloc` is enabled, and a zero-sized unit struct
   that refuses every allocation request in `core`-only builds.

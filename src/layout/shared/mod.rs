@@ -689,9 +689,10 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
   /// Moves the current window into a vector without cloning elements, as [`Vec::try_into_vec`] does
   /// for the default allocator.
   ///
-  /// A handle that owns its heap block alone gives the vector up with that block's own allocator, and
-  /// `alloc` is dropped. The elements of an inline or empty handle, which has no allocator, move into
-  /// one new buffer from `alloc`.
+  /// A handle that owns its heap block alone gives the vector up with the allocator that made its
+  /// memory, which after a split of the buffer is not the one [`Self::allocator`] showed, and `alloc`
+  /// is dropped. The elements of an inline or empty handle, which has no allocator, move into one new
+  /// buffer from `alloc`.
   ///
   /// # Errors
   ///
