@@ -866,7 +866,9 @@ fn a_buffer_moves_to_another_thread_with_an_allocator_that_can() {
 mod vectors {
   use super::*;
   use packvec::{Bytes, Global, VecN};
-  use support::{OwnedToken, StaticBump, Token};
+  use support::Token;
+  #[cfg(not(target_arch = "wasm32"))]
+  use support::{OwnedToken, StaticBump};
 
   /// As `Source`, for an allocator that need not be `Clone`.
   trait Maker {
