@@ -541,6 +541,19 @@ impl<S: InlineSize, A: Allocator> Utf8Vec<S, A> {
       .map_err(|error| error.map(|wrapped| wrapped.0))
   }
 
+  /// Prepares this string for sharing as [`Vec::try_share`] does, without moving its bytes.
+  /// After success, clones, slices and splits of this string and the resulting strings
+  /// allocate nothing.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`AllocError`](crate::AllocError) if the allocator refuses the shared block,
+  /// leaving the string and the address of its bytes unchanged.
+  #[inline]
+  pub fn try_share(&mut self) -> Result<(), crate::AllocError> {
+    self.inner.try_share()
+  }
+
   /// Borrows the allocator in this handle's heap block, as [`Vec::allocator`] does. `None` for an
   /// inline, static or empty handle, which has no block.
   #[inline]

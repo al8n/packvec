@@ -531,10 +531,67 @@ impl<T, A: Allocator> Vec<T, crate::DefaultSize, A> {
 }
 
 impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
+  /// Prepares this handle for sharing without moving its elements or making a second handle.
+  ///
+  /// After success, cloning, slicing or splitting this handle or any of the resulting
+  /// handles needs no further allocation. Calling this method again also allocates nothing.
+  ///
+  /// An exact-capacity vector can defer its shared header until the first such operation.
+  /// This method asks its allocator for that header now. A direct `Arc` window also needs a
+  /// block if a subrange could hide more elements at either end than the handle can record.
+  /// In all other cases, including inline and static storage, this does nothing.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`AllocError`](crate::AllocError) if the allocator refuses the block. The handle
+  /// is unchanged, including the address of its elements, and the call can be retried.
+  ///
+  /// ```
+  /// # #[cfg(packvec_atomic)]
+  /// # fn example() -> Result<(), packvec::AllocError> {
+  /// let mut bytes = packvec::Bytes::from(vec![1, 2, 3]);
+  /// bytes.try_share()?;
+  /// let tail = bytes.split_off(1);
+  /// assert_eq!(tail.as_slice(), &[2, 3]);
+  /// # Ok(())
+  /// # }
+  /// # #[cfg(packvec_atomic)]
+  /// # example().unwrap();
+  /// ```
+  pub fn try_share(&mut self) -> Result<(), crate::AllocError> {
+    #[cfg(packvec_atomic)]
+    if self.layout.is_two_word_vec() {
+      return self.layout.try_share_two_word::<A>();
+    } else if self.layout.uses_external_owner() {
+      let len = self.layout.external_len();
+      let prefix = self.layout.external_prefix_mut();
+      let owner = prefix.owner;
+      if vector::raw(owner) {
+        let parts = vector::Parts::of_raw(owner, prefix.data, len);
+        // SAFETY: The raw marker identifies a sole owner over a zero-sized allocator. The
+        // window and its hidden ends describe the whole vector. Exclusive access lets us
+        // replace its word with the single-reference header as soon as allocation succeeds.
+        let header = unsafe { vector::try_raw_header::<T, A>(parts, 1) }?;
+        prefix.owner = header.as_ptr().cast();
+      } else if arc::is_arc(owner) && arc::narrow(owner, len, len).is_none() {
+        // Each end can hide at most the whole remaining window. Check both extremes at once.
+        // SAFETY: The direct Arc pins the original slice until a managed copy holds a reference.
+        // On refusal the temporary reference drops with the error and the direct one stays here.
+        unsafe {
+          prefix.owner = arc::try_managed_copy::<T, A>(owner, prefix.data, len)
+            .map_err(|_| crate::AllocError)?;
+          arc::release::<T>(owner, prefix.data, len);
+        }
+      }
+    }
+    Ok(())
+  }
+
   /// Borrows the allocator in this handle's heap block.
   ///
   /// `None` means that the handle has no block, and so belongs to no allocator: its elements are
-  /// inline or static, or it is empty. An `Arc` that was adopted is std's block, and `None` as well.
+  /// inline or static, or it is empty. A direct `Arc` also gives `None`. A window that needs a
+  /// separate block for its `Arc` metadata gives that block's allocator.
   /// So this is no source for the allocator that `try_into_mut_in` asks for, which is needed
   /// exactly where there is none here.
   pub fn allocator(&self) -> Option<&A> {
@@ -946,7 +1003,8 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
   /// The vector's allocator goes into the handle's heap block, and is dropped where there is none.
   /// Where the allocator has no size and no destructor, as the default one, a vector of exact
   /// capacity is kept without a block. **Its first clone, slice or split then allocates one, and
-  /// refused memory ends the process there.** Leaving at least [`Self::SHARED_HEADER_SPARE`]
+  /// refused memory ends the process there.** [`Self::try_share`] requests it fallibly beforehand.
+  /// Leaving at least [`Self::SHARED_HEADER_SPARE`]
   /// elements of spare capacity avoids that, and so does [`Self::copy_from_slice_in`]. With any
   /// other allocator the block is made here, in the spare capacity where it fits.
   ///
@@ -1058,7 +1116,8 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
   /// The vector's allocator goes into the handle's heap block, and is dropped where there is none.
   /// Where the allocator has no size and no destructor, as the default one, a vector of exact
   /// capacity is kept without a block. **Its first clone, slice or split then allocates one, and
-  /// refused memory ends the process there.** Leaving at least [`Self::SHARED_HEADER_SPARE`]
+  /// refused memory ends the process there.** [`Self::try_share`] requests it fallibly beforehand.
+  /// Leaving at least [`Self::SHARED_HEADER_SPARE`]
   /// elements of spare capacity avoids that, and so does [`Self::copy_from_slice_in`]. With any
   /// other allocator the block is made here, in the spare capacity where it fits.
   ///
