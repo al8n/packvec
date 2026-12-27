@@ -48,6 +48,8 @@ requires `alloc` or `std`. Update bare generic calls to name the alias or budget
 
 ### What is new
 
+- `Vec`, `Utf8Vec` and `LocalVec` have `try_share(&mut self)`. It prepares the handle for
+  allocation-free sharing or returns `AllocError` with the handle unchanged.
 - Added zero-inline (`typenum::U0`) counterparts for all 12 `DefaultSize`-only `From` / `TryFrom`
   conversions: unconditional `From<&'static [T]>` and `From<&'static str>` for `Vec<_, U0>` and
   `From<&'static str>` for `Utf8Vec<U0>`; `From<LocalThinVec<T>>` for `LocalVec<T, U0>` (`alloc`

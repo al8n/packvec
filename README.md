@@ -349,7 +349,9 @@ What to know with an allocator of your own:
 - Freezing a short buffer, whose elements are inline, drops the arena that the buffer owns.
 - `Vec::try_from_vec` keeps an exact-capacity vector without a block if its allocator has no size and
   no destructor. Its first clone, slice or split allocates one, and ends the process if that is
-  refused. A handle that `copy_from_slice_in` or `from_owner_in` made has its block already, and so has
+  refused. Call `try_share()` first to get an `AllocError` on refusal and keep the handle unchanged.
+  After success, the handle and its clones, slices and splits need no further block.
+  A handle that `copy_from_slice_in` or `from_owner_in` made has its block already, and so has
   one of three words or more that a buffer froze into.
 - Splitting a buffer clones its allocator. The memory that the halves share stays with the original.
 - An immutable handle over an allocator that is not both `Send` and `Sync` stays on its thread, and
@@ -376,6 +378,7 @@ What happens when memory is refused is in the return type of a `try_*` method:
 
 | It returns | When memory is refused |
 | --- | --- |
+| `AllocError`, as `try_share` does on `Vec`, `Utf8Vec` and `LocalVec` | the handle keeps its contents and their address |
 | `TryReserveError`, `ByteEditError`, `Utf8EditError`, `Utf8FormatError` or `ByteOwnerError`, as the `try_*_in` constructors do that copy or make room, `try_reserve`, and the `try_*` methods that add elements | the error says `AllocError` |
 | `ConversionError`, as the conversions do that work for every allocator, such as `try_from_vec`, `try_freeze` and `try_into_mut_in` | the value comes back as it was, in an error of the kind `AllocError` |
 | any other error, as `try_split_off` and `try_split_to` of a buffer do, `try_copy_from_slice` of a `Vec`, the plain conversions of the default allocator, and the `try_*` methods of `BufMut` | the process ends, as in `std`, and as in every method without `try_` |
