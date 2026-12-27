@@ -311,3 +311,75 @@ fn a_refused_arbitrary_returns_error() {
   assert_eq!(ARMED.replace(None), None, "nothing was refused");
   assert_eq!(err, arbitrary::Error::IncorrectFormat);
 }
+
+#[test]
+fn a_refused_try_to_default_bytes_returns_alloc_error() {
+  use packvec::{Bytes, BytesN, Vec as PackVec, typenum::U136};
+
+  let long = [0xABu8; 96];
+  let mid_len = Bytes::INLINE_CAPACITY + 16;
+
+  // 1. Default-allocator wide inline handle (inline in `U136`, longer than `Bytes::INLINE_CAPACITY`):
+  //    copies through `DEFAULT_ALLOC`, so a refused allocation returns `AllocError`.
+  let default_wide_inline = PackVec::<u8, U136>::try_inline_from_slice(&long[..mid_len]).unwrap();
+  assert_eq!(
+    default_wide_inline
+      .try_to_default_bytes()
+      .unwrap()
+      .as_slice(),
+    &long[..mid_len]
+  );
+  ARMED.set(Some(0));
+  let err = default_wide_inline.try_to_default_bytes().unwrap_err();
+  assert_eq!(ARMED.replace(None), None, "nothing was refused");
+  assert_eq!(err, TryReserveError::AllocError);
+
+  // 2. Non-default allocator (`&Global`) heap handle: must copy via `DEFAULT_ALLOC`, so a refused
+  //    allocation returns `AllocError` while the original handle remains intact.
+  let foreign_heap = Bytes::copy_from_slice_in(&long, &packvec::Global);
+  assert_eq!(
+    foreign_heap.try_to_default_bytes().unwrap().as_slice(),
+    &long
+  );
+  ARMED.set(Some(0));
+  let err = foreign_heap.try_to_default_bytes().unwrap_err();
+  assert_eq!(ARMED.replace(None), None, "nothing was refused");
+  assert_eq!(err, TryReserveError::AllocError);
+  assert_eq!(foreign_heap.as_slice(), &long);
+
+  // 3. Non-default allocator wide inline handle: refused copy returns `AllocError`.
+  let foreign_wide_inline =
+    BytesN::<136, _>::try_copy_from_slice_in(&long[..mid_len], &packvec::Global).unwrap();
+  assert_eq!(
+    foreign_wide_inline
+      .try_to_default_bytes()
+      .unwrap()
+      .as_slice(),
+    &long[..mid_len]
+  );
+  ARMED.set(Some(0));
+  let err = foreign_wide_inline.try_to_default_bytes().unwrap_err();
+  assert_eq!(ARMED.replace(None), None, "nothing was refused");
+  assert_eq!(err, TryReserveError::AllocError);
+
+  // 4. Default-allocator already-shared heap handles and static handles allocate nothing even when
+  //    the next global allocation is armed to fail.
+  let shared = Bytes::copy_from_slice_in(&long, packvec::Global);
+  ARMED.set(Some(0));
+  let shared_out = shared.try_to_default_bytes().unwrap();
+  assert_eq!(ARMED.replace(None), Some(0), "unexpected allocation");
+  assert!(ptr::eq(shared_out.as_ptr(), shared.as_ptr()));
+
+  let promoted = Bytes::copy_from_slice(&long);
+  let _keep_shared = promoted.clone();
+  ARMED.set(Some(0));
+  let promoted_out = promoted.try_to_default_bytes().unwrap();
+  assert_eq!(ARMED.replace(None), Some(0), "unexpected allocation");
+  assert!(ptr::eq(promoted_out.as_ptr(), promoted.as_ptr()));
+
+  let static_handle = Bytes::from_static_in(TEXT, &packvec::Global);
+  ARMED.set(Some(0));
+  let static_out = static_handle.try_to_default_bytes().unwrap();
+  assert_eq!(ARMED.replace(None), Some(0), "unexpected allocation");
+  assert!(ptr::eq(static_out.as_ptr(), static_handle.as_ptr()));
+}

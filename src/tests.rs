@@ -525,6 +525,6 @@ fn to_default_bytes_works_in_core_only_for_static_and_inline_handles() {
   if cfg!(packvec_atomic) {
     assert_eq!(res.unwrap().as_slice(), &PAYLOAD[..over]);
   } else {
-    assert!(matches!(res, Err(crate::TryCopyToBytesError::Capacity(_))));
+    assert!(matches!(res, Err(crate::TryReserveError::Bounded(_))));
   }
 }

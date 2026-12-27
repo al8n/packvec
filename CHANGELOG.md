@@ -45,6 +45,7 @@ requires `alloc` or `std`. Update bare generic calls to name the alias or budget
 - Replaced the `proptest::{BytesStrategy, BytesMutStrategy, LocalBytesStrategy, Utf8BytesStrategy, Utf8BytesMutStrategy}` type aliases (feature `proptest`, with `LocalBytesStrategy` / `LocalBytesValueTree` also requiring `alloc` or `std`) with opaque newtype structs and corresponding `*ValueTree` shrink-tree structs implementing `proptest::strategy::Strategy` and `ValueTree`; depend on the `Strategy` / `ValueTree` traits instead of `proptest::strategy::Map`.
 - Bounded `proptest::local_bytes` and `proptest::arbitrary::Arbitrary for LocalVec<u8, S>` (feature `proptest` with `alloc` or `std`) on `S: SharedSize` instead of a private layout trait; generic callers can now bound on `SharedSize` (with `alloc` or `std` when shared ownership is unavailable, draw bytes with `proptest::collection::vec` and wrap via `LocalVec::try_from_rc`).
 - Marked `PackedRepr` (feature `cower`) `#[doc(hidden)]`; it is an internal `cower::ToOwned::Storage` implementation detail, so use `cower::Cow<'_, T, Packed<S>>` / `cower::Cow<'_, T, PackedMut<S>>` and `into_repr` instead of naming `PackedRepr` directly.
+- Changed `Vec::try_to_default_bytes` to return `Result<Bytes, TryReserveError>` instead of `Result<Bytes, TryCopyToBytesError>`, reporting `TryReserveError::AllocError` on refused copy allocations; match `TryReserveError::Bounded` / `CapacityOverflow` / `AllocError` instead of `TryCopyToBytesError::Capacity`.
 
 ### What is new
 
