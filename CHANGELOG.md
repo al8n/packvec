@@ -9,6 +9,8 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+## 0.2.1 (2026-12-28)
+
 ### What is new
 
 - Exported `DefaultAlloc` and `const DEFAULT_ALLOC: DefaultAlloc` at the crate root across every
@@ -21,6 +23,9 @@ request, and `release.yml` publishes the released section as the GitHub Release 
   `Utf8Vec::try_from_shared_bytes_mut` for every `SharedSize` budget (`U0` included), adopting
   `bytes::Bytes` and `bytes::BytesMut` without copying while preserving zero-copy round-trips back
   to `bytes::Bytes`.
+- Added `to_default_bytes` and `try_to_default_bytes` on `Vec<u8, S, A>`: the same bytes as a `Bytes`
+  of the default allocator. A custom allocator is never asked for memory, and with the default one a
+  static slice or a heap block is shared and not copied.
 
 ### What is fixed
 
