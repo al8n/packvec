@@ -527,3 +527,202 @@ fn an_arenas_handle_becomes_a_bytes_and_goes_to_another_thread() {
   assert_eq!(&short[..], b"short");
   book.check();
 }
+
+// ---- `to_default_bytes` / `try_to_default_bytes` ----
+
+#[test]
+fn to_default_bytes_never_asks_custom_allocator_and_shares_default_and_static() {
+  use packvec::{
+    Bytes, BytesMutN, TryCopyToBytesError, Vec as PackVec,
+    typenum::{U0, U136},
+  };
+  use support::TlsBump;
+
+  // Static storage is shared without copying over every allocator (including non-'static `&Bump`
+  // and ZST `TlsBump`) and across non-default budgets.
+  {
+    let arena = Bump::new();
+    let reqs_before = arena.requests();
+    let mut s_def = Bytes::from_static_in(&DATA[..200], &arena);
+    s_def.advance(10);
+    s_def.truncate(120);
+    let out_def = s_def.to_default_bytes();
+    let out_def_try = s_def.try_to_default_bytes().unwrap();
+    assert_eq!(out_def.as_slice(), &DATA[10..130]);
+    assert_eq!(out_def_try.as_slice(), &DATA[10..130]);
+    assert!(core::ptr::eq(out_def.as_ptr(), s_def.as_ptr()));
+    assert!(core::ptr::eq(out_def_try.as_ptr(), s_def.as_ptr()));
+    assert_eq!(arena.requests(), reqs_before);
+
+    // Non-default budgets (`U0`, `U136`) over non-'static `&Bump` share static storage too.
+    let s_u0 = PackVec::<u8, U0, &Bump>::try_from_static_in(&DATA[..200], &arena).unwrap();
+    let out_u0 = s_u0.to_default_bytes();
+    assert!(core::ptr::eq(out_u0.as_ptr(), s_u0.as_ptr()));
+
+    let s_wide = PackVec::<u8, U136, &Bump>::try_from_static_in(&DATA[..200], &arena).unwrap();
+    let out_wide = s_wide.to_default_bytes();
+    assert!(core::ptr::eq(out_wide.as_ptr(), s_wide.as_ptr()));
+
+    // Static over ZST `TlsBump` and over `Global` shares without allocating.
+    let tls_before = TlsBump::requests();
+    let s_tls = Bytes::from_static_in(&DATA[..200], TlsBump::new());
+    let out_tls = s_tls.to_default_bytes();
+    assert!(core::ptr::eq(out_tls.as_ptr(), s_tls.as_ptr()));
+    assert_eq!(TlsBump::requests(), tls_before);
+
+    let s_global = Bytes::from_static(&DATA[..200]);
+    let out_global = s_global.to_default_bytes();
+    assert!(core::ptr::eq(out_global.as_ptr(), s_global.as_ptr()));
+
+    // Returned `Bytes` outlives `&arena`.
+    drop((s_def, s_u0, s_wide));
+    drop(arena);
+    assert_eq!(out_def.as_slice(), &DATA[10..130]);
+    assert_eq!(out_u0.as_slice(), &DATA[..200]);
+    assert_eq!(out_wide.as_slice(), &DATA[..200]);
+  }
+
+  // Inline handles over any allocator copy without asking `A`.
+  {
+    let arena = Bump::new();
+    let reqs_before = arena.requests();
+    let short = BytesMut::try_copy_from_slice_in(b"hello", &arena)
+      .unwrap()
+      .try_freeze()
+      .unwrap();
+    assert_eq!(short.to_default_bytes().as_slice(), b"hello");
+    assert_eq!(short.try_to_default_bytes().unwrap().as_slice(), b"hello");
+    assert_eq!(arena.requests(), reqs_before);
+
+    // Non-default wider budget (`U136`) with an inline payload longer than `Bytes::INLINE_CAPACITY`:
+    // succeeds with shared ownership, and returns `Capacity` without shared ownership.
+    let mid_len = Bytes::INLINE_CAPACITY + 16;
+    let wide_inline = BytesMutN::<136, _>::try_copy_from_slice_in(&DATA[..mid_len], &arena)
+      .expect("fits inline in 136-byte handle")
+      .try_freeze()
+      .unwrap();
+    assert_eq!(arena.requests(), reqs_before);
+    let res = wide_inline.try_to_default_bytes();
+    if cfg!(packvec_atomic) {
+      let out = res.unwrap();
+      assert_eq!(out.as_slice(), &DATA[..mid_len]);
+      assert_eq!(wide_inline.to_default_bytes().as_slice(), &DATA[..mid_len]);
+    } else {
+      assert!(matches!(res, Err(TryCopyToBytesError::Capacity(_))));
+      let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = wide_inline.to_default_bytes();
+      }));
+      assert!(caught.is_err());
+    }
+    assert_eq!(arena.requests(), reqs_before);
+  }
+
+  #[cfg(packvec_atomic)]
+  {
+    use packvec::{BytesN, Global, VecN};
+    use support::StaticBump;
+    // Exact-capacity adopted `Vec` in a zero-sized, drop-free custom allocator (`TlsBump` and
+    // `StaticBump`): `to_default_bytes` / `try_to_default_bytes` must NOT clone or promote through
+    // `A` (0 requests to `A`) and must produce an independent copy in `Global`.
+    assert_eq!(size_of::<TlsBump>(), 0);
+    assert!(!core::mem::needs_drop::<TlsBump>());
+    assert_eq!(size_of::<StaticBump>(), 0);
+    assert!(!core::mem::needs_drop::<StaticBump>());
+
+    let mut raw_tls = std::vec::Vec::new_in(TlsBump::new());
+    raw_tls.try_reserve_exact(64).unwrap();
+    raw_tls.extend_from_slice(&DATA[..64]);
+    let adopted_tls = Bytes::<TlsBump>::from(raw_tls);
+    let tls_reqs = TlsBump::requests();
+    let copied_tls = adopted_tls.to_default_bytes();
+    let copied_tls_try = adopted_tls.try_to_default_bytes().unwrap();
+    assert_eq!(TlsBump::requests(), tls_reqs);
+    assert_eq!(copied_tls.as_slice(), &DATA[..64]);
+    assert_eq!(copied_tls_try.as_slice(), &DATA[..64]);
+    assert!(!core::ptr::eq(copied_tls.as_ptr(), adopted_tls.as_ptr()));
+    assert!(adopted_tls.is_unique());
+    drop(adopted_tls);
+
+    // Same for non-default budgets (`U0`, two-word `2 * WORD`, `U136`) over `StaticBump`.
+    let mut raw_u0 = std::vec::Vec::new_in(StaticBump);
+    raw_u0.try_reserve_exact(64).unwrap();
+    raw_u0.extend_from_slice(&DATA[..64]);
+    let adopted_u0 = PackVec::<u8, U0, StaticBump>::from(raw_u0);
+    let static_reqs = StaticBump::requests();
+    let out_u0 = adopted_u0.to_default_bytes();
+    assert_eq!(StaticBump::requests(), static_reqs);
+    assert_eq!(out_u0.as_slice(), &DATA[..64]);
+    assert!(!core::ptr::eq(out_u0.as_ptr(), adopted_u0.as_ptr()));
+    drop(adopted_u0);
+
+    let mut raw_2w = std::vec::Vec::new_in(StaticBump);
+    raw_2w.try_reserve_exact(64).unwrap();
+    raw_2w.extend_from_slice(&DATA[..64]);
+    let adopted_2w =
+      VecN::<u8, { 2 * size_of::<usize>() }, StaticBump>::try_from_shared_vec(raw_2w).unwrap();
+    let static_reqs = StaticBump::requests();
+    let out_2w = adopted_2w.to_default_bytes();
+    assert_eq!(StaticBump::requests(), static_reqs);
+    assert_eq!(out_2w.as_slice(), &DATA[..64]);
+    assert!(!core::ptr::eq(out_2w.as_ptr(), adopted_2w.as_ptr()));
+    drop(adopted_2w);
+
+    // Non-'static borrowed `&Bump` heap handle: 0 extra requests to `&arena`, copy outlives arena.
+    let out_from_arena = {
+      let arena = Bump::new();
+      let mut h = Bytes::copy_from_slice_in(&DATA[..200], &arena);
+      h.advance(15);
+      h.truncate(100);
+      let before = arena.requests();
+      let out = h.to_default_bytes();
+      assert_eq!(arena.requests(), before);
+      assert!(!core::ptr::eq(out.as_ptr(), h.as_ptr()));
+      out
+    };
+    assert_eq!(out_from_arena.as_slice(), &DATA[15..115]);
+
+    // Refusing stateful `Ledger`: 0 requests to `Book`, succeeds cleanly.
+    let book = Book::new();
+    let h_ledger = Bytes::copy_from_slice_in(&DATA[..128], book.ledger());
+    let before = book.requests();
+    book.refuse(Some(0));
+    let out_ledger = h_ledger.to_default_bytes();
+    assert_eq!(book.requests(), before);
+    assert_eq!(out_ledger.as_slice(), &DATA[..128]);
+    assert!(!core::ptr::eq(out_ledger.as_ptr(), h_ledger.as_ptr()));
+    drop(h_ledger);
+    book.check();
+
+    // Default allocator (`Global`): shares heap storage without copying across default and
+    // non-default budgets (`U0`, two-word, `DefaultSize`, `U136`).
+    let mut g_def = Bytes::copy_from_slice(&DATA[..200]);
+    g_def.advance(12);
+    g_def.truncate(96);
+    let g_def_out = g_def.to_default_bytes();
+    assert_eq!(g_def_out.as_slice(), &DATA[12..108]);
+    assert!(core::ptr::eq(g_def_out.as_ptr(), g_def.as_ptr()));
+
+    let g_u0 = PackVec::<u8, U0, Global>::from(DATA[..128].to_vec());
+    let g_u0_out = g_u0.to_default_bytes();
+    assert_eq!(g_u0_out.as_slice(), &DATA[..128]);
+    assert!(core::ptr::eq(g_u0_out.as_ptr(), g_u0.as_ptr()));
+
+    let g_2w =
+      VecN::<u8, { 2 * size_of::<usize>() }>::try_from_shared_vec(DATA[..128].to_vec()).unwrap();
+    let g_2w_out = g_2w.to_default_bytes();
+    assert_eq!(g_2w_out.as_slice(), &DATA[..128]);
+    assert!(core::ptr::eq(g_2w_out.as_ptr(), g_2w.as_ptr()));
+
+    let g_wide = BytesN::<136>::copy_from_slice(&DATA[..200]);
+    let g_wide_out = g_wide.to_default_bytes();
+    assert_eq!(g_wide_out.as_slice(), &DATA[..200]);
+    assert!(core::ptr::eq(g_wide_out.as_ptr(), g_wide.as_ptr()));
+
+    // `&Global` is NOT `Global`: must copy without asking `&Global`.
+    let mut ref_g = Bytes::copy_from_slice_in(&DATA[..128], &Global);
+    ref_g.advance(4);
+    let ref_g_out = ref_g.to_default_bytes();
+    assert_eq!(ref_g_out.as_slice(), &DATA[4..128]);
+    assert!(!core::ptr::eq(ref_g_out.as_ptr(), ref_g.as_ptr()));
+  }
+}

@@ -64,11 +64,13 @@ jobs:
           - powerpc64-unknown-linux-gnu
           - s390x-unknown-linux-gnu
           - riscv64gc-unknown-linux-gnu
-        # Each target is two cells, one per `cargo miri test` invocation in `ci/miri_tb.sh`: the
-        # all-features pass and the no-default-features pass, about half of the work each. As one
-        # cell, Tree Borrows on powerpc64 and s390x was cancelled at GitHub's 360-minute job ceiling.
+        # Each target is three cells in `ci/miri_tb.sh`: `all-features` split between `tests/buf.rs`
+        # (about three fifths of that pass) and the rest (`--lib`, every other integration test from
+        # `cargo metadata`, and `--doc`), plus `no-default-features`. Together in one cell,
+        # `all-features` under Tree Borrows reached GitHub's 360-minute job ceiling.
         pass:
-          - all-features
+          - all-features-buf
+          - all-features-rest
           - no-default-features
     runs-on: ubuntu-latest
     steps:

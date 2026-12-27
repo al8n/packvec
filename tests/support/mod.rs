@@ -207,6 +207,10 @@ impl Bump {
   pub fn live_blocks(&self) -> usize {
     self.live.get()
   }
+
+  pub fn requests(&self) -> usize {
+    self.served.get()
+  }
 }
 
 impl Drop for Bump {
@@ -320,6 +324,10 @@ pub struct StaticBump;
 impl StaticBump {
   pub fn live_blocks() -> usize {
     SHARED_ARENA.lock().unwrap().live_blocks()
+  }
+
+  pub fn requests() -> usize {
+    SHARED_ARENA.lock().unwrap().requests()
   }
 }
 
