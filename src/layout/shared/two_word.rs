@@ -958,8 +958,9 @@ mod tests {
     );
   }
 
-  // The memory comes zeroed from the system, and the test touches a few pages of it. Miri would fill it.
-  #[cfg(all(target_pointer_width = "64", not(miri)))]
+  // The memory comes zeroed from the system, and the test touches a few pages of it. Miri would
+  // fill it, and ThreadSanitizer's shadow memory for it exhausts a runner.
+  #[cfg(all(target_pointer_width = "64", not(miri), not(packvec_tsan)))]
   #[test]
   fn two_word_length_boundary_at_two_gibibytes() {
     let whole = |values: &StdVec<u8>| (values.as_ptr(), values.len(), values.capacity());

@@ -868,8 +868,8 @@ mod tests {
 
   // On 32-bit targets both geometry fields can overflow in a 32 KiB std::vec::Vec, and on 64-bit
   // targets in one of two GiB. That memory comes zeroed from the system, and the test touches a few
-  // pages of it. Miri would fill it.
-  #[cfg(any(target_pointer_width = "32", not(miri)))]
+  // pages of it. Miri would fill it, and ThreadSanitizer's shadow memory for it exhausts a runner.
+  #[cfg(any(target_pointer_width = "32", all(not(miri), not(packvec_tsan))))]
   #[test]
   fn an_unrepresentable_count_preserves_the_original_allocation() {
     for trim_front in [false, true] {
