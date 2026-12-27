@@ -3,14 +3,15 @@ set -euo pipefail
 
 # Miri under Tree Borrows, on one target.
 #
-# This script and `ci/miri_sb.sh` are deliberate near-duplicates: they differ in `MIRIFLAGS` and in
-# nothing else, and are two files so that each workflow runs exactly one aliasing model.
+# `ci/miri_sb.sh` is the Stacked Borrows counterpart. Tree Borrows splits `all-features` into
+# `all-features-buf` (`tests/buf.rs`) and `all-features-rest` (`--lib`, every other integration
+# test target read from `cargo metadata`, and `--doc`), because together they reached GitHub's
+# 360-minute job ceiling.
 #
 # Usage: ci/miri_tb.sh <TARGET> <PASS>
 #
-# PASS is one of the two `cargo miri test` invocations below, run alone. The workflow runs each as
-# its own matrix cell, so that a target's Miri time is two jobs of about half, and not one job near
-# GitHub's 360-minute ceiling.
+# PASS is `all-features-buf`, `all-features-rest` or `no-default-features`, each run as its own
+# matrix cell in `.github/workflows/miri-tb.yml`.
 
 if [ -z "${1:-}" ]; then
   echo "Error: TARGET is not provided" >&2
@@ -20,9 +21,9 @@ fi
 TARGET="$1"
 
 case "${2:-}" in
-  all-features | no-default-features) PASS="$2" ;;
+  all-features-buf | all-features-rest | no-default-features) PASS="$2" ;;
   *)
-    echo "Error: PASS is not all-features or no-default-features" >&2
+    echo "Error: PASS is not all-features-buf, all-features-rest or no-default-features" >&2
     exit 1
     ;;
 esac
@@ -57,26 +58,45 @@ cargo miri setup
 # so the tests keep `serde_json`'s reader, which calls it, out of Miri.
 export MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-disable-isolation -Zmiri-symbolic-alignment-check -Zmiri-tree-borrows"
 
-# Two passes, each its own matrix cell, the two ends of the feature range: everything on, then
-# nothing on. The second is the core tier, where code gated on `not(feature = "std")` lives and
-# `--all-features` never compiles it. Add a pass for any feature that gates `unsafe` code these two
-# do not cover together.
+# Three passes, each its own matrix cell, covering the two ends of the feature range: everything on
+# (split into `tests/buf.rs` and the remaining unit, integration and doc targets), then nothing on.
+# The last is the core tier, where code gated on `not(feature = "std")` lives and `--all-features`
+# never compiles it. Add a pass for any feature that gates `unsafe` code these do not cover
+# together.
 #
 # No `--all-targets`: it would interpret the criterion benches, which are measurement code and not
-# code under test. The default selection runs the unit tests, the integration tests and the
-# doctests, and only builds the examples.
+# code under test. `all-features-rest` reads every non-`buf` integration test target from
+# `cargo metadata` so a new test file cannot fall between the two `all-features` cells, and runs
+# `--doc` in its own invocation because Cargo forbids combining `--doc` with `--lib` or `--test`.
 #
 # `pyo3` links and calls CPython FFI, which Miri cannot interpret or cross-link across targets, so
-# the all-features pass is every feature but `pyo3`.
+# the all-features passes enable every feature but `pyo3`.
 case "$PASS" in
-  all-features)
+  all-features-buf)
     features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "pyo3"] | join(",")')
-    cargo miri test --target "$TARGET" --no-default-features --features "$features"
+    cargo miri test --target "$TARGET" --no-default-features --features "$features" --test buf
+    ;;
+  all-features-rest)
+    metadata=$(cargo metadata --no-deps --format-version 1)
+    features=$(jq -r '.packages[0].features | keys - ["default", "pyo3"] | join(",")' <<<"$metadata")
+    rest_targets=$(jq -r '[.packages[0].targets[] | select(any(.kind[]; . == "test") and .name != "buf") | .name] | sort[]' <<<"$metadata")
+    test_args=()
+    while IFS= read -r name; do
+      if [ -n "$name" ]; then
+        test_args+=(--test "$name")
+      fi
+    done <<<"$rest_targets"
+    if [ "${#test_args[@]}" -eq 0 ]; then
+      echo "Error: cargo metadata returned no integration test targets other than buf" >&2
+      exit 1
+    fi
+    cargo miri test --target "$TARGET" --no-default-features --features "$features" --lib "${test_args[@]}"
+    cargo miri test --target "$TARGET" --no-default-features --features "$features" --doc
     ;;
   no-default-features)
     cargo miri test --target "$TARGET" --no-default-features
     # The `bytes` interop without shared ownership: the paths for that build, which the
-    # all-features pass never compiles.
+    # all-features passes never compile.
     cargo miri test --target "$TARGET" --no-default-features --features bytes --test bytes_interop
     ;;
 esac
