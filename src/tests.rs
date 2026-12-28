@@ -430,6 +430,11 @@ fn copies_preserve_pointer_fields_and_uninitialized_padding() {
 }
 
 #[test]
+#[allow(
+  clippy::declare_interior_mutable_const,
+  clippy::borrow_interior_mutable_const,
+  reason = "an empty handle as a constant is what this test is about, and each use may be a copy"
+)]
 fn zero_budget_empty_matches_new_and_is_const_for_every_type() {
   #[repr(align(128))]
   struct OverAligned {
