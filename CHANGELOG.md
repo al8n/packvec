@@ -9,6 +9,8 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+## 0.3.0 (2026-12-29)
+
 ### What breaks
 
 Adding zero-inline (`U0`) `From` and `TryFrom` conversions beside the default-budget ones makes
@@ -51,6 +53,7 @@ requires `alloc` or `std`. Update bare generic calls to name the alias or budget
 
 - `Vec`, `Utf8Vec` and `LocalVec` have `try_share(&mut self)`. It prepares the handle for
   allocation-free sharing or returns `AllocError` with the handle unchanged.
+- `try_to_default_bytes` reports the refusal of a shared block that an adopted vector still needs.
 - Added zero-inline (`typenum::U0`) counterparts for all 12 `DefaultSize`-only `From` / `TryFrom`
   conversions: unconditional `From<&'static [T]>` and `From<&'static str>` for `Vec<_, U0>` and
   `From<&'static str>` for `Utf8Vec<U0>`; `From<LocalThinVec<T>>` for `LocalVec<T, U0>` (`alloc`

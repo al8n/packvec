@@ -44,7 +44,7 @@ tokens, keys, field names, protocol headers — and allocation pressure matters.
 
 ```toml
 [dependencies]
-packvec = "0.2"
+packvec = "0.3"
 ```
 
 ## Quick start
