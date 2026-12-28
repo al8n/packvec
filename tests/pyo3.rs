@@ -173,7 +173,7 @@ fn direct_bytes_and_bytearray_conversions() {
 fn rust_wrapper_types_and_from_py_object_api() {
   with_py(|py| {
     // PyBytes
-    let mut wb = PySharedBytes::from(Bytes::copy_from_slice(b"abcdef"));
+    let mut wb = PySharedBytes::from(Bytes::try_copy_from_slice(b"abcdef").unwrap());
     assert_eq!(wb.as_slice(), b"abcdef");
     assert_eq!(AsRef::<[u8]>::as_ref(&wb), b"abcdef");
     assert_eq!(AsRef::<Bytes>::as_ref(&wb).as_slice(), b"abcdef");
@@ -205,7 +205,7 @@ fn rust_wrapper_types_and_from_py_object_api() {
     assert_eq!(BytesMut::from(PyBytesMut::default()).as_slice(), b"");
 
     // PyUtf8Bytes
-    let mut wu = PySharedUtf8Bytes::from(Utf8Bytes::copy_from_str("rust-py"));
+    let mut wu = PySharedUtf8Bytes::from(Utf8Bytes::try_copy_from_str("rust-py").unwrap());
     assert_eq!(wu.as_str(), "rust-py");
     assert_eq!(wu.as_bytes(), b"rust-py");
     assert_eq!(AsRef::<str>::as_ref(&wu), "rust-py");
@@ -722,7 +722,7 @@ fn pep3118_buffer_protocol_zero_copy_and_mutation_safety() {
     // Inline `Bytes` and `Utf8Bytes` buffer protocol + mutation/drop safety while view is open
     let py_b = Py::new(
       py,
-      PySharedBytes::new(Bytes::copy_from_slice(b"inline-view")),
+      PySharedBytes::new(Bytes::try_copy_from_slice(b"inline-view").unwrap()),
     )
     .unwrap();
     let buf = PyBuffer::<u8>::get(py_b.bind(py)).unwrap();
@@ -739,7 +739,11 @@ fn pep3118_buffer_protocol_zero_copy_and_mutation_safety() {
     drop(buf);
 
     // Writable buffer request (`PyBUF_WRITABLE`) must fail with BufferError without leaking
-    let ro_obj = Py::new(py, PySharedBytes::new(Bytes::copy_from_slice(b"readonly"))).unwrap();
+    let ro_obj = Py::new(
+      py,
+      PySharedBytes::new(Bytes::try_copy_from_slice(b"readonly").unwrap()),
+    )
+    .unwrap();
     let mut raw_view = ffi::Py_buffer::new();
     // SAFETY: `ro_obj` is a valid Python object and `raw_view` is stack-allocated for GetBuffer.
     let rc =
@@ -828,9 +832,12 @@ fn failed_buffer_requests_leave_view_obj_null() {
     // A failing `bf_getbuffer` must leave `view->obj` null, and a consumer's `Py_buffer` may hold
     // anything there before the call. Each view starts with a non-null `obj`, which a slot that
     // did not clear it would leave behind.
-    let shared = Py::new(py, PySharedBytes::new(Bytes::copy_from_slice(b"read-only")))
-      .unwrap()
-      .into_any();
+    let shared = Py::new(
+      py,
+      PySharedBytes::new(Bytes::try_copy_from_slice(b"read-only").unwrap()),
+    )
+    .unwrap()
+    .into_any();
     let utf8 = Py::new(py, PySharedUtf8Bytes::new(Utf8Bytes::from("read-only")))
       .unwrap()
       .into_any();
@@ -848,7 +855,11 @@ fn failed_buffer_requests_leave_view_obj_null() {
     }
 
     // A request while the object is mutably borrowed fails as `BufferError`, with `obj` null.
-    let busy = Py::new(py, PySharedBytes::new(Bytes::copy_from_slice(b"busy"))).unwrap();
+    let busy = Py::new(
+      py,
+      PySharedBytes::new(Bytes::try_copy_from_slice(b"busy").unwrap()),
+    )
+    .unwrap();
     let guard = busy.borrow_mut(py);
     let mut view = ffi::Py_buffer::new();
     view.obj = busy.as_ptr();
@@ -1237,7 +1248,7 @@ fn error_to_pyerr_mappings() {
         .is_instance_of::<PyMemoryError>(py)
     );
 
-    let invalid_bytes = Bytes::copy_from_slice(b"\xff");
+    let invalid_bytes = Bytes::try_copy_from_slice(b"\xff").unwrap();
     let utf8_err = Utf8Bytes::from_utf8(invalid_bytes).unwrap_err();
     let raw_utf8_err = utf8_err.utf8_error();
     assert!(PyErr::from(utf8_err).is_instance_of::<PyUnicodeDecodeError>(py));
@@ -1574,7 +1585,7 @@ for src in (long_raw, bytearray(long_raw)):
       (&b"a\xffb"[..], 1, 2),
       (&b"a\xe2\x28\xa1"[..], 1, 2),
     ] {
-      let utf8_err = Utf8Bytes::from_utf8(Bytes::copy_from_slice(input)).unwrap_err();
+      let utf8_err = Utf8Bytes::from_utf8(Bytes::try_copy_from_slice(input).unwrap()).unwrap_err();
       let py_err = PyErr::from(utf8_err);
       let val = py_err.value(py);
       assert_eq!(
