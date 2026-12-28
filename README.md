@@ -199,7 +199,8 @@ impl InlineSize for CustomSize {}
   copying: a handle of three words or more keeps the allocation, a two-word handle
   does so within a smaller length limit, and smaller handles copy what fits
   inline. An exact-capacity vector needs no extra allocation to adopt or to
-  convert back; the first clone or range allocates a reference-counted owner.
+  convert back; the first clone or range allocates a reference-counted owner,
+  and `try_share` allocates it beforehand and can fail.
   `try_from_shared_vec` always shares, for any `T: Send + Sync`.
 - `try_from_boxed_slice` and `try_from_arc` (also `TryFrom`) adopt a `Box<[T]>` or
   an `Arc<[T]>`; a failed conversion returns the original owner, that of a vector or a box in a
@@ -351,8 +352,7 @@ What to know with an allocator of your own:
   no destructor. Its first clone, slice or split allocates one, and ends the process if that is
   refused. Call `try_share()` first to get an `AllocError` on refusal and keep the handle unchanged.
   After success, the handle and its clones, slices and splits need no further block.
-  A handle that `copy_from_slice_in` or `from_owner_in` made has its block already, and so has
-  one of three words or more that a buffer froze into.
+  A handle that `copy_from_slice_in` or `from_owner_in` made has its block already.
 - Splitting a buffer clones its allocator. The memory that the halves share stays with the original.
 - An immutable handle over an allocator that is not both `Send` and `Sync` stays on its thread, and
   works there from `new_in` to `freeze` and back. A buffer goes where its allocator may go.

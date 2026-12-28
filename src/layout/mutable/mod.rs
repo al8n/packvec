@@ -1324,7 +1324,8 @@ impl<T, S: InlineSize, A: Allocator + Clone> VecMut<T, S, A> {
   /// `T: Send + Sync`, and [`Self::try_freeze`] succeeds, freezing the buffer once and splitting the
   /// resulting immutable handle avoids that risk: its parts share that block and ask for nothing. A
   /// two-word handle alone can still ask for one, at its first split: if the buffer was full, and its
-  /// allocator has no size and no destructor.
+  /// allocator has no size and no destructor. [`Vec::try_share`](crate::Vec::try_share) asks for it
+  /// beforehand, and can fail.
   pub fn try_split_off(&mut self, at: usize) -> Result<Self, OutOfBounds> {
     let capacity = self.capacity();
     if at > capacity {
