@@ -60,7 +60,9 @@ for san in $SANITIZERS; do
         --test buf_allocators --test allocator_integrations
       ;;
     thread)
-      RUSTFLAGS="-Z sanitizer=thread" \
+      # `--cfg packvec_tsan` excludes the two 2 GiB boundary unit tests whose concurrent allocations
+      # and ThreadSanitizer shadow memory exhaust a CI runner.
+      RUSTFLAGS="-Z sanitizer=thread --cfg packvec_tsan" \
         cargo -Zbuild-std test --target "$TARGET" --no-default-features \
         --features "$PURE_RUST_FEATURES" --lib --test thin_allocator --test allocators --test buf_allocators
       ;;

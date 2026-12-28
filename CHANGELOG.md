@@ -45,6 +45,7 @@ requires `alloc` or `std`. Update bare generic calls to name the alias or budget
 - Replaced the `proptest::{BytesStrategy, BytesMutStrategy, LocalBytesStrategy, Utf8BytesStrategy, Utf8BytesMutStrategy}` type aliases (feature `proptest`, with `LocalBytesStrategy` / `LocalBytesValueTree` also requiring `alloc` or `std`) with opaque newtype structs and corresponding `*ValueTree` shrink-tree structs implementing `proptest::strategy::Strategy` and `ValueTree`; depend on the `Strategy` / `ValueTree` traits instead of `proptest::strategy::Map`.
 - Bounded `proptest::local_bytes` and `proptest::arbitrary::Arbitrary for LocalVec<u8, S>` (feature `proptest` with `alloc` or `std`) on `S: SharedSize` instead of a private layout trait; generic callers can now bound on `SharedSize` (with `alloc` or `std` when shared ownership is unavailable, draw bytes with `proptest::collection::vec` and wrap via `LocalVec::try_from_rc`).
 - Marked `PackedRepr` (feature `cower`) `#[doc(hidden)]`; it is an internal `cower::ToOwned::Storage` implementation detail, so use `cower::Cow<'_, T, Packed<S>>` / `cower::Cow<'_, T, PackedMut<S>>` and `into_repr` instead of naming `PackedRepr` directly.
+- Changed `Vec::try_to_default_bytes` to return `Result<Bytes, TryReserveError>` instead of `Result<Bytes, TryCopyToBytesError>`, reporting `TryReserveError::AllocError` on refused copy allocations; match `TryReserveError::Bounded` / `CapacityOverflow` / `AllocError` instead of `TryCopyToBytesError::Capacity`.
 
 ### What is new
 
@@ -59,20 +60,28 @@ requires `alloc` or `std`. Update bare generic calls to name the alias or budget
   `From<bytes::Bytes>` and `From<bytes::BytesMut>` for `Vec<u8, U0>`, `TryFrom<bytes::Bytes>`
   and `TryFrom<bytes::BytesMut>` for `Utf8Vec<U0>`, and `From<VecMut<u8, U0, A>>` and
   `From<Utf8VecMut<U0, A>>` for `bytes::Bytes`.
+- Added `Vec::<T, S, A>::SHARED_HEADER_SPARE` (under shared ownership): the spare element capacity
+  beyond `len` with which a `std::vec::Vec<T, A>` passed to `try_from_shared_vec` or `try_from_vec`
+  places its shared header in-place without allocating then or on subsequent `clone`, `slice`,
+  `split_off`, or `split_to` (`0` for zero-sized elements and one-word budgets).
+
+## 0.2.1 (2026-12-28)
+
+### What is new
+
 - Exported `DefaultAlloc` and `const DEFAULT_ALLOC: DefaultAlloc` at the crate root across every
   build tier: `std::alloc::Global` when `std` or `alloc` is enabled, and a zero-sized unit struct
   that refuses every allocation request in `core`-only builds.
 - Added `pub const fn blank()` on `Vec<T, S, A>` and `Utf8Vec<S, A>` for every budget `S` and
   allocator `A`, constructing an empty handle without requiring `A: Default` or an allocator value.
-- Added `Vec::<T, S, A>::SHARED_HEADER_SPARE` (under shared ownership): the spare element capacity
-  beyond `len` with which a `std::vec::Vec<T, A>` passed to `try_from_shared_vec` or `try_from_vec`
-  places its shared header in-place without allocating then or on subsequent `clone`, `slice`,
-  `split_off`, or `split_to` (`0` for zero-sized elements and one-word budgets).
 - With feature `bytes` and shared ownership, added `Vec::from_shared_bytes`,
   `Vec::from_shared_bytes_mut`, `Utf8Vec::try_from_shared_bytes`, and
   `Utf8Vec::try_from_shared_bytes_mut` for every `SharedSize` budget (`U0` included), adopting
   `bytes::Bytes` and `bytes::BytesMut` without copying while preserving zero-copy round-trips back
   to `bytes::Bytes`.
+- Added `to_default_bytes` and `try_to_default_bytes` on `Vec<u8, S, A>`: the same bytes as a `Bytes`
+  of the default allocator. A custom allocator is never asked for memory, and with the default one a
+  static slice or a heap block is shared and not copied.
 
 ### What is fixed
 

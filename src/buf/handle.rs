@@ -5,7 +5,7 @@ use super::{Buf, BufMut, IntoIter, UninitSlice, panic_advance, panic_copy_to_byt
 use crate::LocalVec;
 use crate::{
   Bytes, BytesMut, InlineSize, Vec, VecMut,
-  error::{OutOfBounds, TryCopyToBytesError, TryGetError, TryPutError},
+  error::{OutOfBounds, TryCopyToBytesError, TryGetError, TryPutError, TryReserveError},
 };
 use core::{
   alloc::Allocator,
@@ -290,6 +290,81 @@ impl<S: InlineSize, A: Allocator> Buf for VecMut<u8, S, A> {
 }
 
 impl<S: InlineSize, A: Allocator> Vec<u8, S, A> {
+  /// The same bytes as a [`Bytes`] of the default allocator. A custom allocator `A` is never asked
+  /// for memory.
+  ///
+  /// - **With the default allocator, no copy** from a static slice or a heap block. The returned
+  ///   handle shares the storage and keeps it alive. As with [`Clone`], an exact-capacity vector
+  ///   adopted without a block allocates its shared block from the default allocator on its first
+  ///   share.
+  /// - **With any other allocator, no copy from a static slice, and a copy from a heap block.**
+  ///   Past what a `Bytes` holds inline that is one allocation of the length, from the default
+  ///   allocator, without cloning or asking `A` for memory. The returned handle does not borrow `A`
+  ///   and may outlive it.
+  ///
+  /// The default allocator means the type `Global` itself (`DefaultAlloc` in `core`-only builds):
+  /// `&Global` or a wrapper around it is another allocator. Bytes stored inline in the handle are
+  /// always copied.
+  ///
+  /// # Panics
+  ///
+  /// Panics if the bytes must be copied and a new `Bytes` cannot hold them (`capacity overflow` or
+  /// without shared ownership). Refused memory ends the process via `handle_alloc_error`. Use
+  /// [`Self::try_to_default_bytes`] to receive an error instead.
+  #[track_caller]
+  pub fn to_default_bytes(&self) -> Bytes {
+    match self.try_to_default_bytes() {
+      Ok(bytes) => bytes,
+      Err(TryReserveError::Bounded(error)) => {
+        panic_copy_to_bytes(TryCopyToBytesError::Capacity(error))
+      }
+      Err(TryReserveError::CapacityOverflow) => panic!("capacity overflow"),
+      Err(TryReserveError::AllocError) => {
+        #[cfg(packvec_atomic)]
+        {
+          let layout = Bytes::<crate::DefaultAlloc>::copy_layout(self.len())
+            .expect("the layout was asked for");
+          std::alloc::handle_alloc_error(layout)
+        }
+        #[cfg(not(packvec_atomic))]
+        {
+          unreachable!("no allocation is requested without shared ownership")
+        }
+      }
+    }
+  }
+
+  /// The same bytes as a [`Bytes`] of the default allocator, at the cost of
+  /// [`Self::to_default_bytes`], or returns an error where that panics or allocation fails. A
+  /// custom allocator `A` is never asked for memory.
+  ///
+  /// An adopted vector on the default allocator that does not yet have a shared block still
+  /// promotes its header through [`Clone`], which aborts on allocation failure rather than
+  /// returning [`TryReserveError::AllocError`].
+  ///
+  /// # Errors
+  ///
+  /// Returns [`TryReserveError::Bounded`] if the bytes must be copied and a new `Bytes` cannot
+  /// hold them, [`TryReserveError::CapacityOverflow`] if the copy and its shared block would
+  /// exceed `isize::MAX` bytes, and [`TryReserveError::AllocError`] if the default allocator
+  /// refuses the copy.
+  pub fn try_to_default_bytes(&self) -> Result<Bytes, TryReserveError> {
+    if let Some(slice) = self.as_static_slice() {
+      return Ok(Bytes::from_static(slice));
+    }
+    if !self.is_inline_storage() && crate::layout::is_default::<A>() {
+      let mut cloned = self.clone();
+      let len = cloned.len();
+      if let Some(bytes) = cloned.as_default_bytes() {
+        return Ok(bytes.split_to(len));
+      }
+      if let Some(frame) = cloned.hand_over(len) {
+        return Ok(frame);
+      }
+    }
+    Bytes::try_copy_from_slice_in(self.as_slice(), crate::DEFAULT_ALLOC)
+  }
+
   /// This handle, when it is a `Bytes` by its full name.
   ///
   /// The callers of [`Self::hand_over`] ask it first, and return its split as it is. Out of an

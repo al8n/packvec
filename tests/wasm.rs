@@ -802,7 +802,7 @@ fn uint8_array_views_into_wasm_memory_survive_linear_memory_growth() {
 
   drain_free_pages(&mut ballast);
   let view_mut_from = make_view(&raw_source);
-  let bm_from = BytesMut::from(&view_mut_from);
+  let bm_from = BytesMut::try_from(&view_mut_from).unwrap();
   assert_eq!(view_mut_from.byte_length(), 0);
   assert_eq!(bm_from.as_slice(), raw_source.as_slice());
   retained.push(bm_from);
@@ -821,7 +821,7 @@ fn uint8_array_views_into_wasm_memory_survive_linear_memory_growth() {
 
     drain_free_pages(&mut ballast);
     let view_from = make_view(&raw_source);
-    let b_from = Bytes::from(&view_from);
+    let b_from = Bytes::try_from(&view_from).unwrap();
     assert_eq!(view_from.byte_length(), 0);
     assert_eq!(b_from.as_slice(), raw_source.as_slice());
     retained_shared.push(b_from);
@@ -1472,18 +1472,29 @@ fn wasm_js_boundary_rejects_wrapping_sizes_and_imports_resizable_buffers() {
 fn uint8_array_subclass_species_does_not_truncate_copy() {
   use wasm_bindgen::JsCast;
 
-  let make_framed = js_sys::Function::new_no_args(
-    "class Framed extends Uint8Array {
-       constructor(buf, off, len) {
-         if (buf instanceof ArrayBuffer && arguments.length === 3) {
-           super(buf, off + 1, Math.max(0, len - 1));
-         } else {
-           super(...arguments);
+  let fn_ctor: js_sys::Function =
+    js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("Function"))
+      .unwrap()
+      .dyn_into()
+      .unwrap();
+  let make_framed: js_sys::Function = js_sys::Reflect::construct(
+    &fn_ctor,
+    &js_sys::Array::of1(&JsValue::from_str(
+      "class Framed extends Uint8Array {
+         constructor(buf, off, len) {
+           if (buf instanceof ArrayBuffer && arguments.length === 3) {
+             super(buf, off + 1, Math.max(0, len - 1));
+           } else {
+             super(...arguments);
+           }
          }
        }
-     }
-     return new Framed([10, 20, 30, 40]);",
-  );
+       return new Framed([10, 20, 30, 40]);",
+    )),
+  )
+  .unwrap()
+  .dyn_into()
+  .unwrap();
   let framed: Uint8Array = make_framed
     .call0(&JsValue::UNDEFINED)
     .unwrap()

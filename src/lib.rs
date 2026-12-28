@@ -287,7 +287,6 @@ impl<T, S: InlineSize, A: Allocator> Vec<T, S, A> {
     self.layout.as_slice()
   }
 
-  #[cfg(feature = "wasm")]
   #[inline]
   pub(crate) const fn is_inline_storage(&self) -> bool {
     self.layout.is_inline()

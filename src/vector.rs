@@ -486,7 +486,7 @@ impl<T: Copy + Send + Sync, S: InlineSize, A: Allocator> Vec<T, S, A> {
 
   // What a copy past the inline capacity asks for. A zero-sized element has no buffer to hold the
   // block, which is then the one request.
-  fn copy_layout(len: usize) -> Option<core::alloc::Layout> {
+  pub(crate) fn copy_layout(len: usize) -> Option<core::alloc::Layout> {
     if mem::size_of::<T>() == 0 {
       return Some(crate::layout::header_layout::<T, A>());
     }

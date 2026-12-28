@@ -500,3 +500,31 @@ fn zero_budget_empty_matches_new_and_is_const_for_every_type() {
     assert_eq!(err_vec.kind(), crate::ConversionErrorKind::ReadOnly);
   }
 }
+
+#[test]
+fn to_default_bytes_works_in_core_only_for_static_and_inline_handles() {
+  static PAYLOAD: [u8; 64] = [0x5Au8; 64];
+
+  let mut static_handle = VecN::<u8, 0>::try_from_static(&PAYLOAD).unwrap();
+  static_handle.advance(8);
+  static_handle.truncate(40);
+  let shared = static_handle.to_default_bytes();
+  assert_eq!(shared.as_slice(), &PAYLOAD[8..48]);
+  assert!(ptr::eq(shared.as_ptr(), static_handle.as_ptr()));
+
+  let inline_short = VecN::<u8, 64>::try_inline_from_slice(b"abc").unwrap();
+  assert_eq!(inline_short.to_default_bytes().as_slice(), b"abc");
+  assert_eq!(
+    inline_short.try_to_default_bytes().unwrap().as_slice(),
+    b"abc"
+  );
+
+  let over = crate::Bytes::INLINE_CAPACITY + 8;
+  let inline_long = VecN::<u8, 64>::try_inline_from_slice(&PAYLOAD[..over]).unwrap();
+  let res = inline_long.try_to_default_bytes();
+  if cfg!(packvec_atomic) {
+    assert_eq!(res.unwrap().as_slice(), &PAYLOAD[..over]);
+  } else {
+    assert!(matches!(res, Err(crate::TryReserveError::Bounded(_))));
+  }
+}
