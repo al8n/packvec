@@ -75,7 +75,8 @@ where
 /// `std::vec::Vec<u8>` allocation.
 ///
 /// Columns fitting [`Vec::INLINE_CAPACITY`] are copied inline with zero heap allocations. Columns
-/// exceeding the budget's copy limit return `TryPutError` boxed in `BoxDynError`.
+/// exceeding the budget's copy limit return `TryPutError` boxed in `BoxDynError`; allocation
+/// failure returns `TryReserveError`.
 #[cfg_attr(docsrs, doc(cfg(feature = "sqlx")))]
 impl<'r, DB, S: InlineSize> Decode<'r, DB> for Vec<u8, S>
 where
@@ -84,7 +85,10 @@ where
 {
   fn decode(value: DB::ValueRef<'r>) -> Result<Self, BoxDynError> {
     let bytes = <&'r [u8] as Decode<'r, DB>>::decode(value)?;
-    Self::try_copy_from_slice(bytes).map_err(Into::into)
+    Self::try_copy_from_slice_in(bytes, crate::DEFAULT_ALLOC).map_err(|error| match error {
+      crate::TryReserveError::Bounded(put) => put.into(),
+      other => other.into(),
+    })
   }
 }
 
@@ -189,21 +193,9 @@ where
   fn decode(value: DB::ValueRef<'r>) -> Result<Self, BoxDynError> {
     let bytes = <&'r [u8] as Decode<'r, DB>>::decode(value)?;
     if bytes.len() > MAX_RC_BYTES {
-      return Err(
-        TryPutError {
-          requested: bytes.len(),
-          available: MAX_RC_BYTES,
-        }
-        .into(),
-      );
+      return Err(TryPutError::new(bytes.len(), MAX_RC_BYTES).into());
     }
-    Self::try_from_rc(Rc::from(bytes)).map_err(|rc| {
-      TryPutError {
-        requested: rc.len(),
-        available: MAX_RC_BYTES,
-      }
-      .into()
-    })
+    Self::try_from_rc(Rc::from(bytes)).map_err(|rc| TryPutError::new(rc.len(), MAX_RC_BYTES).into())
   }
 }
 
@@ -249,7 +241,10 @@ where
 {
   fn decode(value: DB::ValueRef<'r>) -> Result<Self, BoxDynError> {
     let text = <&'r str as Decode<'r, DB>>::decode(value)?;
-    Self::try_copy_from_str(text).map_err(Into::into)
+    Self::try_copy_from_str_in(text, crate::DEFAULT_ALLOC).map_err(|error| match error {
+      crate::TryReserveError::Bounded(put) => put.into(),
+      other => other.into(),
+    })
   }
 }
 

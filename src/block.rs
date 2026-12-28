@@ -1,6 +1,7 @@
 //! Heap blocks: the count that shares one, and the memory that an allocator gives and takes back.
 //!
 //! Every call of an `Allocator` in the crate is here, but for those that std's vectors make.
+//! An allocator must not unwind, as its trait says; one that does may leak.
 
 #[cfg(all(packvec_atomic, not(feature = "extra-platforms")))]
 pub(crate) use core::sync::atomic::AtomicUsize;

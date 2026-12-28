@@ -6,13 +6,15 @@
 #![cfg(feature = "proptest")]
 
 use core::ops::RangeInclusive;
+#[cfg(any(feature = "std", feature = "alloc"))]
+use packvec::LocalVec;
 use packvec::proptest::{bytes, bytes_mut, utf8_bytes, utf8_bytes_mut};
 use packvec::{
   AssocInlineSize, Bytes, BytesMut, BytesMutN, BytesN, Utf8Bytes, Utf8BytesMut, Utf8BytesMutN,
   Utf8BytesN,
 };
-#[cfg(any(feature = "std", feature = "alloc"))]
-use packvec::{InlineSize, LocalVec, proptest::local_bytes};
+#[cfg(packvec_atomic)]
+use packvec::{SharedSize, proptest::local_bytes};
 use proptest::{
   arbitrary::{Arbitrary, any},
   strategy::{Strategy, ValueTree},
@@ -91,7 +93,7 @@ macro_rules! budget {
         let inline = Vector::INLINE_CAPACITY;
         let limit = match Vector::try_copy_from_slice(&[0; 1024]) {
           Ok(_) => 1024,
-          Err(error) => error.available,
+          Err(error) => error.available(),
         };
         arbitrary::<Vector>(inline, limit, Vector::as_slice);
         // A range past the most that the vector takes is cut at it.
@@ -154,7 +156,7 @@ fn an_empty_or_reversed_range_panics_before_any_draw() {
   for (start, end) in [(1_usize, 0_usize), (5, 5)] {
     assert!(catch_unwind(|| bytes::<packvec::DefaultSize>(start..end)).is_err());
     assert!(catch_unwind(|| bytes_mut::<packvec::DefaultSize>(start..end)).is_err());
-    #[cfg(any(feature = "std", feature = "alloc"))]
+    #[cfg(packvec_atomic)]
     assert!(catch_unwind(|| local_bytes::<packvec::DefaultSize>(start..end)).is_err());
   }
 }
@@ -196,16 +198,17 @@ fn lengths_stop_where_the_shrink_trees_fit() {
   let past = usize::MAX - 1..=usize::MAX - 1;
   let strategy = bytes_mut::<packvec::DefaultSize>(past.clone());
   assert!(format!("{strategy:?}").contains(&cut));
-  let strategy = local_bytes::<packvec::DefaultSize>(past.clone());
-  assert!(format!("{strategy:?}").contains(&cut));
-  if cfg!(packvec_atomic) {
+  #[cfg(packvec_atomic)]
+  {
+    let strategy = local_bytes::<packvec::DefaultSize>(past.clone());
+    assert!(format!("{strategy:?}").contains(&cut));
     let strategy = bytes::<packvec::DefaultSize>(past);
     assert!(format!("{strategy:?}").contains(&cut));
   }
 }
 
-#[cfg(any(feature = "std", feature = "alloc"))]
-fn local<S: InlineSize>()
+#[cfg(packvec_atomic)]
+fn local<S: SharedSize>()
 where
   LocalVec<u8, S>: Arbitrary,
 {
@@ -215,20 +218,23 @@ where
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[test]
 fn local_vectors() {
-  local::<packvec::DefaultSize>();
-  local::<packvec::typenum::U0>();
-  local::<packvec::typenum::U64>();
-  type Wide = packvec::typenum::U64;
-  ranged(
-    &local_bytes::<Wide>(10..20),
-    10..=19,
-    LocalVec::<u8, Wide>::as_slice,
-  );
-  shrinks(
-    &local_bytes::<Wide>(5..50),
-    5,
-    LocalVec::<u8, Wide>::as_slice,
-  );
+  #[cfg(packvec_atomic)]
+  {
+    local::<packvec::DefaultSize>();
+    local::<packvec::typenum::U0>();
+    local::<packvec::typenum::U64>();
+    type Wide = packvec::typenum::U64;
+    ranged(
+      &local_bytes::<Wide>(10..20),
+      10..=19,
+      LocalVec::<u8, Wide>::as_slice,
+    );
+    shrinks(
+      &local_bytes::<Wide>(5..50),
+      5,
+      LocalVec::<u8, Wide>::as_slice,
+    );
+  }
   let value = LocalVec::<u8>::from_rc(std::rc::Rc::from(&b"\x01\x02\x03"[..]));
   assert_eq!(format!("{value:?}"), "[1, 2, 3]");
 }
@@ -278,7 +284,7 @@ macro_rules! utf8_budget {
         let inline = Vector::INLINE_CAPACITY;
         let limit = match Vector::try_copy_from_str(&"a".repeat(1024)) {
           Ok(_) => 1024,
-          Err(error) => error.available,
+          Err(error) => error.available(),
         };
         arbitrary_utf8::<Vector>(inline, limit, Vector::as_str);
         shrinks_utf8(

@@ -429,13 +429,7 @@ fn what_was_reserved_is_written_without_asking() {
     book.refuse(Some(0));
     let mut out = (&mut buffer).limit(100);
     write(&mut out);
-    assert_eq!(
-      out.try_put_u8(1),
-      Err(TryPutError {
-        requested: 1,
-        available: 0
-      })
-    );
+    assert_eq!(out.try_put_u8(1), Err(TryPutError::new(1, 0)));
     assert_eq!((buffer.len(), book.requests()), (100, asked));
     drop(buffer);
     book.check();
@@ -503,7 +497,7 @@ fn an_arenas_handle_becomes_a_bytes_and_goes_to_another_thread() {
       (handle.as_str().as_ptr(), handle.into())
     },
     |alloc| {
-      let buffer = Utf8BytesMut::copy_from_str_in(TEXT, alloc);
+      let buffer = Utf8BytesMut::try_copy_from_str_in(TEXT, alloc).unwrap();
       (buffer.as_str().as_ptr(), buffer.into())
     },
   ];
@@ -533,7 +527,7 @@ fn an_arenas_handle_becomes_a_bytes_and_goes_to_another_thread() {
 #[test]
 fn to_default_bytes_never_asks_custom_allocator_and_shares_default_and_static() {
   use packvec::{
-    Bytes, BytesMutN, TryCopyToBytesError, Vec as PackVec,
+    Bytes, BytesMutN, TryReserveError, Vec as PackVec,
     typenum::{U0, U136},
   };
   use support::TlsBump;
@@ -595,7 +589,8 @@ fn to_default_bytes_never_asks_custom_allocator_and_shares_default_and_static() 
     assert_eq!(arena.requests(), reqs_before);
 
     // Non-default wider budget (`U136`) with an inline payload longer than `Bytes::INLINE_CAPACITY`:
-    // succeeds with shared ownership, and returns `Capacity` without shared ownership.
+    // succeeds with shared ownership, and returns `TryReserveError::Bounded` without shared
+    // ownership.
     let mid_len = Bytes::INLINE_CAPACITY + 16;
     let wide_inline = BytesMutN::<136, _>::try_copy_from_slice_in(&DATA[..mid_len], &arena)
       .expect("fits inline in 136-byte handle")
@@ -608,13 +603,32 @@ fn to_default_bytes_never_asks_custom_allocator_and_shares_default_and_static() 
       assert_eq!(out.as_slice(), &DATA[..mid_len]);
       assert_eq!(wide_inline.to_default_bytes().as_slice(), &DATA[..mid_len]);
     } else {
-      assert!(matches!(res, Err(TryCopyToBytesError::Capacity(_))));
+      assert!(matches!(res, Err(TryReserveError::Bounded(_))));
       let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let _ = wide_inline.to_default_bytes();
       }));
       assert!(caught.is_err());
     }
     assert_eq!(arena.requests(), reqs_before);
+
+    // Same wide inline budget on the default allocator (`DefaultAlloc`): copies cleanly with
+    // shared ownership and returns `TryReserveError::Bounded` without it.
+    let default_wide_inline = PackVec::<u8, U136>::try_inline_from_slice(&DATA[..mid_len]).unwrap();
+    let res_default = default_wide_inline.try_to_default_bytes();
+    if cfg!(packvec_atomic) {
+      let out = res_default.unwrap();
+      assert_eq!(out.as_slice(), &DATA[..mid_len]);
+      assert_eq!(
+        default_wide_inline.to_default_bytes().as_slice(),
+        &DATA[..mid_len]
+      );
+    } else {
+      assert!(matches!(res_default, Err(TryReserveError::Bounded(_))));
+      let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = default_wide_inline.to_default_bytes();
+      }));
+      assert!(caught.is_err());
+    }
   }
 
   #[cfg(packvec_atomic)]

@@ -89,10 +89,7 @@ unsafe impl<T: BufMut> BufMut for Limit<T> {
   // Refuses where `advance_mut` panics: past the limit, or where the inner twin refuses.
   unsafe fn try_advance_mut(&mut self, cnt: usize) -> Result<(), TryPutError> {
     if cnt > self.limit {
-      return Err(TryPutError {
-        requested: cnt,
-        available: self.limit,
-      });
+      return Err(TryPutError::new(cnt, self.limit));
     }
     // SAFETY: As in `advance_mut`: the first `cnt` bytes of this chunk, which the caller
     // initialized, are the first `cnt` bytes of the inner chunk.

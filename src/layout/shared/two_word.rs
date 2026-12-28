@@ -149,6 +149,33 @@ impl<T, S: InlineSize> Layout<T, S> {
     Parts::new(raw_base(state, meta), len, len)
   }
 
+  pub(super) fn try_share_two_word<A: Allocator>(&mut self) -> Result<(), crate::AllocError> {
+    let state = self.exclusive_state();
+    if state.addr() & 1 != 0 {
+      let meta = self.two_word_meta();
+      let parts = Self::two_word_parts(state, meta);
+      // SAFETY: An odd state owns the whole exact-capacity vector and its zero-sized allocator.
+      // Exclusive access rules out promotion by a peer. Only the pointer changes on success, as
+      // for a first clone, but this handle still holds the sole reference.
+      let header = unsafe { vector::try_raw_header::<T, A>(parts, 1) }?;
+      *self = Self::two_words(header.as_ptr().cast(), meta);
+    }
+    Ok(())
+  }
+
+  // As `try_share_two_word`, through a shared borrow: the header is published as a clone publishes it.
+  pub(super) fn try_install_two_word<A: Allocator>(&self) -> Result<(), crate::AllocError> {
+    let slot = self.two_word_slot();
+    let state = slot.load(Ordering::Acquire);
+    if state.addr() & 1 != 0 {
+      let parts = Self::two_word_parts(state, self.two_word_meta());
+      // SAFETY: An odd state, loaded from this slot, is the raw descriptor of the whole exact-capacity
+      // vector over a zero-sized allocator. The second word is immutable under a shared borrow.
+      return unsafe { vector::try_install::<T, A>(slot, state, parts) };
+    }
+    Ok(())
+  }
+
   pub(super) fn two_word_unique<A: Allocator>(&self) -> bool {
     let state = self.two_word_slot().load(Ordering::Acquire);
     // SAFETY: An even pointer identifies the header pinned by this handle.
@@ -645,7 +672,7 @@ mod tests {
       reference: &'a u8,
     }
     let value = 53;
-    let handle = TwoWord::try_from_slice(&[Packed {
+    let handle = TwoWord::try_inline_from_slice(&[Packed {
       byte: 9,
       reference: &value,
     }])

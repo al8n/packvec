@@ -143,7 +143,7 @@ fn vec_and_bytes_views() {
   assert_eq!(none.view(), None);
   assert!(maybe_bytes_view_mut(&mut none).is_none());
 
-  let mut inline = VecN::<u16, 64>::try_from_slice(&[10, 20, 30]).unwrap();
+  let mut inline = VecN::<u16, 64>::try_inline_from_slice(&[10, 20, 30]).unwrap();
   assert_eq!(inline.view(), &[10, 20, 30]);
   inline.view_mut().advance(1);
   assert_eq!(inline.view(), &[20, 30]);
@@ -154,7 +154,7 @@ fn vec_and_bytes_views() {
 
 #[test]
 fn vec_mut_and_bytes_mut_views() {
-  let mut buf = BytesMut::try_from_slice(b"ab").unwrap();
+  let mut buf = BytesMut::try_inline_from_slice(b"ab").unwrap();
   assert_eq!(buf.view(), b"ab");
   assert_eq!(buf.view_ref().as_slice(), b"ab");
   let slice: &mut [u8] = buf.view_mut();
@@ -171,7 +171,7 @@ fn vec_mut_and_bytes_mut_views() {
   assert_eq!(none.view(), None);
   assert!(none.view_mut().is_none());
 
-  let mut typed = VecMutN::<u32, 64>::try_from_slice(&[1, 2, 3]).unwrap();
+  let mut typed = VecMutN::<u32, 64>::try_inline_from_slice(&[1, 2, 3]).unwrap();
   typed.view_mut()[1] = 99;
   assert_eq!(typed.view(), &[1, 99, 3]);
 }
@@ -187,20 +187,20 @@ fn utf8_vec_and_utf8_bytes_views() {
   text.view_ref_mut().clear();
   assert_eq!(text.view(), "");
 
-  let mut maybe = Some(Utf8Bytes::try_from_str("ETH").unwrap());
+  let mut maybe = Some(Utf8Bytes::try_inline_from_str("ETH").unwrap());
   assert_eq!(maybe.view(), Some("ETH"));
   assert_eq!(maybe_utf8_view_mut(&mut maybe).map(|s| s.len()), Some(3));
   let mut none: Option<Utf8Bytes> = None;
   assert_eq!(none.view(), None);
   assert!(maybe_utf8_view_mut(&mut none).is_none());
 
-  let inline = Utf8BytesN::<WORD>::try_from_str("ok").unwrap();
+  let inline = Utf8BytesN::<WORD>::try_inline_from_str("ok").unwrap();
   assert_eq!(inline.view(), "ok");
 }
 
 #[test]
 fn utf8_vec_mut_views() {
-  let mut text = Utf8BytesMut::try_from_str("abc").unwrap();
+  let mut text = Utf8BytesMut::try_inline_from_str("abc").unwrap();
   assert_eq!(text.view(), "abc");
   assert_eq!(text.view_ref().as_str(), "abc");
   let mutable: &mut str = text.view_mut();
@@ -220,7 +220,7 @@ fn utf8_vec_mut_views() {
 
 #[test]
 fn thin_vec_empty_views() {
-  let mut empty = ThinVec::<u16>::empty();
+  let mut empty = ThinVec::<u16>::new();
   let view: &[u16] = empty.view();
   assert!(view.is_empty());
   assert!(empty.view_ref().is_empty());
@@ -327,7 +327,7 @@ fn vector_handles_are_lists_of_their_elements() {
 /// elements of its window: all but the first, save for the thin handles, which have no `advance`.
 macro_rules! each_window {
   ($check:ident) => {{
-    let mut inline = VecN::<u32, 64>::try_from_slice(&[1, 2, 3, 4]).unwrap();
+    let mut inline = VecN::<u32, 64>::try_inline_from_slice(&[1, 2, 3, 4]).unwrap();
     inline.advance(1);
     assert_eq!(inline.as_slice(), [2, 3, 4]);
     $check(&inline, inline.as_slice());
@@ -337,7 +337,7 @@ macro_rules! each_window {
     assert_eq!(fixed.as_slice(), [2, 3, 4]);
     $check(&fixed, fixed.as_slice());
 
-    let mut buffer = VecMutN::<u32, 64>::try_from_slice(&[1, 2, 3, 4]).unwrap();
+    let mut buffer = VecMutN::<u32, 64>::try_inline_from_slice(&[1, 2, 3, 4]).unwrap();
     buffer.advance(1);
     assert_eq!(buffer.as_slice(), [2, 3, 4]);
     $check(&buffer, buffer.as_slice());
@@ -430,7 +430,7 @@ fn visits_nothing<L: Nested>(handle: &L) {
 fn an_empty_handle_visits_nothing() {
   visits_nothing(&Bytes::new());
   visits_nothing(&BytesMut::new());
-  visits_nothing(&ThinVec::<u8>::empty());
+  visits_nothing(&ThinVec::<u8>::new());
 
   #[cfg(any(feature = "std", feature = "alloc"))]
   {

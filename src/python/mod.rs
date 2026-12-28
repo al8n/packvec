@@ -76,10 +76,10 @@ pub use self::{
   utf8_bytes_mut::PyUtf8BytesMut,
 };
 use crate::{
-  Buf, BufMut, ByteEditError, Bytes, BytesMut, FromBytesError, FromUtf8Error, InvalidCharBoundary,
-  InvalidIntegerLength, LengthMismatch, OutOfBounds, RangeOutOfBounds, TryCopyToBytesError,
-  TryGetError, TryGetIntegerError, TryPutError, TryPutIntegerCheckedError, TryPutIntegerError,
-  TryReserveError, Utf8EditError, Utf8FormatError, Utf8IndexError,
+  Buf, BufMut, ByteEditError, Bytes, BytesMut, FromBytesError, FromUtf8Error, IntegerOutOfRange,
+  InvalidCharBoundary, InvalidIntegerLength, LengthMismatch, OutOfBounds, RangeOutOfBounds,
+  TryCopyToBytesError, TryGetError, TryGetIntegerError, TryPutError, TryPutIntegerCheckedError,
+  TryPutIntegerError, TryReserveError, Utf8EditError, Utf8FormatError, Utf8IndexError,
 };
 
 /// Registers the `Bytes`, `BytesMut`, `Utf8Bytes`, and `Utf8BytesMut` Python classes on `m`.
@@ -132,13 +132,7 @@ pub fn register_classes(m: &Bound<'_, PyModule>, module_name: &str) -> PyResult<
 // A copy of `slice`, refused past `max_len` and reporting a refused allocation as `MemoryError`.
 pub(super) fn bounded_copy(slice: &[u8], max_len: usize) -> PyResult<StdVec<u8>> {
   if slice.len() > max_len {
-    return Err(
-      TryPutError {
-        requested: slice.len(),
-        available: max_len,
-      }
-      .into(),
-    );
+    return Err(TryPutError::new(slice.len(), max_len).into());
   }
   let mut copy = StdVec::new();
   copy
@@ -152,13 +146,7 @@ pub(super) fn bounded_copy(slice: &[u8], max_len: usize) -> PyResult<StdVec<u8>>
 #[cfg(packvec_atomic)]
 pub(super) fn bounded_copy_str(s: &str, max_len: usize) -> PyResult<String> {
   if s.len() > max_len {
-    return Err(
-      TryPutError {
-        requested: s.len(),
-        available: max_len,
-      }
-      .into(),
-    );
+    return Err(TryPutError::new(s.len(), max_len).into());
   }
   let mut copy = String::new();
   copy
@@ -224,13 +212,7 @@ fn py_byte_view_snapshot(view: &Bound<'_, PyMemoryView>, max_len: usize) -> PyRe
   }
   let item_count = untyped.item_count();
   if item_count > max_len {
-    return Err(
-      TryPutError {
-        requested: item_count,
-        available: max_len,
-      }
-      .into(),
-    );
+    return Err(TryPutError::new(item_count, max_len).into());
   }
   if item_count == 0 {
     return Ok(StdVec::new());
@@ -1183,7 +1165,8 @@ pub(crate) trait PyBufExt: Buf + AsRef<[u8]> + PyBufCommon + Sized {
     self.py_try_advance(cnt).map_err(|error| {
       PyBufferError::new_err(format!(
         "cannot advance {} bytes, only {} bytes available",
-        error.requested, error.available
+        error.requested(),
+        error.available()
       ))
     })
   }
@@ -1301,7 +1284,7 @@ impl From<OutOfBounds> for PyErr {
 #[cfg_attr(docsrs, doc(cfg(feature = "pyo3")))]
 impl From<RangeOutOfBounds> for PyErr {
   fn from(err: RangeOutOfBounds) -> PyErr {
-    if err.start > err.end {
+    if err.start() > err.end() {
       PyValueError::new_err("start must not exceed end")
     } else {
       PyIndexError::new_err(err.to_string())
@@ -1321,7 +1304,8 @@ impl From<TryPutError> for PyErr {
   fn from(err: TryPutError) -> PyErr {
     PyBufferError::new_err(format!(
       "cannot put {} bytes, only {} bytes available",
-      err.requested, err.available
+      err.requested(),
+      err.available()
     ))
   }
 }
@@ -1386,11 +1370,18 @@ impl From<TryPutIntegerError> for PyErr {
 }
 
 #[cfg_attr(docsrs, doc(cfg(feature = "pyo3")))]
+impl From<IntegerOutOfRange> for PyErr {
+  fn from(err: IntegerOutOfRange) -> PyErr {
+    PyOverflowError::new_err(err.to_string())
+  }
+}
+
+#[cfg_attr(docsrs, doc(cfg(feature = "pyo3")))]
 impl From<TryPutIntegerCheckedError> for PyErr {
   fn from(err: TryPutIntegerCheckedError) -> PyErr {
     match err {
       TryPutIntegerCheckedError::InvalidLength(invalid) => invalid.into(),
-      TryPutIntegerCheckedError::OutOfRange { .. } => PyOverflowError::new_err(err.to_string()),
+      TryPutIntegerCheckedError::OutOfRange(out_of_range) => out_of_range.into(),
       TryPutIntegerCheckedError::NotEnoughSpace(not_enough) => not_enough.into(),
     }
   }

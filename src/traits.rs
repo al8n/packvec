@@ -2,8 +2,6 @@
 //!
 //! Comparison, ordering and hashing follow the visible elements, as `[T]` does.
 
-#[cfg(not(any(feature = "std", feature = "alloc")))]
-use crate::TryPutError;
 use crate::{InlineSize, Vec, VecMut, WritableSize, layout::class};
 use core::{
   alloc::Allocator,
@@ -359,11 +357,33 @@ impl<T: Sync> From<&'static [T]> for Vec<T> {
   }
 }
 
+/// Borrows the static slice without copying in a zero-inline handle.
+///
+/// # Panics
+///
+/// Panics for a slice of zero-sized elements longer than `isize::MAX`, as `From<&'static [T]>`
+/// for [`Vec<T>`] does. [`Vec::try_from_static`] returns `None` instead.
+impl<T: Sync> From<&'static [T]> for Vec<T, typenum::U0> {
+  #[inline]
+  #[track_caller]
+  fn from(values: &'static [T]) -> Self {
+    Self::try_from_static(values).expect("static slice length exceeds isize::MAX")
+  }
+}
+
 /// Borrows the bytes of the static text without copying, as [`Vec::from_static`] does.
 impl From<&'static str> for Vec<u8> {
   #[inline]
   fn from(text: &'static str) -> Self {
     Self::from_static(text.as_bytes())
+  }
+}
+
+/// Borrows the bytes of the static text without copying in a zero-inline handle.
+impl From<&'static str> for Vec<u8, typenum::U0> {
+  #[inline]
+  fn from(text: &'static str) -> Self {
+    Self::from(text.as_bytes())
   }
 }
 
@@ -376,16 +396,27 @@ impl From<String> for Vec<u8> {
   }
 }
 
+/// Keeps the string's allocation in a zero-inline handle, or returns an empty handle for an
+/// unallocated empty string, as `From<std::vec::Vec<u8>>` does.
+#[cfg(packvec_atomic)]
+#[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
+impl From<String> for Vec<u8, typenum::U0> {
+  #[inline]
+  fn from(text: String) -> Self {
+    Self::from(text.into_bytes())
+  }
+}
+
 /// Freezes the buffer, as its `freeze` method does, on each budget whose `freeze` cannot fail.
 ///
 /// Those are the one-word budget, whose buffer never leaves its inline storage, and the budgets of
-/// three or more words, the default and zero budgets among them, wherever every heap window
-/// freezes: with shared ownership, which native pointer-width atomics or `extra-platforms`
-/// provide, and without `alloc` and `std`, where no buffer has a heap window. The two-word budget,
-/// `BytesN<16>` on 64-bit targets, freezes a heap window only as a unique vector prefix, so it has
-/// no such conversion, and nor have the wider budgets with `alloc` or `std` but without shared
-/// ownership. On every budget `try_freeze` freezes the buffer, or returns one it cannot freeze.
-/// Refused memory ends the process, as in `freeze`.
+/// three or more words, the default and zero budgets among them, on targets with native
+/// pointer-width atomics or with the `extra-platforms` feature enabled (regardless of whether
+/// `alloc` or `std` is enabled, so turning on an allocator never removes this conversion). The
+/// two-word budget, `BytesN<16>` on 64-bit targets, freezes a heap window only as a unique vector
+/// prefix, so it has no such conversion, and nor have the wider budgets on targets without
+/// pointer-width atomics unless `extra-platforms` is enabled. On every budget `try_freeze` freezes
+/// the buffer, or returns one it cannot freeze. Refused memory ends the process, as in `freeze`.
 ///
 /// ```
 /// use packvec::{BytesMutN, BytesN};
@@ -426,11 +457,11 @@ impl<T, S: InlineSize, A: Allocator> From<VecMut<T, S, A>> for StdVec<T, A> {
 /// Copies the bytes into a new buffer, inline when they fit and into a heap window otherwise.
 ///
 /// With `alloc` or `std`, every budget whose buffer can grow has this conversion: all but the
-/// one-word budget, which cannot hold a heap window. That budget has neither this conversion nor
-/// `TryFrom<&[u8]>`, and `try_copy_from_slice` returns an error past its inline capacity. Without
-/// `alloc` and `std` no buffer grows, and every budget has `TryFrom<&[u8]>` in place of this
-/// conversion. Where the allocator refuses the memory, this conversion panics or aborts as the
-/// conversions of `std::vec::Vec` do, and `try_copy_from_slice` returns the refusal.
+/// one-word budget, which cannot hold a heap window. That budget and builds without `alloc` and
+/// `std` have neither `From<&[u8]>` nor `TryFrom<&[u8]>`; use `try_copy_from_slice` or
+/// `try_inline_from_slice` instead. Where the allocator refuses the memory, this conversion panics
+/// or aborts as the conversions of `std::vec::Vec` do, and `try_copy_from_slice` returns the
+/// refusal.
 ///
 /// ```
 /// use packvec::BytesMutN;
@@ -464,41 +495,6 @@ impl<S: WritableSize<u8> + class::Growable> From<&str> for VecMut<u8, S> {
   #[track_caller]
   fn from(text: &str) -> Self {
     Self::from(text.as_bytes())
-  }
-}
-
-/// Copies the bytes into a new buffer's inline storage, as `try_copy_from_slice` does, or returns
-/// a [`TryPutError`] when they exceed the inline capacity: its `requested` is their length and its
-/// `available` the inline capacity.
-///
-/// Without `alloc` and `std` no buffer can grow, so every budget has this conversion in place of
-/// `From<&[u8]>`, which only the budgets that can grow have, with either feature.
-#[cfg(not(any(feature = "std", feature = "alloc")))]
-impl<S: WritableSize<u8>> TryFrom<&[u8]> for VecMut<u8, S> {
-  type Error = TryPutError;
-
-  fn try_from(bytes: &[u8]) -> Result<Self, TryPutError> {
-    // Without an allocator a new buffer has only its inline storage, and the
-    // room there is the one error.
-    Self::try_copy_from_slice(bytes).map_err(|_| TryPutError {
-      requested: bytes.len(),
-      available: Self::INLINE_CAPACITY,
-    })
-  }
-}
-
-/// Copies the bytes of the text into a new buffer, as the conversion from `&[u8]` does.
-#[cfg(not(any(feature = "std", feature = "alloc")))]
-#[allow(
-  clippy::try_from_instead_of_from_str,
-  reason = "the text is copied, and not parsed"
-)]
-impl<S: WritableSize<u8>> TryFrom<&str> for VecMut<u8, S> {
-  type Error = TryPutError;
-
-  #[inline]
-  fn try_from(text: &str) -> Result<Self, TryPutError> {
-    Self::try_from(text.as_bytes())
   }
 }
 

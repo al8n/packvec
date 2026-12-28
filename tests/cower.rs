@@ -226,17 +226,6 @@ fn a_clone_of_a_long_mutable_copy_copies() {
   assert_eq!(other.as_ref()[0], 8);
 }
 
-// No buffer grows here, so `into_owned` is not there, and the fallible form is.
-#[cfg(not(any(feature = "std", feature = "alloc")))]
-#[test]
-fn a_mutable_copy_without_an_allocator_can_fail() {
-  let short: Cow<'_, str, PackedMut> = Cow::borrowed("tea");
-  assert_eq!(short.try_into_owned().unwrap(), *"tea");
-  let mut long: Cow<'_, str, PackedMut> = Cow::borrowed(LONG);
-  assert!(long.try_to_mut().is_err());
-  assert!(long.is_borrowed());
-}
-
 #[test]
 fn a_small_mutable_budget_takes_a_copy_that_the_caller_made() {
   let copy = Utf8VecMut::<OneWord>::try_copy_from_str("te").unwrap();
@@ -249,7 +238,7 @@ fn a_small_mutable_budget_takes_a_copy_that_the_caller_made() {
 #[test]
 fn mutable_cows_compare_hash_and_format_by_their_contents() {
   let borrowed: Cow<'_, str, PackedMut> = Cow::borrowed("tea");
-  let owned: Cow<'_, str, PackedMut> = Cow::owned(Utf8BytesMut::copy_from_str("tea"));
+  let owned: Cow<'_, str, PackedMut> = Cow::owned(Utf8BytesMut::try_copy_from_str("tea").unwrap());
   assert_eq!(borrowed, owned);
   assert_eq!(hash(&owned), hash("tea"));
   assert_eq!(owned.to_string(), "tea");

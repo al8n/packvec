@@ -435,7 +435,7 @@ impl<T> Parts<T> {
   }
 
   // The whole vector behind a raw descriptor with this owner word and window.
-  fn of_raw(owner: *const (), data: *const (), len: usize) -> Self {
+  pub(super) fn of_raw(owner: *const (), data: *const (), len: usize) -> Self {
     if owner == NO_HIDDEN_ELEMENTS || full_len(owner).is_some() {
       return Self::new(data.cast(), len, len);
     }
@@ -565,8 +565,7 @@ impl<T, A: Allocator> VecHeader<T, A> {
   }
 }
 
-/// A header of its own for the vector of a raw descriptor, with `strong` references. Refused memory
-/// ends the process.
+/// A header of its own for the vector of a raw descriptor, with `strong` references.
 ///
 /// `A` has no bytes, so the header's `alloc` field holds the descriptor's value as soon as the header
 /// replaces the descriptor's word.
@@ -575,15 +574,22 @@ impl<T, A: Allocator> VecHeader<T, A> {
 ///
 /// `keeps_raw::<A>()` holds, and `parts` are those of a live raw descriptor. The caller replaces its
 /// owner word by the header, or frees the header as plain memory.
-unsafe fn raw_header<T, A: Allocator>(parts: Parts<T>, strong: usize) -> NonNull<VecHeader<T, A>> {
-  let layout = VecHeader::<T, A>::LAYOUT;
-  let header = match Memory::allocate(unit_ref::<A>(), layout) {
-    Ok(memory) => memory.into_ptr().cast::<VecHeader<T, A>>(),
-    Err(_) => handle_alloc_error(layout),
-  };
+pub(super) unsafe fn try_raw_header<T, A: Allocator>(
+  parts: Parts<T>,
+  strong: usize,
+) -> Result<NonNull<VecHeader<T, A>>, crate::AllocError> {
+  let memory = Memory::allocate(unit_ref::<A>(), VecHeader::<T, A>::LAYOUT)?;
+  let header = memory.into_ptr().cast::<VecHeader<T, A>>();
   // SAFETY: Fresh memory with the header's layout.
   unsafe { parts.write::<A>(header.as_ptr(), strong) };
-  header
+  Ok(header)
+}
+
+// SAFETY: As for `try_raw_header`.
+unsafe fn raw_header<T, A: Allocator>(parts: Parts<T>, strong: usize) -> NonNull<VecHeader<T, A>> {
+  // SAFETY: The caller supplies the raw descriptor and will install or discard the header.
+  unsafe { try_raw_header::<T, A>(parts, strong) }
+    .unwrap_or_else(|_| handle_alloc_error(VecHeader::<T, A>::LAYOUT))
 }
 
 /// Replaces the owner word of a raw descriptor that the caller owns alone.
@@ -611,6 +617,41 @@ pub(super) unsafe fn box_parts<T, A: Allocator>(parts: Parts<T>) -> *const () {
     .as_ptr()
     .cast_const()
     .cast()
+}
+
+/// Gives the raw descriptor in `slot` a header that holds the source's one reference, through a shared
+/// borrow, and makes no peer. After `Ok` the slot holds a header: this one, or the one that another
+/// borrower has published meanwhile. A refusal leaves the slot as it was.
+///
+/// # Safety
+///
+/// As for [`publish`]: `expected` is the source's raw owner word, as loaded from `slot`,
+/// `keeps_raw::<A>()` holds, and `parts` are those of its whole vector.
+pub(super) unsafe fn try_install<T, A: Allocator>(
+  slot: &AtomicPtr<()>,
+  expected: *const (),
+  parts: Parts<T>,
+) -> Result<(), crate::AllocError> {
+  // SAFETY: The caller's. The loser frees the header as plain memory below.
+  let candidate = unsafe { try_raw_header::<T, A>(parts, 1) }?;
+  let installed = slot.compare_exchange(
+    expected.cast_mut(),
+    candidate.as_ptr().cast(),
+    Ordering::AcqRel,
+    Ordering::Acquire,
+  );
+  if installed.is_err() {
+    // SAFETY: As in `publish`: the unpublished memory is the loser's alone, its raw parts are inert,
+    // and it never held a value of `A`. The winner's header already counts the source.
+    unsafe {
+      drop(Memory::adopt(
+        candidate.cast(),
+        VecHeader::<T, A>::LAYOUT,
+        unit_ref::<A>(),
+      ));
+    }
+  }
+  Ok(())
 }
 
 /// Publishes a header for the raw descriptor in `slot`, for the source and one new peer, and returns

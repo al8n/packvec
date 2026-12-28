@@ -185,7 +185,7 @@ macro_rules! utf8_budget {
         let inline = Vector::INLINE_CAPACITY;
         let limit = match Vector::try_copy_from_str(&"a".repeat(1024)) {
           Ok(_) => 1024,
-          Err(error) => error.available,
+          Err(error) => error.available(),
         };
         checks_utf8::<Vector>(inline, limit, Vector::as_str);
       }

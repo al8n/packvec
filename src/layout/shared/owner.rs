@@ -143,16 +143,12 @@ const BYTES_OPS: *const StorageVtable<u8, DefaultAlloc> = &StorageVtable {
   ..StorageVtable::<u8, DefaultAlloc>::STATIC
 };
 
-/// Keeps `value` in a block behind a read-only table, and returns the owner word. Refused memory ends
-/// the process.
-pub(super) fn manage_read_only<T, A: Allocator, O>(value: O, alloc: A) -> *const () {
-  match Owner::<T, A, O>::new(Owner::<T, A, O>::OPAQUE_OPS, value, alloc) {
-    Ok(block) => tag(block),
-    Err(error) => {
-      drop(error.unfit());
-      unreachable!("an owner's block is refused for memory alone")
-    }
-  }
+/// Keeps `value` in a block behind a read-only table, and returns the owner word.
+pub(super) fn try_manage_read_only<T, A: Allocator, O>(
+  value: O,
+  alloc: A,
+) -> Result<*const (), ConversionError<O>> {
+  Owner::<T, A, O>::new(Owner::<T, A, O>::OPAQUE_OPS, value, alloc).map(tag)
 }
 
 // A block's alignment leaves three low bits for the tag.

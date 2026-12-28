@@ -20,7 +20,7 @@ macro_rules! assert_compares {
 fn deref_as_ref_and_borrow_view_the_current_window() {
   use std::borrow::{Borrow, BorrowMut};
 
-  let mut vector = VecN::<u16, 24>::try_from_slice(&[1, 2, 3, 4]).unwrap();
+  let mut vector = VecN::<u16, 24>::try_inline_from_slice(&[1, 2, 3, 4]).unwrap();
   vector.advance(1);
   assert_eq!(&*vector, &[2, 3, 4]);
   assert_eq!(vector.iter().sum::<u16>(), 9);
@@ -28,7 +28,7 @@ fn deref_as_ref_and_borrow_view_the_current_window() {
   assert_eq!(AsRef::<[u16]>::as_ref(&vector), &[2, 3, 4]);
   assert_eq!(Borrow::<[u16]>::borrow(&vector), &[2, 3, 4]);
 
-  let mut buffer = VecMutN::<u16, 24>::try_from_slice(&[1, 2, 3, 4]).unwrap();
+  let mut buffer = VecMutN::<u16, 24>::try_inline_from_slice(&[1, 2, 3, 4]).unwrap();
   buffer.advance(1);
   buffer[0] = 20;
   AsMut::<[u16]>::as_mut(&mut buffer)[1] = 30;
@@ -41,8 +41,8 @@ fn deref_as_ref_and_borrow_view_the_current_window() {
 
 #[test]
 fn handles_compare_with_slices_arrays_and_each_other() {
-  let vector = VecN::<u8, 24>::try_from_slice(b"bcd").unwrap();
-  let buffer = VecMutN::<u8, 24>::try_from_slice(b"bcd").unwrap();
+  let vector = VecN::<u8, 24>::try_inline_from_slice(b"bcd").unwrap();
+  let buffer = VecMutN::<u8, 24>::try_inline_from_slice(b"bcd").unwrap();
   for (other, order) in [
     (&b"bcd"[..], Equal),
     (&b"bce"[..], Less),
@@ -63,7 +63,7 @@ fn handles_compare_with_slices_arrays_and_each_other() {
   assert_compares!(vector, buffer, Equal);
   let larger = VecN::<u8, 24>::try_from_static(b"bcz").unwrap();
   assert_compares!(vector, larger, Less);
-  let smaller = VecMutN::<u8, 24>::try_from_slice(b"b").unwrap();
+  let smaller = VecMutN::<u8, 24>::try_inline_from_slice(b"b").unwrap();
   assert_compares!(buffer, smaller, Greater);
   assert_compares!(larger, buffer, Greater);
   assert_compares!(smaller, vector, Less);
@@ -72,8 +72,8 @@ fn handles_compare_with_slices_arrays_and_each_other() {
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[test]
 fn handles_compare_with_vectors() {
-  let vector = VecN::<u16, 24>::try_from_slice(&[1, 2]).unwrap();
-  let buffer = VecMutN::<u16, 24>::try_from_slice(&[1, 2]).unwrap();
+  let vector = VecN::<u16, 24>::try_inline_from_slice(&[1, 2]).unwrap();
+  let buffer = VecMutN::<u16, 24>::try_inline_from_slice(&[1, 2]).unwrap();
   for (other, order) in [
     ([1u16, 2].to_vec(), Equal),
     ([1u16, 3].to_vec(), Less),
@@ -86,12 +86,12 @@ fn handles_compare_with_vectors() {
 
 #[test]
 fn partial_orders_follow_partially_ordered_elements() {
-  let nan = VecN::<f32, 24>::try_from_slice(&[f32::NAN]).unwrap();
+  let nan = VecN::<f32, 24>::try_inline_from_slice(&[f32::NAN]).unwrap();
   let same = nan.clone();
   assert!(nan != same);
   assert_eq!(nan.partial_cmp(&same), None);
   assert_eq!(nan.partial_cmp(&[1.0f32][..]), None);
-  let one = VecMutN::<f32, 24>::try_from_slice(&[1.0]).unwrap();
+  let one = VecMutN::<f32, 24>::try_inline_from_slice(&[1.0]).unwrap();
   assert_eq!(one.partial_cmp(&[2.0f32][..]), Some(Less));
   assert_eq!(one.partial_cmp(&nan), None);
 }
@@ -108,7 +108,7 @@ fn order_hash_and_borrow_follow_the_visible_elements() {
   };
 
   let hasher = BuildHasherDefault::<DefaultHasher>::default();
-  let mut inline = VecN::<u8, 24>::try_from_slice(b"xabc").unwrap();
+  let mut inline = VecN::<u8, 24>::try_inline_from_slice(b"xabc").unwrap();
   inline.advance(1);
   let borrowed = VecN::<u8, 24>::try_from_static(b"abc").unwrap();
   assert_eq!(inline, borrowed);
@@ -116,7 +116,7 @@ fn order_hash_and_borrow_follow_the_visible_elements() {
   assert_eq!(hasher.hash_one(&inline), hasher.hash_one(b"abc".as_slice()));
   assert_eq!(hasher.hash_one(&inline), hasher.hash_one(&borrowed));
 
-  let other = VecN::<u8, 24>::try_from_slice(b"abd").unwrap();
+  let other = VecN::<u8, 24>::try_inline_from_slice(b"abd").unwrap();
   assert_eq!(inline.cmp(&other), Less);
   let set: HashSet<_> = [inline.clone(), other.clone()].into_iter().collect();
   assert!(set.contains(b"abc".as_slice()));
@@ -128,13 +128,13 @@ fn order_hash_and_borrow_follow_the_visible_elements() {
     Some(&b"abc"[..])
   );
 
-  let mut buffer = VecMutN::<u8, 24>::try_from_slice(b"xabc").unwrap();
+  let mut buffer = VecMutN::<u8, 24>::try_inline_from_slice(b"xabc").unwrap();
   buffer.advance(1);
-  let copy = VecMutN::<u8, 24>::try_from_slice(b"abc").unwrap();
+  let copy = VecMutN::<u8, 24>::try_inline_from_slice(b"abc").unwrap();
   assert_eq!(buffer, copy);
   assert_eq!(buffer.cmp(&copy), Equal);
   assert_eq!(hasher.hash_one(&buffer), hasher.hash_one(b"abc".as_slice()));
-  let next = VecMutN::<u8, 24>::try_from_slice(b"abd").unwrap();
+  let next = VecMutN::<u8, 24>::try_inline_from_slice(b"abd").unwrap();
   assert_eq!(buffer.cmp(&next), Less);
   let set: HashSet<_> = [buffer, next].into_iter().collect();
   assert!(set.contains(b"abd".as_slice()));
@@ -147,21 +147,21 @@ fn order_hash_and_borrow_follow_the_visible_elements() {
 
 #[test]
 fn debug_prints_the_elements_as_a_slice_does() {
-  let vector = VecN::<u8, 24>::try_from_slice(b"a\0'").unwrap();
+  let vector = VecN::<u8, 24>::try_inline_from_slice(b"a\0'").unwrap();
   let slice = vector.as_slice();
   assert_eq!(format!("{vector:?}"), format!("{slice:?}"));
   assert_eq!(format!("{vector:?}"), "[97, 0, 39]");
   // The `b"…"` text is one call away, with the escapes of std.
   assert_eq!(vector.escape_ascii().to_string(), "a\\x00\\'");
 
-  let buffer = VecMutN::<u16, 24>::try_from_slice(&[1, 2]).unwrap();
+  let buffer = VecMutN::<u16, 24>::try_inline_from_slice(&[1, 2]).unwrap();
   assert_eq!(format!("{buffer:?}"), "[1, 2]");
   assert_eq!(format!("{buffer:#?}"), format!("{:#?}", [1u16, 2]));
 }
 
 #[test]
 fn references_iterate_over_the_visible_elements() {
-  let mut vector = VecN::<u8, 24>::try_from_slice(b"xabc").unwrap();
+  let mut vector = VecN::<u8, 24>::try_inline_from_slice(b"xabc").unwrap();
   vector.advance(1);
   let mut seen = StdVec::new();
   for byte in &vector {
@@ -169,7 +169,7 @@ fn references_iterate_over_the_visible_elements() {
   }
   assert_eq!(seen, b"abc");
 
-  let mut buffer = VecMutN::<u8, 24>::try_from_slice(b"xabc").unwrap();
+  let mut buffer = VecMutN::<u8, 24>::try_inline_from_slice(b"xabc").unwrap();
   buffer.advance(1);
   for byte in &mut buffer {
     *byte = byte.to_ascii_uppercase();
@@ -187,7 +187,7 @@ fn extend_appends_elements_references_and_handles() {
   buffer.extend([1u8, 2]);
   buffer.extend(&[3u8, 4]);
   buffer.extend([
-    Vec::<u8>::try_from_slice(&[5, 6]).unwrap(),
+    Vec::<u8>::try_inline_from_slice(&[5, 6]).unwrap(),
     Vec::<u8>::from_static(&[7]),
   ]);
   assert_eq!(buffer, [1, 2, 3, 4, 5, 6, 7]);
@@ -261,7 +261,7 @@ fn default_and_clone_give_independent_buffers() {
   assert!(empty.is_empty());
   assert_eq!(empty.capacity(), VecMutN::<u8, 24>::INLINE_CAPACITY);
 
-  let mut source = VecMutN::<u8, 24>::try_from_slice(b"abcdef").unwrap();
+  let mut source = VecMutN::<u8, 24>::try_inline_from_slice(b"abcdef").unwrap();
   source.advance(2);
   let mut copy = source.clone();
   copy[0] = b'X';
@@ -323,7 +323,7 @@ fn vectors_convert_into_both_four_word_handles_without_copying() {
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[test]
 fn buffers_convert_into_vectors() {
-  let buffer = VecMutN::<u16, 24>::try_from_slice(&[1, 2]).unwrap();
+  let buffer = VecMutN::<u16, 24>::try_inline_from_slice(&[1, 2]).unwrap();
   assert_eq!(StdVec::from(buffer), [1, 2]);
 
   let words = VecMutN::<String, 0>::from(vec!["w".to_owned()]);

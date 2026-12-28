@@ -5,7 +5,7 @@ use super::{Buf, BufMut, IntoIter, UninitSlice, panic_advance, panic_copy_to_byt
 use crate::LocalVec;
 use crate::{
   Bytes, BytesMut, InlineSize, Vec, VecMut,
-  error::{OutOfBounds, TryCopyToBytesError, TryGetError, TryPutError},
+  error::{OutOfBounds, TryCopyToBytesError, TryGetError, TryPutError, TryReserveError},
 };
 use core::{
   alloc::Allocator,
@@ -296,7 +296,7 @@ impl<S: InlineSize, A: Allocator> Vec<u8, S, A> {
   /// - **With the default allocator, no copy** from a static slice or a heap block. The returned
   ///   handle shares the storage and keeps it alive. As with [`Clone`], an exact-capacity vector
   ///   adopted without a block allocates its shared block from the default allocator on its first
-  ///   share.
+  ///   share. [`Self::try_to_default_bytes`] reports a refusal of that block, too.
   /// - **With any other allocator, no copy from a static slice, and a copy from a heap block.**
   ///   Past what a `Bytes` holds inline that is one allocation of the length, from the default
   ///   allocator, without cloning or asking `A` for memory. The returned handle does not borrow `A`
@@ -308,29 +308,62 @@ impl<S: InlineSize, A: Allocator> Vec<u8, S, A> {
   ///
   /// # Panics
   ///
-  /// Panics if the bytes must be copied and a new `Bytes` cannot hold them, which happens only
-  /// without shared ownership. Use [`Self::try_to_default_bytes`] to receive an error instead.
+  /// Panics if the bytes must be copied and a new `Bytes` cannot hold them (`capacity overflow` or
+  /// without shared ownership). Refused memory ends the process via `handle_alloc_error`. Use
+  /// [`Self::try_to_default_bytes`] to receive an error instead.
   #[track_caller]
   pub fn to_default_bytes(&self) -> Bytes {
     match self.try_to_default_bytes() {
       Ok(bytes) => bytes,
-      Err(error) => panic_copy_to_bytes(error),
+      Err(TryReserveError::Bounded(error)) => {
+        panic_copy_to_bytes(TryCopyToBytesError::Capacity(error))
+      }
+      Err(TryReserveError::CapacityOverflow) => panic!("capacity overflow"),
+      Err(TryReserveError::AllocError) => {
+        #[cfg(packvec_atomic)]
+        {
+          let layout = Bytes::<crate::DefaultAlloc>::copy_layout(self.len())
+            .expect("the layout was asked for");
+          std::alloc::handle_alloc_error(layout)
+        }
+        #[cfg(not(packvec_atomic))]
+        {
+          unreachable!("no allocation is requested without shared ownership")
+        }
+      }
     }
   }
 
   /// The same bytes as a [`Bytes`] of the default allocator, at the cost of
-  /// [`Self::to_default_bytes`], or returns an error where that panics. A custom allocator `A` is
-  /// never asked for memory.
-  pub fn try_to_default_bytes(&self) -> Result<Bytes, TryCopyToBytesError> {
+  /// [`Self::to_default_bytes`], or returns an error where that panics or allocation fails. A
+  /// custom allocator `A` is never asked for memory.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`TryReserveError::Bounded`] if the bytes must be copied and a new `Bytes` cannot
+  /// hold them, [`TryReserveError::CapacityOverflow`] if the copy and its shared block would
+  /// exceed `isize::MAX` bytes, and [`TryReserveError::AllocError`] if the default allocator
+  /// refuses the copy, or the shared block of an adopted vector that has none yet.
+  pub fn try_to_default_bytes(&self) -> Result<Bytes, TryReserveError> {
     if let Some(slice) = self.as_static_slice() {
       return Ok(Bytes::from_static(slice));
     }
-    if crate::layout::is_default::<A>() {
+    if !self.is_inline_storage() && crate::layout::is_default::<A>() {
+      // The clone below would ask for the shared block of a vector that has none, and end the
+      // process on a refusal.
+      self
+        .try_install_header()
+        .map_err(|_| TryReserveError::AllocError)?;
       let mut cloned = self.clone();
       let len = cloned.len();
-      return Buf::try_copy_to_bytes(&mut cloned, len);
+      if let Some(bytes) = cloned.as_default_bytes() {
+        return Ok(bytes.split_to(len));
+      }
+      if let Some(frame) = cloned.hand_over(len) {
+        return Ok(frame);
+      }
     }
-    Ok(Bytes::try_copy_from_slice(self.as_slice())?)
+    Bytes::try_copy_from_slice_in(self.as_slice(), crate::DEFAULT_ALLOC)
   }
 
   /// This handle, when it is a `Bytes` by its full name.
@@ -517,10 +550,7 @@ unsafe impl<S: InlineSize, A: Allocator> BufMut for VecMut<u8, S, A> {
   unsafe fn try_advance_mut(&mut self, cnt: usize) -> Result<(), TryPutError> {
     let available = self.capacity() - self.len();
     if cnt > available {
-      return Err(TryPutError {
-        requested: cnt,
-        available,
-      });
+      return Err(TryPutError::new(cnt, available));
     }
     // SAFETY: The caller initialized the next `cnt` bytes of the chunk, and `cnt` is within the
     // spare capacity that `advance_mut` checks it against.
@@ -645,10 +675,7 @@ fn put_buf<S: InlineSize, A: Allocator, T: Buf>(
   let requested = src.remaining();
   let available = buffer.remaining_mut();
   if requested > available {
-    return Err(TryPutError {
-      requested,
-      available,
-    });
+    return Err(TryPutError::new(requested, available));
   }
 
   // With shared ownership, an empty buffer whose storage is its own inline payload takes over the
@@ -673,10 +700,7 @@ fn put_buf<S: InlineSize, A: Allocator, T: Buf>(
   // which then moves nothing.
   let first = src.chunk().len();
   if first == 0 && requested != 0 {
-    return Err(TryPutError {
-      requested,
-      available,
-    });
+    return Err(TryPutError::new(requested, available));
   }
   if first < requested {
     // In case the src isn't contiguous, reserve upfront, as `bytes` does, so a source that
@@ -690,19 +714,13 @@ fn put_buf<S: InlineSize, A: Allocator, T: Buf>(
     let s = src.chunk();
     let cnt = usize::min(s.len(), left);
     if cnt == 0 {
-      return Err(TryPutError {
-        requested: src.remaining(),
-        available: buffer.remaining_mut(),
-      });
+      return Err(TryPutError::new(src.remaining(), buffer.remaining_mut()));
     }
     buffer.extend_from_slice(&s[..cnt]);
     src.advance(cnt);
     left -= cnt;
     if src.remaining() != left {
-      return Err(TryPutError {
-        requested: src.remaining(),
-        available: buffer.remaining_mut(),
-      });
+      return Err(TryPutError::new(src.remaining(), buffer.remaining_mut()));
     }
   }
   Ok(())
@@ -759,10 +777,7 @@ fn take_frame<S: InlineSize, T: Buf>(
     return Ok(false);
   }
   if !handed || frame.len() != requested || left != 0 {
-    return Err(TryPutError {
-      requested: left,
-      available: buffer.remaining_mut(),
-    });
+    return Err(TryPutError::new(left, buffer.remaining_mut()));
   }
   if let Some(buffer) = S::as_default_vec_mut(buffer) {
     *buffer = frame;

@@ -109,28 +109,13 @@ impl<S: InlineSize> Utf8VecMut<S> {
     VecMut::try_with_capacity(capacity).map(|inner| Self { inner })
   }
 
-  /// Copies `s` inline, returning `None` if its byte length exceeds
-  /// [`Self::INLINE_CAPACITY`].
+  /// Copies `s` inline, returning `None` for any string that would need the heap.
+  ///
+  /// Returns `None` if `s.len()` exceeds [`Self::INLINE_CAPACITY`]. Use
+  /// [`Self::try_copy_from_str`] to allocate on the heap when the buffer can grow.
   #[inline]
-  pub fn try_from_str(s: &str) -> Option<Self> {
-    VecMut::try_from_slice(s.as_bytes()).map(|inner| Self { inner })
-  }
-
-  /// Copies `s` into a new mutable UTF-8 buffer, using inline storage when it
-  /// fits and growing onto the heap otherwise.
-  ///
-  /// # Panics
-  ///
-  /// Panics if `s` exceeds capacity on a bounded handle or allocation overflows.
-  /// [`Self::try_copy_from_str`] returns an error instead.
-  #[track_caller]
-  pub fn copy_from_str(s: &str) -> Self
-  where
-    S: WritableSize<u8>,
-  {
-    let mut buf = Self::with_capacity(s.len());
-    buf.push_str(s);
-    buf
+  pub fn try_inline_from_str(s: &str) -> Option<Self> {
+    VecMut::try_inline_from_slice(s.as_bytes()).map(|inner| Self { inner })
   }
 
   /// Copies `s` into a new mutable UTF-8 buffer, or returns [`TryReserveError`].
@@ -212,7 +197,7 @@ impl<S: InlineSize> Utf8VecMut<S> {
   where
     S: WritableSize<u8>,
   {
-    if let Some(inline) = Self::try_from_str(&s) {
+    if let Some(inline) = Self::try_inline_from_str(&s) {
       return Ok(inline);
     }
     if VecMut::<u8, S>::GROWS {
@@ -310,15 +295,9 @@ impl<S: InlineSize, A: Allocator> Utf8VecMut<S, A> {
     VecMut::try_with_capacity_in(capacity, alloc).map(|inner| Self { inner })
   }
 
-  /// Copies `s` into a new mutable UTF-8 buffer in `alloc`, as [`Utf8VecMut::copy_from_str`] does with
-  /// the default allocator.
-  ///
-  /// # Panics
-  ///
-  /// Panics where [`Utf8VecMut::copy_from_str`] does. [`Self::try_copy_from_str_in`] returns an error
-  /// instead, allocation failure included.
+  #[cfg(any(feature = "std", feature = "alloc", feature = "serde"))]
   #[track_caller]
-  pub fn copy_from_str_in(s: &str, alloc: A) -> Self
+  pub(crate) fn copy_in(s: &str, alloc: A) -> Self
   where
     S: WritableSize<u8>,
   {
@@ -1479,21 +1458,7 @@ impl<S: WritableSize<u8> + class::Growable> From<&str> for Utf8VecMut<S> {
   #[track_caller]
   #[inline]
   fn from(s: &str) -> Self {
-    Self::copy_from_str(s)
-  }
-}
-
-/// Copies the string inline when it fits without an allocator.
-#[cfg(not(any(feature = "std", feature = "alloc")))]
-impl<S: WritableSize<u8>> TryFrom<&str> for Utf8VecMut<S> {
-  type Error = TryPutError;
-
-  #[inline]
-  fn try_from(s: &str) -> Result<Self, Self::Error> {
-    Self::try_from_str(s).ok_or(TryPutError {
-      requested: s.len(),
-      available: Self::INLINE_CAPACITY,
-    })
+    Self::copy_in(s, crate::DEFAULT_ALLOC)
   }
 }
 
@@ -1503,7 +1468,7 @@ impl<S: WritableSize<u8>> TryFrom<&str> for Utf8VecMut<S> {
 impl<S: WritableSize<u8> + class::Growable> From<String> for Utf8VecMut<S> {
   #[inline]
   fn from(s: String) -> Self {
-    if let Some(inline) = Self::try_from_str(&s) {
+    if let Some(inline) = Self::try_inline_from_str(&s) {
       return inline;
     }
     Self {
@@ -1532,7 +1497,7 @@ impl<S: WritableSize<u8> + class::Growable> From<Cow<'_, str>> for Utf8VecMut<S>
   #[inline]
   fn from(s: Cow<'_, str>) -> Self {
     match s {
-      Cow::Borrowed(text) => Self::copy_from_str(text),
+      Cow::Borrowed(text) => Self::from(text),
       Cow::Owned(text) => Self::from(text),
     }
   }
@@ -1570,13 +1535,7 @@ impl<S: WritableSize<u8>> TryFrom<&[u8]> for Utf8VecMut<S> {
   #[inline]
   fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
     if !VecMut::<u8, S>::GROWS && bytes.len() > Self::INLINE_CAPACITY {
-      return Err(
-        TryPutError {
-          requested: bytes.len(),
-          available: Self::INLINE_CAPACITY,
-        }
-        .into(),
-      );
+      return Err(TryPutError::new(bytes.len(), Self::INLINE_CAPACITY).into());
     }
     if bytes.len() > isize::MAX as usize {
       return Err(TryReserveError::CapacityOverflow.into());

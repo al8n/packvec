@@ -24,9 +24,11 @@ use std::{rc::Rc, vec::Vec as StdVec};
 /// A positive `S` specifies the exact size in bytes. Zero also selects four words.
 ///
 /// The handle has this size for every allocator `A`, which lives in the heap block of the vector or
-/// the owner. No method asks for `A: Clone`. An `Rc<[T]>` is std's block, so a handle over one is on
-/// the default allocator, and [`Self::allocator`] is `None`. Every `LocalVec` holds an external
-/// owner, so it has no allocator-free [`Vec::blank`](crate::Vec::blank) constructor.
+/// the owner. No method asks for `A: Clone`. An `Rc<[T]>` adopted through [`LocalVec::from_rc`],
+/// [`LocalVec::try_from_rc`], or `TryFrom<Rc<[T]>>` uses std's block, so such a handle is on the
+/// default allocator and [`Self::allocator`] is `None`; passing an `Rc<[T]>` to an owner
+/// constructor treats it as a custom owner. Every `LocalVec` holds an external owner, so it has no
+/// allocator-free [`Vec::blank`](crate::Vec::blank) constructor.
 ///
 /// ```compile_fail
 /// fn send<T: Send>() {}
@@ -68,7 +70,7 @@ pub(crate) const MAX_RC_BYTES: usize =
 
 // Odd owner words (`bits & 1 != 0`) encode the hidden prefix and suffix of a
 // directly held `Rc<[T]>`. Even words with both low bits clear (`bits & 3 == 0`)
-// are `Rc::into_raw` pointers to `Owner<T>`, while even words with low bits
+// are pointers to `Owner<T>`, while even words with low bits
 // `10` (`bits & 3 == 2`) are tagged pointers to a `Managed<A, O>`. The first two
 // occur under the default allocator alone, whose block the `Rc` is.
 const DIRECT: *const () = ptr::without_provenance(1);
@@ -76,8 +78,9 @@ const MANAGED_TAG: usize = 2;
 const COUNT_BITS: u32 = usize::BITS / 2 - 1;
 const COUNT_MASK: usize = (1 << COUNT_BITS) - 1;
 
-#[repr(align(4))]
-struct Owner<T>(Rc<[T]>);
+// The original Rc must remain recoverable, even when its hidden ends need a separate
+// block. An untagged block distinguishes it from an Rc passed as an opaque owner.
+type Owner<T> = Managed<DefaultAlloc, Rc<[T]>>;
 
 // What a handle does with an owner whose type it does not know. It names neither the element nor the
 // allocator, so a handle whose lifetimes were shortened still runs the right one.
@@ -176,7 +179,7 @@ enum Backing<T> {
     prefix: usize,
     suffix: usize,
   },
-  Indirect(*const Owner<T>),
+  Indirect(NonNull<Owner<T>>),
   Managed(*const ()),
 }
 
@@ -338,8 +341,10 @@ impl<T, S: InlineSize> LocalVec<T, S> {
   }
 
   /// Returns a strong reference to the entire original `Rc<[T]>` allocation,
-  /// including any elements outside this window, or returns `self` if this
-  /// handle is backed by a custom owner rather than an `Rc<[T]>`.
+  /// including any elements outside this window, for a handle built with
+  /// [`LocalVec::from_rc`], [`LocalVec::try_from_rc`], or `TryFrom<Rc<[T]>>`.
+  /// Returns `self` if this handle was built from a vector or through an owner
+  /// constructor (including when an `Rc<[T]>` was passed as a custom owner).
   pub fn try_into_original_rc(self) -> Result<Rc<[T]>, Self> {
     let backing = self.backing();
     match backing {
@@ -349,13 +354,9 @@ impl<T, S: InlineSize> LocalVec<T, S> {
         Ok(unsafe { Rc::from_raw(original) })
       }
       Backing::Indirect(header) => {
-        core::mem::forget(self);
-        // SAFETY: Transfer this descriptor's reference to the metadata owner.
-        let owned = unsafe { Rc::from_raw(header) };
-        Ok(match Rc::try_unwrap(owned) {
-          Ok(owner) => owner.0,
-          Err(shared) => Rc::clone(&shared.0),
-        })
+        // SAFETY: This handle holds the metadata block, and thus its original Rc, until
+        // the returned reference has been acquired.
+        Ok(Rc::clone(unsafe { Owner::value(header) }))
       }
       Backing::Managed(_) => Err(self),
     }
@@ -541,7 +542,34 @@ impl<T, S: InlineSize, A: Allocator> LocalVec<T, S, A> {
     Self::window(data, tag(block), len)
   }
 
-  /// Borrows the allocator in this handle's heap block. `None` over an `Rc<[T]>`, whose block is std's.
+  /// Prepares this handle and its descendants for allocation-free cloning, slicing, splitting and
+  /// trimming.
+  ///
+  /// Vectors and custom owners already have a shared block. Only a direct `Rc` window whose
+  /// subranges can exceed the space for hidden ends needs a block for its metadata. The
+  /// original `Rc` remains available through [`LocalVec::try_into_original_rc`].
+  ///
+  /// # Errors
+  ///
+  /// Returns [`AllocError`](crate::AllocError) on refusal, leaving the handle and the
+  /// address of its elements unchanged.
+  pub fn try_share(&mut self) -> Result<(), crate::AllocError> {
+    if let Backing::Direct {
+      original,
+      prefix,
+      suffix,
+    } = self.backing()
+      && prefix.max(suffix) + self.len() > COUNT_MASK
+    {
+      let owner = Self::try_indirect_owner(original).map_err(|_| crate::AllocError)?;
+      *self = Self::window(self.layout.data().cast(), owner, self.len());
+    }
+    Ok(())
+  }
+
+  /// Borrows the allocator in this handle's heap block. Returns `None` for handles built with
+  /// [`LocalVec::from_rc`], [`LocalVec::try_from_rc`], or `TryFrom<Rc<[T]>>`, whose block is std's;
+  /// an `Rc<[T]>` passed to an owner constructor is stored as a custom owner and returns `Some`.
   pub fn allocator(&self) -> Option<&A> {
     match self.backing() {
       // SAFETY: The word is that of a managed owner over `A`, to which this handle has a reference.
@@ -581,7 +609,8 @@ impl<T, S: InlineSize, A: Allocator> LocalVec<T, S, A> {
       };
     }
     if bits & 3 == 0 {
-      return Backing::Indirect(owner.cast());
+      // SAFETY: An untagged owner is the non-null address of a live Rc metadata block.
+      return Backing::Indirect(unsafe { NonNull::new_unchecked(owner.cast_mut().cast()) });
     }
     debug_assert_eq!(bits & 3, MANAGED_TAG);
     Backing::Managed(owner)
@@ -621,7 +650,7 @@ impl<T, S: InlineSize, A: Allocator> LocalVec<T, S, A> {
           return self.keep_range_indirect(data, original, range.len());
         }
       }
-      Backing::Indirect(header) => header.cast(),
+      Backing::Indirect(header) => header.as_ptr().cast(),
       Backing::Managed(managed) => managed,
     };
     self.layout = Layout::external(data, owner, range.len(), NonZeroU8::new(EXTERNAL).unwrap());
@@ -647,8 +676,9 @@ impl<T, S: InlineSize, A: Allocator> LocalVec<T, S, A> {
   /// An empty range shares the owner too. This departs from
   /// [`Vec::slice`](crate::Vec::slice) and `bytes::Bytes::slice`, which return
   /// an empty handle that holds no storage: every `LocalVec` holds its owner,
-  /// so that [`LocalVec::try_into_original_rc`] gives the same answer for a window
-  /// of any length. `bytes` has no thread-local type and no original-`Rc` API.
+  /// so that on default-allocator handles [`LocalVec::try_into_original_rc`] gives
+  /// the same answer for a window of any length. `bytes` has no thread-local type
+  /// and no original-`Rc` API.
   ///
   /// # Panics
   ///
@@ -697,10 +727,10 @@ impl<T, S: InlineSize, A: Allocator> LocalVec<T, S, A> {
         }
       }
       Backing::Indirect(header) => {
-        // SAFETY: The source pins the metadata owner. The new handle owns the
-        // reference taken here.
-        unsafe { Rc::increment_strong_count(header) };
-        header.cast()
+        // SAFETY: The source pins this untagged metadata block with a Cell count.
+        // The new handle takes the additional reference.
+        unsafe { block::retain_managed::<Cell<usize>>(header.as_ptr().cast()) };
+        header.as_ptr().cast()
       }
       Backing::Managed(managed) => {
         // SAFETY: The source pins the managed owner. The new handle owns the
@@ -718,14 +748,21 @@ impl<T, S: InlineSize, A: Allocator> LocalVec<T, S, A> {
   #[cold]
   #[inline(never)]
   fn indirect_owner(original: *const [T]) -> *const () {
-    // SAFETY: The source pins the original Rc. The new metadata owner holds
-    // the reference taken here, and an unwind out of the allocation below
-    // releases it with `retained`.
+    Self::try_indirect_owner(original).unwrap_or_else(|error| {
+      drop(error.unfit());
+      unreachable!("an owner's block is refused for memory alone")
+    })
+  }
+
+  fn try_indirect_owner(original: *const [T]) -> Result<*const (), ConversionError<Rc<[T]>>> {
+    // SAFETY: The source pins this exact Rc pointer and length. The extra reference goes
+    // into the metadata block on success and into the error on refusal.
     let retained = unsafe {
       Rc::increment_strong_count(original);
       Rc::from_raw(original)
     };
-    Rc::into_raw(Rc::new(Owner(retained))).cast()
+    Owner::<T>::new(Owner::<T>::OWNER_OPS, retained, DEFAULT_ALLOC)
+      .map(|block| block.as_ptr().cast_const().cast())
   }
 
   /// Skips `count` elements at the front.
@@ -771,12 +808,12 @@ impl<T, S: InlineSize> TryFrom<Rc<[T]>> for LocalVec<T, S> {
 
 impl<T, S: InlineSize, A: Allocator> Clone for LocalVec<T, S, A> {
   fn clone(&self) -> Self {
-    // SAFETY: The source pins the allocation that produced this raw pointer.
-    // The new descriptor owns exactly the additional reference taken here.
+    // SAFETY: The source pins the original Rc or a block with a Cell count. An indirect
+    // block is already untagged. The copied descriptor owns the extra reference.
     unsafe {
       match self.backing() {
         Backing::Direct { original, .. } => Rc::increment_strong_count(original),
-        Backing::Indirect(header) => Rc::increment_strong_count(header),
+        Backing::Indirect(header) => block::retain_managed::<Cell<usize>>(header.as_ptr().cast()),
         Backing::Managed(managed) => retain_managed(managed),
       }
       if Layout::<T, S>::COMPACT_EXTERNAL {
@@ -794,14 +831,25 @@ impl<T: fmt::Debug, S: InlineSize, A: Allocator> fmt::Debug for LocalVec<T, S, A
   }
 }
 
+// The block of an `Rc` whose hidden ends passed the compact counts. It is out of line, so that the
+// destructor of every other handle stays as short as the count of an `Rc`.
+//
+// SAFETY: `header` is a live block of that kind, and the caller gives up one reference to it.
+#[cold]
+#[inline(never)]
+unsafe fn release_indirect<T>(header: NonNull<Owner<T>>) {
+  // SAFETY: The caller's.
+  unsafe { Owner::release(header) }
+}
+
 impl<T, S: InlineSize, A: Allocator> Drop for LocalVec<T, S, A> {
   fn drop(&mut self) {
-    // SAFETY: This descriptor owns exactly one reference of the selected
-    // type. Releasing the backing drops its elements or managed owner.
+    // SAFETY: This descriptor gives up its one reference. The untagged indirect block
+    // contains the original Rc and was made with the default allocator.
     unsafe {
       match self.backing() {
         Backing::Direct { original, .. } => Rc::decrement_strong_count(original),
-        Backing::Indirect(header) => Rc::decrement_strong_count(header),
+        Backing::Indirect(header) => release_indirect(header),
         Backing::Managed(managed) => (managed_ops(managed).drop)(managed),
       }
     }

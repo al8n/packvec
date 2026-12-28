@@ -70,10 +70,7 @@ impl WasmUtf8Bytes {
       .map_err(JsError::from)?;
     let available = Utf8Bytes::copy_limit();
     if out_len > available {
-      return Err(JsError::from(TryPutError {
-        requested: out_len,
-        available,
-      }));
+      return Err(JsError::from(TryPutError::new(out_len, available)));
     }
     if out_len <= Utf8Bytes::INLINE_CAPACITY {
       let mut inline = Utf8BytesMut::new();
@@ -91,12 +88,7 @@ impl WasmUtf8Bytes {
       debug_assert_eq!(text.len(), out_len);
       Utf8Bytes::try_from_string(text)
         .map(Self::from_inner)
-        .map_err(|left| {
-          JsError::from(TryPutError {
-            requested: left.len(),
-            available,
-          })
-        })
+        .map_err(|left| JsError::from(TryPutError::new(left.len(), available)))
     }
     #[cfg(not(packvec_atomic))]
     {
@@ -117,13 +109,10 @@ impl WasmUtf8Bytes {
   pub fn from_bytes_lossy(data: &[u8]) -> Result<WasmUtf8Bytes, JsError> {
     let available = Utf8Bytes::copy_limit();
     if data.len() > available {
-      return Err(JsError::from(TryPutError {
-        requested: data.len(),
-        available,
-      }));
+      return Err(JsError::from(TryPutError::new(data.len(), available)));
     }
     if let Ok(text) = crate::utf8::validate_utf8(data) {
-      return Utf8Bytes::try_copy_from_str(text)
+      return Utf8Bytes::try_copy_from_str_in(text, crate::DEFAULT_ALLOC)
         .map(Self::from_inner)
         .map_err(JsError::from);
     }
@@ -480,10 +469,10 @@ impl WasmUtf8BytesMut {
   /// `U+FFFD`.
   pub fn from_bytes_lossy(data: &[u8]) -> Result<WasmUtf8BytesMut, JsError> {
     if !BytesMut::GROWS && data.len() > Utf8BytesMut::INLINE_CAPACITY {
-      return Err(JsError::from(TryReserveError::Bounded(TryPutError {
-        requested: data.len(),
-        available: Utf8BytesMut::INLINE_CAPACITY,
-      })));
+      return Err(JsError::from(TryReserveError::Bounded(TryPutError::new(
+        data.len(),
+        Utf8BytesMut::INLINE_CAPACITY,
+      ))));
     }
     if let Ok(text) = crate::utf8::validate_utf8(data) {
       return Utf8BytesMut::try_copy_from_str(text)
@@ -914,10 +903,7 @@ impl WasmUtf8BytesMut {
         self.inner = error.into_value();
         Err(match kind {
           ConversionErrorKind::AllocError => JsError::from(TryReserveError::AllocError),
-          _ => JsError::from(TryPutError {
-            requested: self.inner.len(),
-            available: Utf8Bytes::copy_limit(),
-          }),
+          _ => JsError::from(TryPutError::new(self.inner.len(), Utf8Bytes::copy_limit())),
         })
       }
     }

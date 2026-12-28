@@ -41,7 +41,10 @@ fn an_arenas_handle_serializes_with_serde_as_any_other() {
   assert_ser_tokens(&BytesMut::from(TEXT.as_bytes()), &bytes);
   assert_ser_tokens(&buffer(book.ledger()), &bytes);
   assert_ser_tokens(&local(book.ledger()), &bytes);
-  assert_ser_tokens(&Utf8BytesMut::copy_from_str_in(TEXT, book.ledger()), &text);
+  assert_ser_tokens(
+    &Utf8BytesMut::try_copy_from_str_in(TEXT, book.ledger()).unwrap(),
+    &text,
+  );
   #[cfg(packvec_atomic)]
   {
     assert_ser_tokens(
@@ -67,7 +70,7 @@ fn an_arenas_handle_serializes_with_borsh_as_any_other() {
   let expected = written(&BytesMut::from(TEXT.as_bytes()));
   assert_eq!(written(&buffer(book.ledger())), expected);
   assert_eq!(written(&local(book.ledger())), expected);
-  let text = Utf8BytesMut::copy_from_str_in(TEXT, book.ledger());
+  let text = Utf8BytesMut::try_copy_from_str_in(TEXT, book.ledger()).unwrap();
   assert_eq!(written(&text), expected);
   drop(text);
   #[cfg(packvec_atomic)]
@@ -106,7 +109,7 @@ fn vitrina_walks_an_arenas_handle() {
   walk(&buffer(book.ledger()));
   walk(&local(book.ledger()));
   constant(&local(book.ledger()));
-  viewable(&Utf8BytesMut::copy_from_str_in(TEXT, book.ledger()));
+  viewable(&Utf8BytesMut::try_copy_from_str_in(TEXT, book.ledger()).unwrap());
   #[cfg(packvec_atomic)]
   {
     let bytes = Bytes::copy_from_slice_in(TEXT.as_bytes(), book.ledger());

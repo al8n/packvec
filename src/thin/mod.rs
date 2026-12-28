@@ -856,16 +856,10 @@ impl<T, A: Allocator> Unpin for ThinVec<T, A> {}
 impl<T> ThinVec<T> {
   /// Creates an empty `ThinVec` without allocating.
   #[inline]
-  pub const fn empty() -> Self {
+  pub const fn new() -> Self {
     Self {
       raw: ThinRaw::empty(),
     }
-  }
-
-  /// Creates an empty `ThinVec` without allocating, identical to [`Self::empty`].
-  #[inline]
-  pub const fn new() -> Self {
-    Self::empty()
   }
 }
 
@@ -1239,7 +1233,7 @@ impl<T, A: Allocator> ThinVec<T, A> {
   /// [`Unrepresentable`](crate::ConversionErrorKind::Unrepresentable) if the handle is empty and so has
   /// no allocator to give, and [`AllocError`](crate::ConversionErrorKind::AllocError) if the allocator
   /// refuses the buffer.
-  pub fn try_unwrap_into_vec(self) -> Result<StdVec<T, A>, ConversionError<Self>> {
+  pub fn try_into_vec(self) -> Result<StdVec<T, A>, ConversionError<Self>> {
     let this = ManuallyDrop::new(self);
     // SAFETY: `ThinVec` initializes heap blocks with `Header<AtomicUsize, A>`, and `this` owns one
     // strong reference. It was passed by value, so nothing else refers to it or borrows from it.
@@ -1257,7 +1251,7 @@ impl<T, A: Allocator> ThinVec<T, A> {
   /// allocators need not be of one type.
   ///
   /// Every element is cloned, also when this handle is the only one:
-  /// [`Self::try_unwrap_into_vec`] moves them instead. An empty handle allocates nothing.
+  /// [`Self::try_into_vec`] moves them instead. An empty handle allocates nothing.
   ///
   /// # Panics
   ///
@@ -1281,7 +1275,7 @@ impl<T, A: Allocator> ThinVec<T, A> {
 impl<T> Default for ThinVec<T> {
   #[inline]
   fn default() -> Self {
-    Self::empty()
+    Self::new()
   }
 }
 
@@ -1361,17 +1355,11 @@ impl<T, A: Allocator> Unpin for LocalThinVec<T, A> {}
 impl<T> LocalThinVec<T> {
   /// Creates an empty `LocalThinVec` without allocating.
   #[inline]
-  pub const fn empty() -> Self {
+  pub const fn new() -> Self {
     Self {
       raw: ThinRaw::empty(),
       _local: PhantomData,
     }
-  }
-
-  /// Creates an empty `LocalThinVec` without allocating, identical to [`Self::empty`].
-  #[inline]
-  pub const fn new() -> Self {
-    Self::empty()
   }
 
   /// Creates a `LocalThinVec` by cloning the elements of `values`.
@@ -1720,7 +1708,7 @@ impl<T, A: Allocator> LocalThinVec<T, A> {
   /// [`Unrepresentable`](crate::ConversionErrorKind::Unrepresentable) if the handle is empty and so has
   /// no allocator to give, and [`AllocError`](crate::ConversionErrorKind::AllocError) if the allocator
   /// refuses the buffer.
-  pub fn try_unwrap_into_vec(self) -> Result<StdVec<T, A>, ConversionError<Self>> {
+  pub fn try_into_vec(self) -> Result<StdVec<T, A>, ConversionError<Self>> {
     let this = ManuallyDrop::new(self);
     // SAFETY: `LocalThinVec` initializes heap blocks with `Header<Cell<usize>, A>`, and `this` owns
     // one strong reference. It was passed by value, so nothing else refers to it or borrows from
@@ -1738,7 +1726,7 @@ impl<T, A: Allocator> LocalThinVec<T, A> {
   /// allocators need not be of one type.
   ///
   /// Every element is cloned, also when this handle is the only one:
-  /// [`Self::try_unwrap_into_vec`] moves them instead. An empty handle allocates nothing.
+  /// [`Self::try_into_vec`] moves them instead. An empty handle allocates nothing.
   ///
   /// # Panics
   ///
@@ -1766,7 +1754,7 @@ impl<T, A: Allocator> LocalThinVec<T, A> {
 impl<T> Default for LocalThinVec<T> {
   #[inline]
   fn default() -> Self {
-    Self::empty()
+    Self::new()
   }
 }
 
@@ -2075,6 +2063,23 @@ impl<T: Send + Sync + 'static> From<ThinVec<T>> for crate::Vec<T> {
   }
 }
 
+/// Keeps the non-empty thin vector as the owner of a zero-inline [`Vec`](crate::Vec), or returns
+/// an empty handle when `thin` is empty.
+#[cfg(packvec_atomic)]
+#[cfg_attr(docsrs, doc(cfg(packvec_atomic)))]
+impl<T: Send + Sync + 'static> From<ThinVec<T>> for crate::Vec<T, typenum::U0> {
+  #[inline]
+  fn from(thin: ThinVec<T>) -> Self {
+    if thin.is_empty() {
+      Self::blank()
+    } else {
+      // A thin vector holds at most `isize::MAX` elements and `U0` is four words wide.
+      Self::try_from_owner(thin)
+        .unwrap_or_else(|_| unreachable!("a zero-inline handle holds any ThinVec"))
+    }
+  }
+}
+
 /// Keeps the thin vector as the owner of a [`LocalVec`](crate::LocalVec), whatever its length.
 ///
 /// The conversion allocates one owner block and copies no element. The result is backed by a
@@ -2086,6 +2091,22 @@ impl<T: 'static> From<LocalThinVec<T>> for crate::LocalVec<T> {
   fn from(thin: LocalThinVec<T>) -> Self {
     // A thin vector holds at most `isize::MAX` elements, so `from_owner` cannot panic.
     Self::from_owner(thin)
+  }
+}
+
+/// Keeps the thin vector as the owner of a zero-inline [`LocalVec`](crate::LocalVec), whatever
+/// its length.
+///
+/// The conversion allocates one owner block and copies no element, as `From<LocalThinVec<T>>`
+/// for [`LocalVec`](crate::LocalVec) at [`DefaultSize`](crate::DefaultSize) does.
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+impl<T: 'static> From<LocalThinVec<T>> for crate::LocalVec<T, typenum::U0> {
+  #[inline]
+  fn from(thin: LocalThinVec<T>) -> Self {
+    // A thin vector holds at most `isize::MAX` elements and `U0` is four words wide.
+    Self::try_from_owner(thin)
+      .unwrap_or_else(|_| unreachable!("a zero-inline handle holds any LocalThinVec"))
   }
 }
 

@@ -29,7 +29,10 @@ fn the_default_aliases_need_no_type_annotation() {
   assert_eq!(byte_count(&empty), 0);
   let fallback = Bytes::default();
   assert_eq!(byte_count(&fallback), 0);
+  #[cfg(packvec_atomic)]
   let copied = Bytes::copy_from_slice(b"abc");
+  #[cfg(not(packvec_atomic))]
+  let copied = Bytes::try_copy_from_slice(b"abc").unwrap();
   assert_eq!(byte_count(&copied), 3);
   let mut buffer = BytesMut::new();
   buffer.extend_from_slice(b"abc");
@@ -55,7 +58,7 @@ fn the_aliases_name_the_byte_handles() {
 #[test]
 fn byte_handles_compare_with_text() {
   let handle = Bytes::from_static(b"bcd");
-  let buffer = BytesMut::try_from_slice(b"bcd").unwrap();
+  let buffer = BytesMut::try_inline_from_slice(b"bcd").unwrap();
   for (text, order) in [
     ("bcd", Equal),
     ("bce", Less),
@@ -87,7 +90,7 @@ fn hex_formatting_matches_bytes() {
   const DATA: &[u8] = b"\x00\x0f\xa0\xff ok";
   let oracle = bytes::Bytes::from_static(DATA);
   let handle = Bytes::from_static(DATA);
-  let buffer = BytesMut::try_from_slice(DATA).unwrap();
+  let buffer = BytesMut::try_inline_from_slice(DATA).unwrap();
   assert_eq!(format!("{handle:x}"), "000fa0ff206f6b");
   for (ours, theirs) in [
     (format!("{handle:x}"), format!("{oracle:x}")),
@@ -128,53 +131,25 @@ fn buffers_copy_bytes_and_text() {
   );
 }
 
-#[cfg(not(any(feature = "std", feature = "alloc")))]
-#[test]
-fn without_an_allocator_buffers_try_to_copy_bytes_and_text() {
-  use packvec::TryPutError;
-
-  let buffer = BytesMut::try_from(&b"abc"[..]).unwrap();
-  assert_eq!(buffer, *b"abc");
-  assert_eq!(BytesMut::try_from("abc"), Ok(buffer));
-  let full = [1u8; BytesMut::INLINE_CAPACITY];
-  assert_eq!(BytesMut::try_from(&full[..]).unwrap(), full);
-
-  // Past the inline capacity, every budget returns the error.
-  let long = [7u8; 64];
-  assert_eq!(
-    BytesMut::try_from(&long[..]),
-    Err(TryPutError {
-      requested: 64,
-      available: BytesMut::INLINE_CAPACITY,
-    })
-  );
-  type Tiny = BytesMutN<{ size_of::<usize>() }>;
-  assert_eq!(
-    Tiny::try_from(&long[..]),
-    Err(TryPutError {
-      requested: 64,
-      available: Tiny::INLINE_CAPACITY,
-    })
-  );
-  assert_eq!(Tiny::try_from("ab").unwrap(), *b"ab");
-}
-
 #[test]
 fn one_word_buffers_freeze_into_handles() {
   // A one-word buffer never leaves its inline storage.
   const ONE_WORD: usize = size_of::<usize>();
-  let buffer = BytesMutN::<ONE_WORD>::try_from_slice(b"ab").unwrap();
+  let buffer = BytesMutN::<ONE_WORD>::try_inline_from_slice(b"ab").unwrap();
   assert_eq!(BytesN::<ONE_WORD>::from(buffer), *b"ab");
 }
 
-// With `alloc` or `std` but without shared ownership, a buffer of three or more
-// words can hold a heap window that `freeze` refuses, and has no conversion.
-#[cfg(any(packvec_atomic, not(any(feature = "std", feature = "alloc"))))]
+// On targets without pointer-width atomics (and without `extra-platforms`), wider
+// budgets omit `From` even in `core`-only builds so enabling `alloc` or `std` is additive.
+#[cfg(all(
+  not(packvec_no_atomic),
+  any(target_has_atomic = "ptr", feature = "extra-platforms")
+))]
 #[test]
 fn buffers_freeze_into_handles() {
-  let frozen = Bytes::from(BytesMut::try_from_slice(b"abc").unwrap());
+  let frozen = Bytes::from(BytesMut::try_inline_from_slice(b"abc").unwrap());
   assert_eq!(frozen, *b"abc");
-  let wide = BytesN::<24>::from(BytesMutN::<24>::try_from_slice(b"abc").unwrap());
+  let wide = BytesN::<24>::from(BytesMutN::<24>::try_inline_from_slice(b"abc").unwrap());
   assert_eq!(wide, *b"abc");
 }
 

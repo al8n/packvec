@@ -45,7 +45,7 @@
 //! ```compile_fail
 //! use packvec::{Buf, Global, Utf8Bytes};
 //! fn needs_buf<B: Buf>(_: B) {}
-//! let text_over_an_arena = Utf8Bytes::copy_from_str_in("ok", &Global);
+//! let text_over_an_arena = Utf8Bytes::try_copy_from_str_in("ok", &Global).unwrap();
 //! needs_buf(text_over_an_arena);
 //! ```
 //!

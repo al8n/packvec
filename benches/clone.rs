@@ -197,7 +197,7 @@ fn advanced_input(total: usize, remaining: usize) -> StdVec<u8> {
 fn inline_advanced(group: &mut BenchmarkGroup<'_, WallTime>) {
   let capacity = VecN::<u8, LARGE_HANDLE>::INLINE_CAPACITY;
   let input = advanced_input(capacity, SHORT);
-  let mut source = VecN::<u8, LARGE_HANDLE>::try_from_slice(&input).unwrap();
+  let mut source = VecN::<u8, LARGE_HANDLE>::try_inline_from_slice(&input).unwrap();
   source.advance(capacity - SHORT);
   assert_eq!(source.as_slice(), &PAYLOAD[..SHORT]);
   let id = format!("vector_inline_advanced/handle_{LARGE_HANDLE}/from_{capacity}/len_{SHORT}");
@@ -558,7 +558,7 @@ fn vector_inline_clone_from<S: InlineSize>(group: &mut BenchmarkGroup<'_, WallTi
     if len > Vec::<u8, S>::INLINE_CAPACITY {
       continue;
     }
-    let source = Vec::<u8, S>::try_from_slice(&PAYLOAD[..len]).unwrap();
+    let source = Vec::<u8, S>::try_inline_from_slice(&PAYLOAD[..len]).unwrap();
     let cloned = clone_preflight(&source, CloneMethod::From, empty_vector::<S>);
     assert_eq!(source.as_slice(), &PAYLOAD[..len]);
     assert_eq!(cloned.as_slice(), &PAYLOAD[..len]);
@@ -601,22 +601,25 @@ fn clone_benches(c: &mut Criterion) {
   let mut group = c.benchmark_group("clone");
   #[cfg(target_pointer_width = "32")]
   {
-    inline(&mut group, VecN::<u8, 4>::try_from_slice);
-    inline(&mut group, VecN::<u8, 12>::try_from_slice);
+    inline(&mut group, VecN::<u8, 4>::try_inline_from_slice);
+    inline(&mut group, VecN::<u8, 12>::try_inline_from_slice);
   }
-  inline(&mut group, VecN::<u8, 8>::try_from_slice);
-  inline(&mut group, VecN::<u8, 16>::try_from_slice);
+  inline(&mut group, VecN::<u8, 8>::try_inline_from_slice);
+  inline(&mut group, VecN::<u8, 16>::try_inline_from_slice);
   #[cfg(target_pointer_width = "32")]
   {
-    inline(&mut group, VecN::<u8, 20>::try_from_slice);
-    inline(&mut group, VecN::<u8, 28>::try_from_slice);
+    inline(&mut group, VecN::<u8, 20>::try_inline_from_slice);
+    inline(&mut group, VecN::<u8, 28>::try_inline_from_slice);
   }
-  inline(&mut group, VecN::<u8, 24>::try_from_slice);
-  inline(&mut group, VecN::<u8, MATCHED_HANDLE>::try_from_slice);
-  inline(&mut group, VecN::<u8, 64>::try_from_slice);
-  inline(&mut group, VecN::<u8, 128>::try_from_slice);
-  inline(&mut group, VecN::<u8, 256>::try_from_slice);
-  inline(&mut group, VecN::<u8, LARGE_HANDLE>::try_from_slice);
+  inline(&mut group, VecN::<u8, 24>::try_inline_from_slice);
+  inline(
+    &mut group,
+    VecN::<u8, MATCHED_HANDLE>::try_inline_from_slice,
+  );
+  inline(&mut group, VecN::<u8, 64>::try_inline_from_slice);
+  inline(&mut group, VecN::<u8, 128>::try_inline_from_slice);
+  inline(&mut group, VecN::<u8, 256>::try_inline_from_slice);
+  inline(&mut group, VecN::<u8, LARGE_HANDLE>::try_inline_from_slice);
   inline_advanced(&mut group);
   #[cfg(all(any(feature = "std", feature = "alloc"), target_has_atomic = "ptr"))]
   {
@@ -685,7 +688,7 @@ fn clone_benches(c: &mut Criterion) {
 }
 
 fn empty_vector<S: InlineSize>() -> Vec<u8, S> {
-  Vec::<u8, S>::try_from_slice(&[]).unwrap()
+  Vec::<u8, S>::try_inline_from_slice(&[]).unwrap()
 }
 
 fn clone_from_benches(c: &mut Criterion) {
@@ -761,7 +764,7 @@ fn range_static(group: &mut BenchmarkGroup<'_, WallTime>, total: usize, start: u
 
 fn range_inline(group: &mut BenchmarkGroup<'_, WallTime>, start: usize, end: usize) {
   let contents = &PAYLOAD[..SHORT];
-  let vector = VecN::<u8, MATCHED_HANDLE>::try_from_slice(contents).unwrap();
+  let vector = VecN::<u8, MATCHED_HANDLE>::try_inline_from_slice(contents).unwrap();
   let window = vector.slice(start..end);
   assert_eq!(vector.as_slice(), contents);
   assert_eq!(window.as_slice(), &contents[start..end]);

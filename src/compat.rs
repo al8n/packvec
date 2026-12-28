@@ -324,7 +324,7 @@ macro_rules! forward_from_bytes_try_var {
       #[inline]
       fn $method(&mut self, nbytes: usize) -> Result<$typ, TryGetIntegerError> {
         if nbytes > 8 {
-          return Err(InvalidIntegerLength(nbytes).into());
+          return Err(InvalidIntegerLength::new(nbytes).into());
         }
         self.0.$method(nbytes).map_err(|err| TryGetError::from(err).into())
       }
@@ -340,7 +340,7 @@ macro_rules! forward_to_bytes_try_var {
         match self.0.$method(nbytes) {
           Ok(value) => Ok(value),
           Err(TryGetIntegerError::NotEnoughBytes(error)) => Err(error.into()),
-          Err(TryGetIntegerError::InvalidLength(error)) => panic_does_not_fit(8, error.0),
+          Err(TryGetIntegerError::InvalidLength(error)) => panic_does_not_fit(8, error.nbytes()),
         }
       }
     )*

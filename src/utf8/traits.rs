@@ -276,10 +276,7 @@ fn format_failed(op: &str) -> ! {
 #[inline(never)]
 #[track_caller]
 fn freeze_refused(op: &str, requested: usize, available: usize) -> ! {
-  let error = Utf8FormatError::from(TryPutError {
-    requested,
-    available,
-  });
+  let error = Utf8FormatError::from(TryPutError::new(requested, available));
   panic!("{op} failed: {error}")
 }
 
@@ -314,13 +311,9 @@ impl<T: fmt::Display + ?Sized> ToUtf8Bytes for T {
   fn try_to_utf8bytes(&self) -> Result<Utf8Bytes, Utf8FormatError> {
     let mut buf = Utf8BytesMut::new();
     buf.try_write_fmt(format_args!("{self}"))?;
-    buf.try_freeze().map_err(|left| {
-      TryPutError {
-        requested: left.unfit().len(),
-        available: Utf8Bytes::copy_limit(),
-      }
-      .into()
-    })
+    buf
+      .try_freeze()
+      .map_err(|left| TryPutError::new(left.unfit().len(), Utf8Bytes::copy_limit()).into())
   }
 
   #[track_caller]
@@ -348,13 +341,9 @@ impl<T: fmt::Display + ?Sized> ToUtf8Bytes for T {
   {
     let mut buf = super::bytes_mut::Utf8VecMut::<<[u8; N] as AssocInlineSize>::Size>::new();
     buf.try_write_fmt(format_args!("{self}"))?;
-    buf.try_freeze().map_err(|left| {
-      TryPutError {
-        requested: left.unfit().len(),
-        available: Utf8BytesN::<N>::copy_limit(),
-      }
-      .into()
-    })
+    buf
+      .try_freeze()
+      .map_err(|left| TryPutError::new(left.unfit().len(), Utf8BytesN::<N>::copy_limit()).into())
   }
 }
 
@@ -477,10 +466,7 @@ fn string_to_utf8_bytes(s: std::string::String) -> Result<Utf8Bytes, TryPutError
   }
   #[cfg(not(packvec_atomic))]
   {
-    Err(TryPutError {
-      requested: s.len(),
-      available: Utf8Bytes::INLINE_CAPACITY,
-    })
+    Err(TryPutError::new(s.len(), Utf8Bytes::INLINE_CAPACITY))
   }
 }
 
@@ -493,10 +479,7 @@ fn ascii_case_utf8_bytes(
   let out_len = s.len();
   let available = Utf8Bytes::copy_limit();
   if out_len > available {
-    return Err(TryPutError {
-      requested: out_len,
-      available,
-    });
+    return Err(TryPutError::new(out_len, available));
   }
   if out_len <= Utf8Bytes::INLINE_CAPACITY {
     let mut inline = Utf8BytesMut::new();
@@ -512,10 +495,9 @@ fn ascii_case_utf8_bytes(
   {
     let mut out = std::string::String::new();
     if fallible {
-      out.try_reserve_exact(out_len).map_err(|_| TryPutError {
-        requested: out_len,
-        available,
-      })?;
+      out
+        .try_reserve_exact(out_len)
+        .map_err(|_| TryPutError::new(out_len, available))?;
     } else {
       out.reserve_exact(out_len);
     }
@@ -540,18 +522,12 @@ fn uppercase_utf8_bytes(s: &str, fallible: bool) -> Result<Utf8Bytes, TryPutErro
   let mut out_len = 0_usize;
   for ch in s.chars().flat_map(char::to_uppercase) {
     let Some(next) = out_len.checked_add(ch.len_utf8()) else {
-      return Err(TryPutError {
-        requested: usize::MAX,
-        available,
-      });
+      return Err(TryPutError::new(usize::MAX, available));
     };
     out_len = next;
   }
   if out_len > available {
-    return Err(TryPutError {
-      requested: out_len,
-      available,
-    });
+    return Err(TryPutError::new(out_len, available));
   }
   if out_len <= Utf8Bytes::INLINE_CAPACITY {
     let mut inline = Utf8BytesMut::new();
@@ -565,10 +541,9 @@ fn uppercase_utf8_bytes(s: &str, fallible: bool) -> Result<Utf8Bytes, TryPutErro
   {
     let mut out = std::string::String::new();
     if fallible {
-      out.try_reserve_exact(out_len).map_err(|_| TryPutError {
-        requested: out_len,
-        available,
-      })?;
+      out
+        .try_reserve_exact(out_len)
+        .map_err(|_| TryPutError::new(out_len, available))?;
     } else {
       out.reserve_exact(out_len);
     }
@@ -597,19 +572,13 @@ fn lowercase_utf8_bytes(s: &str, fallible: bool) -> Result<Utf8Bytes, TryPutErro
     for lower in ch.to_lowercase() {
       // Both contextual lowercase forms of `Σ` (`σ` and `ς`) encode in 2 UTF-8 bytes.
       let Some(next) = out_len.checked_add(lower.len_utf8()) else {
-        return Err(TryPutError {
-          requested: usize::MAX,
-          available,
-        });
+        return Err(TryPutError::new(usize::MAX, available));
       };
       out_len = next;
     }
   }
   if out_len > available {
-    return Err(TryPutError {
-      requested: out_len,
-      available,
-    });
+    return Err(TryPutError::new(out_len, available));
   }
   if has_sigma {
     return string_to_utf8_bytes(s.to_lowercase());
@@ -626,10 +595,9 @@ fn lowercase_utf8_bytes(s: &str, fallible: bool) -> Result<Utf8Bytes, TryPutErro
   {
     let mut out = std::string::String::new();
     if fallible {
-      out.try_reserve_exact(out_len).map_err(|_| TryPutError {
-        requested: out_len,
-        available,
-      })?;
+      out
+        .try_reserve_exact(out_len)
+        .map_err(|_| TryPutError::new(out_len, available))?;
     } else {
       out.reserve_exact(out_len);
     }
@@ -692,16 +660,10 @@ fn replace_utf8_bytes_impl(
     .checked_mul(to.len())
     .and_then(|added| kept.checked_add(added))
   else {
-    return Err(TryPutError {
-      requested: usize::MAX,
-      available,
-    });
+    return Err(TryPutError::new(usize::MAX, available));
   };
   if out_len > available {
-    return Err(TryPutError {
-      requested: out_len,
-      available,
-    });
+    return Err(TryPutError::new(out_len, available));
   }
   if out_len <= Utf8Bytes::INLINE_CAPACITY {
     let mut inline = Utf8BytesMut::new();
@@ -713,10 +675,9 @@ fn replace_utf8_bytes_impl(
   {
     let mut out = std::string::String::new();
     if fallible {
-      out.try_reserve_exact(out_len).map_err(|_| TryPutError {
-        requested: out_len,
-        available,
-      })?;
+      out
+        .try_reserve_exact(out_len)
+        .map_err(|_| TryPutError::new(out_len, available))?;
     } else {
       out.reserve_exact(out_len);
     }

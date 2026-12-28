@@ -56,6 +56,21 @@ pub(super) unsafe fn managed_copy<T, A: Allocator>(
   data: *const (),
   len: usize,
 ) -> *const () {
+  // SAFETY: The caller pins the Arc described by these three words.
+  unsafe { try_managed_copy::<T, A>(owner, data, len) }.unwrap_or_else(|error| {
+    drop(error.unfit());
+    unreachable!("an owner's block is refused for memory alone")
+  })
+}
+
+/// # Safety
+///
+/// The window describes a live direct Arc, held under the default allocator.
+pub(super) unsafe fn try_managed_copy<T, A: Allocator>(
+  owner: *const (),
+  data: *const (),
+  len: usize,
+) -> Result<*const (), crate::ConversionError<Arc<[T]>>> {
   let original = original::<T>(owner, data, len);
   // SAFETY: The source's Arc remains live. Transfer one additional reference
   // to the managed owner, keeping the source valid if allocation unwinds.
@@ -66,7 +81,7 @@ pub(super) unsafe fn managed_copy<T, A: Allocator>(
   // SAFETY: Nothing is consumed here, unlike where a raw vector gives its allocator back. An `Arc` is
   // adopted under the default allocator alone, of which any number of values may exist.
   let alloc = unsafe { vector::take_unit::<A>() };
-  owner::manage_read_only::<T, A, _>(copy, alloc)
+  owner::try_manage_read_only::<T, A, _>(copy, alloc)
 }
 
 impl<T: Send + Sync, S: InlineSize> Vec<T, S> {

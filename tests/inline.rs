@@ -12,11 +12,11 @@ fn generic_sizes_work_with_both_handles() {
   }
   fn read<T: Copy, S: InlineSize>(values: &[T]) -> Option<Vec<T, S>> {
     assert_eq!(size_of::<Vec<T, S>>(), S::HANDLE_BYTES);
-    Vec::try_from_slice(values)
+    Vec::try_inline_from_slice(values)
   }
   fn write<T: Copy, S: InlineSize>(values: &[T]) -> Option<VecMut<T, S>> {
     assert_eq!(size_of::<VecMut<T, S>>(), S::HANDLE_BYTES);
-    VecMut::try_from_slice(values)
+    VecMut::try_inline_from_slice(values)
   }
 
   assert_eq!(size::<U0>(), 0);
@@ -43,7 +43,7 @@ fn zero_budget_has_no_inline_elements_and_an_aligned_const_empty_window() {
   assert_eq!(VecN::<Aligned, 0>::INLINE_CAPACITY, 0);
   assert_eq!(VecN::<u8, 0>::INLINE_CAPACITY, 0);
   assert_eq!(VecN::<(), 0>::INLINE_CAPACITY, 0);
-  assert!(VecN::<(), 0>::try_from_slice(&[()]).is_none());
+  assert!(VecN::<(), 0>::try_inline_from_slice(&[()]).is_none());
   assert_eq!(size_of::<Vec<Aligned, U0>>(), size_of::<bytes::Bytes>());
   assert!(empty.clone().slice(..).is_empty());
   assert!(empty.as_slice().as_ptr().is_aligned());
@@ -152,7 +152,7 @@ fn const_sizes_match_typenum_arithmetic_across_the_full_range() {
   where
     [u8; N]: AssocInlineSize,
   {
-    Vec::try_from_slice(values)
+    Vec::try_inline_from_slice(values)
   }
 
   // Typenum computes this size but does not name it or map it from a const.
@@ -160,7 +160,7 @@ fn const_sizes_match_typenum_arithmetic_across_the_full_range() {
   let typed: Vec<u8, Budget> = read::<4104>(b"size").unwrap();
   let numeric: VecN<u8, 4104> = typed;
   assert_eq!(numeric.as_slice(), b"size");
-  let typed: VecMut<u8, Budget> = VecMutN::<u8, 4104>::try_from_slice(b"size").unwrap();
+  let typed: VecMut<u8, Budget> = VecMutN::<u8, 4104>::try_inline_from_slice(b"size").unwrap();
   let mut numeric: VecMutN<u8, 4104> = typed;
   numeric.as_mut_slice()[0] = b'S';
   assert_eq!(numeric.as_slice(), b"Size");
@@ -171,8 +171,8 @@ fn const_sizes_match_typenum_arithmetic_across_the_full_range() {
 #[test]
 fn default_handles_match_bytes_and_have_the_four_word_size_type() {
   const FOUR_WORDS: usize = 4 * size_of::<usize>();
-  let read: Vec<u8> = VecN::<u8, FOUR_WORDS>::try_from_slice(b"a").unwrap();
-  let write: VecMut<u8> = VecMutN::<u8, FOUR_WORDS>::try_from_slice(b"a").unwrap();
+  let read: Vec<u8> = VecN::<u8, FOUR_WORDS>::try_inline_from_slice(b"a").unwrap();
+  let write: VecMut<u8> = VecMutN::<u8, FOUR_WORDS>::try_inline_from_slice(b"a").unwrap();
   let read: VecN<u8, FOUR_WORDS> = read;
   let write: VecMutN<u8, FOUR_WORDS> = write;
   assert_eq!(read.as_slice(), b"a");
@@ -180,13 +180,18 @@ fn default_handles_match_bytes_and_have_the_four_word_size_type() {
   assert_eq!(Vec::<u8>::INLINE_CAPACITY, FOUR_WORDS - 2);
   assert_eq!(VecMut::<u8>::INLINE_CAPACITY, FOUR_WORDS - 2);
   let full = [7; FOUR_WORDS - 2];
-  assert_eq!(Vec::<u8>::try_from_slice(&full).unwrap().as_slice(), full);
   assert_eq!(
-    VecMut::<u8>::try_from_slice(&full).unwrap().as_slice(),
+    Vec::<u8>::try_inline_from_slice(&full).unwrap().as_slice(),
     full
   );
-  assert!(Vec::<u8>::try_from_slice(&[7; FOUR_WORDS - 1]).is_none());
-  assert!(VecMut::<u8>::try_from_slice(&[7; FOUR_WORDS - 1]).is_none());
+  assert_eq!(
+    VecMut::<u8>::try_inline_from_slice(&full)
+      .unwrap()
+      .as_slice(),
+    full
+  );
+  assert!(Vec::<u8>::try_inline_from_slice(&[7; FOUR_WORDS - 1]).is_none());
+  assert!(VecMut::<u8>::try_inline_from_slice(&[7; FOUR_WORDS - 1]).is_none());
 }
 
 #[test]
@@ -228,10 +233,11 @@ fn downstream_transparent_types_use_the_same_layout_as_u16() {
 
   let source = core::array::from_fn::<_, 4095, _>(|i| Wrapped(i as u16));
   let snapshot = source;
-  assert!(VecN::<Wrapped, MAX_HANDLE_BYTES>::try_from_slice(&source).is_none());
-  assert!(VecMutN::<Wrapped, MAX_HANDLE_BYTES>::try_from_slice(&source).is_none());
-  let mut read = VecN::<Wrapped, MAX_HANDLE_BYTES>::try_from_slice(&source[..4094]).unwrap();
-  let mut write = VecMutN::<Wrapped, MAX_HANDLE_BYTES>::try_from_slice(&source[..4094]).unwrap();
+  assert!(VecN::<Wrapped, MAX_HANDLE_BYTES>::try_inline_from_slice(&source).is_none());
+  assert!(VecMutN::<Wrapped, MAX_HANDLE_BYTES>::try_inline_from_slice(&source).is_none());
+  let mut read = VecN::<Wrapped, MAX_HANDLE_BYTES>::try_inline_from_slice(&source[..4094]).unwrap();
+  let mut write =
+    VecMutN::<Wrapped, MAX_HANDLE_BYTES>::try_inline_from_slice(&source[..4094]).unwrap();
   read.advance(1);
   write.advance(1024);
   let read = core::hint::black_box(Some(read)).unwrap();
@@ -247,8 +253,8 @@ fn downstream_transparent_types_use_the_same_layout_as_u16() {
 #[test]
 fn handles_own_their_copied_elements() {
   let mut source = [2, 3, 5, 7];
-  let mut read = VecN::<u32, 24>::try_from_slice(&source).unwrap();
-  let mut write = VecMutN::<u32, 24>::try_from_slice(&source).unwrap();
+  let mut read = VecN::<u32, 24>::try_inline_from_slice(&source).unwrap();
+  let mut write = VecMutN::<u32, 24>::try_inline_from_slice(&source).unwrap();
   source.fill(0);
   read.advance(2);
   write.advance(1);
@@ -263,7 +269,7 @@ fn failed_advances_leave_the_window_intact() {
   where
     [u8; BYTES]: AssocInlineSize,
   {
-    let mut values = VecMutN::<u8, BYTES>::try_from_slice(source).unwrap();
+    let mut values = VecMutN::<u8, BYTES>::try_inline_from_slice(source).unwrap();
     values.advance(start);
     for count in [values.len() + 1, usize::MAX] {
       assert!(
@@ -284,7 +290,7 @@ fn failed_advances_leave_the_window_intact() {
 fn owned_ranges_validate_both_bounds_against_the_current_window() {
   use core::ops::Bound::{Excluded, Included, Unbounded};
 
-  let inline = VecN::<u8, 32>::try_from_slice(b"abcdef").unwrap();
+  let inline = VecN::<u8, 32>::try_inline_from_slice(b"abcdef").unwrap();
   let external = VecN::<u8, 32>::try_from_static(b"abcdef").unwrap();
   for mut source in [inline, external] {
     source.advance(2);

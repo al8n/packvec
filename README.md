@@ -44,7 +44,7 @@ tokens, keys, field names, protocol headers — and allocation pressure matters.
 
 ```toml
 [dependencies]
-packvec = "0.2"
+packvec = "0.3"
 ```
 
 ## Quick start
@@ -57,7 +57,7 @@ Handles dereference to a slice, and compare, order and hash by their elements.
 ```rust
 use packvec::{VecMut, VecMutN, typenum::U24};
 
-let mut bytes: VecMut<u8, U24> = VecMutN::<u8, 24>::try_from_slice(b"key=value").unwrap();
+let mut bytes: VecMut<u8, U24> = VecMutN::<u8, 24>::try_inline_from_slice(b"key=value").unwrap();
 bytes.advance(4);
 bytes.as_mut_slice().make_ascii_uppercase();
 assert_eq!(bytes.as_slice(), b"VALUE");
@@ -121,7 +121,7 @@ unsupported size is a compile-time error, and `InlineSize` is sealed.
 | 132 (32-bit only) or 136 through 8192 | 4 | 128 or 132 through 8188 |
 
 `VecN<u8, 24>` holds 22 bytes and `VecN<u32, 24>` five elements;
-`INLINE_CAPACITY` gives the limit for a type and budget, and `try_from_slice`
+`INLINE_CAPACITY` gives the limit for a type and budget, and `try_inline_from_slice`
 returns `None` past it. Handles are word aligned, so an element needing more
 alignment has zero inline capacity. A zero-sized element counts as one payload
 byte. Generic code uses `S: InlineSize` (`S::USIZE`, `S::HANDLE_BYTES`),
@@ -134,9 +134,11 @@ is done with it. With shared ownership, heap elements stay where they are under 
 handle, `slice`, `split_off`, `split_to` and `freeze`. That is the budget for code that gives their
 address away, such as a driver of `io_uring` or of a device.
 
-`S: SharedSize` bounds code to the budgets on which `copy_from_slice` and `copy_from_str` never
-run out of capacity: `U0` and every budget of three words or more, where shared ownership is
-available. A smaller budget is then a compile error and not a panic.
+`S: SharedSize` bounds `copy_from_slice`, `copy_from_slice_in`, `copy_from_str`, and
+`copy_from_str_in` to the budgets on which copying never runs out of capacity: `U0` and every
+budget of three words or more, where shared ownership is available. Smaller budgets and builds
+without shared ownership use `try_copy_from_slice` / `try_copy_from_str` instead, so a budget
+that cannot spill to shared storage is a compile error and not a panic.
 
 ```rust
 use packvec::{VecN, MAX_HANDLE_BYTES};
@@ -158,19 +160,19 @@ supported::<U1>();
 ```compile_fail
 use core::mem::size_of;
 use packvec::VecN;
-let _ = VecN::<u8, { size_of::<usize>() / 2 }>::try_from_slice(b"a");
+let _ = VecN::<u8, { size_of::<usize>() / 2 }>::try_inline_from_slice(b"a");
 ```
 
 ```compile_fail
 use core::mem::size_of;
 use packvec::VecN;
-let _ = VecN::<u8, { 2 * size_of::<usize>() + size_of::<usize>() / 2 }>::try_from_slice(b"abc");
+let _ = VecN::<u8, { 2 * size_of::<usize>() + size_of::<usize>() / 2 }>::try_inline_from_slice(b"abc");
 ```
 
 ```compile_fail
 use core::mem::size_of;
 use packvec::VecMutN;
-let _ = VecMutN::<u8, { 8192 + size_of::<usize>() }>::try_from_slice(&[]);
+let _ = VecMutN::<u8, { 8192 + size_of::<usize>() }>::try_inline_from_slice(&[]);
 ```
 
 ```compile_fail
@@ -197,7 +199,8 @@ impl InlineSize for CustomSize {}
   copying: a handle of three words or more keeps the allocation, a two-word handle
   does so within a smaller length limit, and smaller handles copy what fits
   inline. An exact-capacity vector needs no extra allocation to adopt or to
-  convert back; the first clone or range allocates a reference-counted owner.
+  convert back; the first clone or range allocates a reference-counted owner,
+  and `try_share` allocates it beforehand and can fail.
   `try_from_shared_vec` always shares, for any `T: Send + Sync`.
 - `try_from_boxed_slice` and `try_from_arc` (also `TryFrom`) adopt a `Box<[T]>` or
   an `Arc<[T]>`; a failed conversion returns the original owner, that of a vector or a box in a
@@ -260,7 +263,7 @@ assert!(Rc::ptr_eq(&values, &tail.try_into_original_rc().ok().unwrap()));
 elements); `U0` accepts any element type and starts with none. `reserve` and
 `with_capacity` spill a handle of two words or more to a vector-backed window with
 `std` or `alloc`; a one-word handle, or any build without an allocator, stays
-bounded by its inline capacity, and `try_from_slice` never spills.
+bounded by its inline capacity, and `try_inline_from_slice` never spills.
 `From<std::vec::Vec<T>>` keeps the vector's allocation and spare capacity.
 
 - `advance` skips a prefix in constant time. `split_off(at)` divides elements and
@@ -287,21 +290,21 @@ assert_eq!(words.as_slice(), &["two!"]);
 Single-word, immutable, reference-counted slices; `size_of` and `Option` are
 one machine word. Unlike `thin_vec::ThinVec`, they never grow: elements are fixed
 at construction and `clone` adds a reference. Empty handles use a sentinel with
-no allocation or count write (`ThinVec::empty()` works on `core` alone). A
+no allocation or count write (`ThinVec::new()` works on `core` alone). A
 non-empty handle keeps its count, length and elements in one allocation, for any
 element type. `ThinVec` needs shared ownership; `LocalThinVec` needs only `alloc`
 or `std` and uses a non-atomic count.
 
-Two methods lead back into a `std::vec::Vec`. `try_unwrap_into_vec` moves the elements of a handle that
+Two methods lead back into a `std::vec::Vec`. `try_into_vec` moves the elements of a handle that
 is the only one into a new buffer from its own allocator. `into_vec_in(alloc)` clones them into a
 buffer from `alloc`, an allocator of any type. Each is one allocation, since the elements share their
-block with the count. An empty handle has no allocator to give, so `try_unwrap_into_vec` returns it
+block with the count. An empty handle has no allocator to give, so `try_into_vec` returns it
 unchanged: `into_vec_in` is the form for a handle that may be empty.
 
 ```rust,ignore
 use packvec::ThinVec;
 
-let empty = ThinVec::<String>::empty();
+let empty = ThinVec::<String>::new();
 assert!(empty.is_empty());
 assert_eq!(empty.strong_count(), 0);
 
@@ -347,13 +350,15 @@ What to know with an allocator of your own:
 - Freezing a short buffer, whose elements are inline, drops the arena that the buffer owns.
 - `Vec::try_from_vec` keeps an exact-capacity vector without a block if its allocator has no size and
   no destructor. Its first clone, slice or split allocates one, and ends the process if that is
-  refused. A handle that `copy_from_slice_in` or `from_owner_in` made has its block already, and so has
-  one of three words or more that a buffer froze into.
+  refused. Call `try_share()` first to get an `AllocError` on refusal and keep the handle unchanged.
+  After success, the handle and its clones, slices and splits need no further block.
+  A handle that `copy_from_slice_in` or `from_owner_in` made has its block already.
 - Splitting a buffer clones its allocator. The memory that the halves share stays with the original.
 - An immutable handle over an allocator that is not both `Send` and `Sync` stays on its thread, and
   works there from `new_in` to `freeze` and back. A buffer goes where its allocator may go.
 - `ThinVec::into_vec_in(alloc)` always clones into `alloc`. `Vec::into_vec_in(alloc)` takes the block
   of a handle that is alone, with its own allocator, and drops `alloc`.
+- An allocator must not unwind, as its trait says; one that does may leak.
 
 `Buf` and `BufMut` hand frames over as handles of the default allocator, which may free only its own
 blocks. So the same call can be free with one allocator and a copy with another:
@@ -373,6 +378,7 @@ What happens when memory is refused is in the return type of a `try_*` method:
 
 | It returns | When memory is refused |
 | --- | --- |
+| `AllocError`, as `try_share` does on `Vec`, `Utf8Vec` and `LocalVec` | the handle keeps its contents and their address |
 | `TryReserveError`, `ByteEditError`, `Utf8EditError`, `Utf8FormatError` or `ByteOwnerError`, as the `try_*_in` constructors do that copy or make room, `try_reserve`, and the `try_*` methods that add elements | the error says `AllocError` |
 | `ConversionError`, as the conversions do that work for every allocator, such as `try_from_vec`, `try_freeze` and `try_into_mut_in` | the value comes back as it was, in an error of the kind `AllocError` |
 | any other error, as `try_split_off` and `try_split_to` of a buffer do, `try_copy_from_slice` of a `Vec`, the plain conversions of the default allocator, and the `try_*` methods of `BufMut` | the process ends, as in `std`, and as in every method without `try_` |
@@ -388,7 +394,7 @@ for nothing.
 ## Features and MSRV
 
 Three tiers. With no features the crate is `no_std` and `core`-only: inline and
-static handles, `ThinVec::empty()`. `alloc` and `std` are independent; each adds
+static handles, `ThinVec::new()`. `alloc` and `std` are independent; each adds
 vector-backed `VecMut`, `LocalVec` and `LocalThinVec`. Shared ownership
 (adopting vectors, `Arc`s and owners, `ThinVec`, freezing heap windows) also
 needs pointer-width atomics or `extra-platforms`. An integration turns on only its
@@ -455,12 +461,12 @@ schemas, `sqlx`, `async-graphql`, `cower` and the Python conversions.
   copying, over the default allocator. `bytes::Bytes::from` a handle copies no
   heap storage over any allocator that is `Send`, `Sync` and `'static`. With shared
   ownership, `From`/`TryFrom` move between `bytes::{Bytes, BytesMut}` and `Bytes`,
-  `BytesMut`, `Utf8Bytes` and `Utf8BytesMut`, and `Vec::from_shared_bytes`,
-  `Vec::from_shared_bytes_mut`, `Utf8Vec::try_from_shared_bytes` and
-  `Utf8Vec::try_from_shared_bytes_mut` provide the same zero-copy adoption for every
-  `SharedSize` budget (`U0` included): heap storage moves without copying, a short
-  value is copied where inline capacity allows. A round trip nests no owner. Without
-  shared ownership use `Bytes::try_copy_from_slice`. `packvec::compat::{BytesBuf,
+  `BytesMut`, `Utf8Bytes`, `Utf8BytesMut`, and their zero-inline (`U0`) counterparts,
+  and `Vec::from_shared_bytes`, `Vec::from_shared_bytes_mut`,
+  `Utf8Vec::try_from_shared_bytes` and `Utf8Vec::try_from_shared_bytes_mut` provide
+  the same zero-copy adoption for every `SharedSize` budget: heap storage moves
+  without copying, a short value is copied where inline capacity allows. A round
+  trip nests no owner. Without shared ownership use `Bytes::try_copy_from_slice`. `packvec::compat::{BytesBuf,
   PackvecBuf}` wrap third-party `Buf`/`BufMut` types; use UFCS when both traits are
   in scope.
 - **`pyo3`** (0.30): `FromPyObject` and `IntoPyObject` for the byte and UTF-8
