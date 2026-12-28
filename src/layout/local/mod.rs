@@ -542,7 +542,8 @@ impl<T, S: InlineSize, A: Allocator> LocalVec<T, S, A> {
     Self::window(data, tag(block), len)
   }
 
-  /// Prepares this handle and its descendants for allocation-free cloning and slicing.
+  /// Prepares this handle and its descendants for allocation-free cloning, slicing, splitting and
+  /// trimming.
   ///
   /// Vectors and custom owners already have a shared block. Only a direct `Rc` window whose
   /// subranges can exceed the space for hidden ends needs a block for its metadata. The
@@ -830,6 +831,17 @@ impl<T: fmt::Debug, S: InlineSize, A: Allocator> fmt::Debug for LocalVec<T, S, A
   }
 }
 
+// The block of an `Rc` whose hidden ends passed the compact counts. It is out of line, so that the
+// destructor of every other handle stays as short as the count of an `Rc`.
+//
+// SAFETY: `header` is a live block of that kind, and the caller gives up one reference to it.
+#[cold]
+#[inline(never)]
+unsafe fn release_indirect<T>(header: NonNull<Owner<T>>) {
+  // SAFETY: The caller's.
+  unsafe { Owner::release(header) }
+}
+
 impl<T, S: InlineSize, A: Allocator> Drop for LocalVec<T, S, A> {
   fn drop(&mut self) {
     // SAFETY: This descriptor gives up its one reference. The untagged indirect block
@@ -837,7 +849,7 @@ impl<T, S: InlineSize, A: Allocator> Drop for LocalVec<T, S, A> {
     unsafe {
       match self.backing() {
         Backing::Direct { original, .. } => Rc::decrement_strong_count(original),
-        Backing::Indirect(header) => Owner::release(header),
+        Backing::Indirect(header) => release_indirect(header),
         Backing::Managed(managed) => (managed_ops(managed).drop)(managed),
       }
     }
