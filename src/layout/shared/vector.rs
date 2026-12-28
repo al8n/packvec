@@ -619,6 +619,41 @@ pub(super) unsafe fn box_parts<T, A: Allocator>(parts: Parts<T>) -> *const () {
     .cast()
 }
 
+/// Gives the raw descriptor in `slot` a header that holds the source's one reference, through a shared
+/// borrow, and makes no peer. After `Ok` the slot holds a header: this one, or the one that another
+/// borrower has published meanwhile. A refusal leaves the slot as it was.
+///
+/// # Safety
+///
+/// As for [`publish`]: `expected` is the source's raw owner word, as loaded from `slot`,
+/// `keeps_raw::<A>()` holds, and `parts` are those of its whole vector.
+pub(super) unsafe fn try_install<T, A: Allocator>(
+  slot: &AtomicPtr<()>,
+  expected: *const (),
+  parts: Parts<T>,
+) -> Result<(), crate::AllocError> {
+  // SAFETY: The caller's. The loser frees the header as plain memory below.
+  let candidate = unsafe { try_raw_header::<T, A>(parts, 1) }?;
+  let installed = slot.compare_exchange(
+    expected.cast_mut(),
+    candidate.as_ptr().cast(),
+    Ordering::AcqRel,
+    Ordering::Acquire,
+  );
+  if installed.is_err() {
+    // SAFETY: As in `publish`: the unpublished memory is the loser's alone, its raw parts are inert,
+    // and it never held a value of `A`. The winner's header already counts the source.
+    unsafe {
+      drop(Memory::adopt(
+        candidate.cast(),
+        VecHeader::<T, A>::LAYOUT,
+        unit_ref::<A>(),
+      ));
+    }
+  }
+  Ok(())
+}
+
 /// Publishes a header for the raw descriptor in `slot`, for the source and one new peer, and returns
 /// the header that is there: this one, or that of another thread, retained for the peer.
 ///

@@ -163,6 +163,19 @@ impl<T, S: InlineSize> Layout<T, S> {
     Ok(())
   }
 
+  // As `try_share_two_word`, through a shared borrow: the header is published as a clone publishes it.
+  pub(super) fn try_install_two_word<A: Allocator>(&self) -> Result<(), crate::AllocError> {
+    let slot = self.two_word_slot();
+    let state = slot.load(Ordering::Acquire);
+    if state.addr() & 1 != 0 {
+      let parts = Self::two_word_parts(state, self.two_word_meta());
+      // SAFETY: An odd state, loaded from this slot, is the raw descriptor of the whole exact-capacity
+      // vector over a zero-sized allocator. The second word is immutable under a shared borrow.
+      return unsafe { vector::try_install::<T, A>(slot, state, parts) };
+    }
+    Ok(())
+  }
+
   pub(super) fn two_word_unique<A: Allocator>(&self) -> bool {
     let state = self.two_word_slot().load(Ordering::Acquire);
     // SAFETY: An even pointer identifies the header pinned by this handle.

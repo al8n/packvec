@@ -296,7 +296,7 @@ impl<S: InlineSize, A: Allocator> Vec<u8, S, A> {
   /// - **With the default allocator, no copy** from a static slice or a heap block. The returned
   ///   handle shares the storage and keeps it alive. As with [`Clone`], an exact-capacity vector
   ///   adopted without a block allocates its shared block from the default allocator on its first
-  ///   share.
+  ///   share. [`Self::try_to_default_bytes`] reports a refusal of that block, too.
   /// - **With any other allocator, no copy from a static slice, and a copy from a heap block.**
   ///   Past what a `Bytes` holds inline that is one allocation of the length, from the default
   ///   allocator, without cloning or asking `A` for memory. The returned handle does not borrow `A`
@@ -338,21 +338,22 @@ impl<S: InlineSize, A: Allocator> Vec<u8, S, A> {
   /// [`Self::to_default_bytes`], or returns an error where that panics or allocation fails. A
   /// custom allocator `A` is never asked for memory.
   ///
-  /// An adopted vector on the default allocator that does not yet have a shared block still
-  /// promotes its header through [`Clone`], which aborts on allocation failure rather than
-  /// returning [`TryReserveError::AllocError`].
-  ///
   /// # Errors
   ///
   /// Returns [`TryReserveError::Bounded`] if the bytes must be copied and a new `Bytes` cannot
   /// hold them, [`TryReserveError::CapacityOverflow`] if the copy and its shared block would
   /// exceed `isize::MAX` bytes, and [`TryReserveError::AllocError`] if the default allocator
-  /// refuses the copy.
+  /// refuses the copy, or the shared block of an adopted vector that has none yet.
   pub fn try_to_default_bytes(&self) -> Result<Bytes, TryReserveError> {
     if let Some(slice) = self.as_static_slice() {
       return Ok(Bytes::from_static(slice));
     }
     if !self.is_inline_storage() && crate::layout::is_default::<A>() {
+      // The clone below would ask for the shared block of a vector that has none, and end the
+      // process on a refusal.
+      self
+        .try_install_header()
+        .map_err(|_| TryReserveError::AllocError)?;
       let mut cloned = self.clone();
       let len = cloned.len();
       if let Some(bytes) = cloned.as_default_bytes() {
