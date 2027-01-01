@@ -31,11 +31,13 @@ on:
       - 'COPYRIGHT'
       - 'LICENSE-*'
       - '**.txt'
+      - 'CHANGELOG.md'
   pull_request:
     paths-ignore:
       - 'COPYRIGHT'
       - 'LICENSE-*'
       - '**.txt'
+      - 'CHANGELOG.md'
   workflow_dispatch:
     inputs:
       base:

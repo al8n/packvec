@@ -28,15 +28,18 @@ on:
       - 'COPYRIGHT'
       - 'LICENSE-*'
       - '**.txt'
+      - '.github/workflows/perf.yml'
   pull_request:
     paths-ignore:
       - 'COPYRIGHT'
       - 'LICENSE-*'
       - '**.txt'
+      - '.github/workflows/perf.yml'
   workflow_dispatch:
   # A weekly run of unchanged code is where a new nightly, a new clippy lint or a yanked dependency
   # shows up between merges. A `schedule` runs only the default branch's copy of the workflow.
-  schedule: [cron: "0 1 */7 * *"]
+  # Staggered away from 01:00 UTC to avoid colliding with other scheduled runs.
+  schedule: [cron: "17 4 * * 2"]
 
 concurrency:
   # One run per workflow per ref, so a branch's CI reflects its tip and not a queue of superseded

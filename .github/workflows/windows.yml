@@ -27,13 +27,17 @@ on:
       - 'COPYRIGHT'
       - 'LICENSE-*'
       - '**.txt'
+      - 'CHANGELOG.md'
+      - '.github/workflows/perf.yml'
   pull_request:
     paths-ignore:
       - 'COPYRIGHT'
       - 'LICENSE-*'
       - '**.txt'
+      - 'CHANGELOG.md'
+      - '.github/workflows/perf.yml'
   workflow_dispatch:
-  schedule: [cron: "0 1 */7 * *"]
+  schedule: [cron: "43 6 * * 4"]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || '' }}

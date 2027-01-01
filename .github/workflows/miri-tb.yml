@@ -31,11 +31,15 @@ on:
       - 'COPYRIGHT'
       - 'LICENSE-*'
       - '**.txt'
+      - 'CHANGELOG.md'
+      - '.github/workflows/perf.yml'
   pull_request:
     paths-ignore:
       - 'COPYRIGHT'
       - 'LICENSE-*'
       - '**.txt'
+      - 'CHANGELOG.md'
+      - '.github/workflows/perf.yml'
   workflow_dispatch:
 
 concurrency:
