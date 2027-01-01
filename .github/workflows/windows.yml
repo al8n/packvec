@@ -77,15 +77,20 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install cargo-hack
+        id: install-cargo-hack
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-hack
       # The same clippy, build and powerset test steps as `ci.yml` and `macos.yml`.
       - name: cargo hack clippy --each-feature --tests
+        if: ${{ !cancelled() && steps.install-cargo-hack.outcome == 'success' }}
         run: cargo hack clippy --each-feature --tests --keep-going -- -D warnings
       - name: cargo clippy --all-features --all-targets
+        if: ${{ !cancelled() && steps.install-cargo-hack.outcome == 'success' }}
         run: cargo clippy --all-features --all-targets -- -D warnings
       - name: cargo hack build --feature-powerset --depth 2
+        if: ${{ !cancelled() && steps.install-cargo-hack.outcome == 'success' }}
         run: cargo hack build --feature-powerset --depth 2 --keep-going
       - name: cargo hack test --feature-powerset --group-features <the integrations>
+        if: ${{ !cancelled() && steps.install-cargo-hack.outcome == 'success' }}
         run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy,bytes,pyo3,wasm,sqlx,async-graphql,simdutf8,vitrina,cower --keep-going

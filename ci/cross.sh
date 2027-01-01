@@ -61,9 +61,7 @@ for target in "$@"; do
   # The one 32-bit compile of the Python module. Under the limited API pyo3's build script
   # needs no interpreter of the target, and a check links nothing.
   if [ "$rc" -eq 0 ] && [ "$target" = "i686-unknown-linux-gnu" ]; then
-    if ! cargo check --lib --features pyo3,pyo3/abi3-py311 --target i686-unknown-linux-gnu; then
-      rc=$?
-    fi
+    cargo check --lib --features pyo3,pyo3/abi3-py311 --target i686-unknown-linux-gnu || rc=$?
   fi
   echo "::endgroup::"
 

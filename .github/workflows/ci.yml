@@ -87,6 +87,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install cargo-hack
+        id: install-cargo-hack
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-hack
@@ -94,58 +95,74 @@ jobs:
       # `--tests` lints test code as well; examples and benches have no feature matrix of their own
       # and are linted once, with everything on, by the second step. `--keep-going` reports every
       # failing feature combination in one run instead of stopping at the first.
+      # Each step after installation runs unless cancelled or installation failed, so a red lint
+      # does not hide build and test results while the job still fails if any step fails.
       - name: cargo hack clippy --each-feature --tests
+        if: ${{ !cancelled() && steps.install-cargo-hack.outcome == 'success' }}
         run: cargo hack clippy --each-feature --tests --keep-going -- -D warnings
       - name: cargo clippy --all-features --all-targets
+        if: ${{ !cancelled() && steps.install-cargo-hack.outcome == 'success' }}
         run: cargo clippy --all-features --all-targets -- -D warnings
       # The library as a consumer builds it: no dev-dependencies, so no feature one of them would
       # switch on. `--feature-powerset --depth 2` builds every feature alone and every pair, the
       # empty set included: `no features`, `alloc`, `std` and `std + alloc`, and each integration
       # alone, with each tier and beside each other integration.
       - name: cargo hack build --feature-powerset --depth 2
+        if: ${{ !cancelled() && steps.install-cargo-hack.outcome == 'success' }}
         run: cargo hack build --feature-powerset --depth 2 --keep-going
       # The integrations are one feature here: every combination of the tiers, with all of them on
       # and with none, 16 runs where the whole powerset would be 524288. Each integration's tests
       # are gated on its own feature, and `build` and `clippy` above take each integration alone.
       - name: cargo hack test --feature-powerset --group-features <the integrations>
+        if: ${{ !cancelled() && steps.install-cargo-hack.outcome == 'success' }}
         run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy,bytes,pyo3,wasm,sqlx,async-graphql,simdutf8,vitrina,cower --keep-going
       - name: cargo test --no-default-features --features simdutf8
+        if: ${{ !cancelled() && steps.install-cargo-hack.outcome == 'success' }}
         run: cargo test --no-default-features --features simdutf8
       - name: cargo test --no-default-features --features vitrina
+        if: ${{ !cancelled() && steps.install-cargo-hack.outcome == 'success' }}
         run: cargo test --no-default-features --features vitrina
       - name: cargo test --no-default-features --features cower
+        if: ${{ !cancelled() && steps.install-cargo-hack.outcome == 'success' }}
         run: cargo test --no-default-features --features cower
       # The profile users ship. `debug_assertions` and overflow checks are what separate the two
       # profiles, and a suite that only runs in debug cannot see a divergence between them.
       - name: cargo test --release --all-features
+        if: ${{ !cancelled() && steps.install-cargo-hack.outcome == 'success' }}
         run: cargo test --release --all-features
       # `alloc` without shared ownership is a target without pointer-width atomics, which no runner
       # here is: `--cfg packvec_no_atomic` turns shared ownership off in `build.rs` for the files
       # that test those builds. The first refuses to build where it stays on, and the second runs
       # the `LocalVec` byte owners, the only owners such a build has.
       - name: cargo test --features alloc,bytemuck,zerocopy,cower --test put_without_shared_ownership --test byte_owner --test allocators --test buf_allocators --test bare_uses --test cower --test conversion_kinds (no shared ownership)
+        if: ${{ !cancelled() && steps.install-cargo-hack.outcome == 'success' }}
         env:
           RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
         run: cargo test --no-default-features --features alloc,bytemuck,zerocopy,cower --test put_without_shared_ownership --test byte_owner --test allocators --test buf_allocators --test bare_uses --test cower --test conversion_kinds
       - name: cargo test --features alloc,bytes --test bytes_interop (no shared ownership)
+        if: ${{ !cancelled() && steps.install-cargo-hack.outcome == 'success' }}
         env:
           RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
         run: cargo test --no-default-features --features alloc,bytes --test bytes_interop
       # The Python classes build only with `std`, so the build without shared ownership is `std`
       # with `--cfg packvec_no_atomic`.
       - name: cargo test --features std,pyo3 --test pyo3 --test pyo3_memory_error --test pyo3_registration (no shared ownership)
+        if: ${{ !cancelled() && steps.install-cargo-hack.outcome == 'success' }}
         env:
           RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
         run: cargo test --no-default-features --features std,pyo3 --test pyo3 --test pyo3_memory_error --test pyo3_registration
       # This crate turns on no `pyo3` ABI feature, so the limited API is built only here, at its
       # floor: below `abi3-py311` pyo3 has no buffer protocol.
       - name: cargo test --features pyo3,pyo3/abi3-py311 --test pyo3 --test pyo3_memory_error --test pyo3_registration (limited API)
+        if: ${{ !cancelled() && steps.install-cargo-hack.outcome == 'success' }}
         run: cargo test --features pyo3,pyo3/abi3-py311 --test pyo3 --test pyo3_memory_error --test pyo3_registration
       - name: cargo test --features alloc,wasm --test wasm (no shared ownership)
+        if: ${{ !cancelled() && steps.install-cargo-hack.outcome == 'success' }}
         env:
           RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
         run: cargo test --no-default-features --features alloc,wasm --test wasm
       - name: cargo test --features alloc,sqlx,async-graphql --test sqlx --test async_graphql (no shared ownership)
+        if: ${{ !cancelled() && steps.install-cargo-hack.outcome == 'success' }}
         env:
           RUSTFLAGS: ${{ env.RUSTFLAGS }} --cfg packvec_no_atomic
         run: cargo test --no-default-features --features alloc,sqlx,async-graphql --test sqlx --test async_graphql
