@@ -80,18 +80,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - name: Cache cargo build and registry
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-clippy-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-clippy-
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
@@ -120,18 +114,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - name: Cache cargo build and registry
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-build-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-build-
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: build
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
@@ -151,18 +139,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - name: Cache cargo build and registry
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-test-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-test-
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
@@ -225,16 +207,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Cache cargo build and registry
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-wasm-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-wasm-
       - name: Install Rust and wasm32-unknown-unknown
         run: |
           rustup update stable --no-self-update
@@ -242,6 +214,10 @@ jobs:
           rustup component add clippy
           rustup target add wasm32-unknown-unknown
           node --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Resolve wasm-bindgen version
         id: wb
         run: |
@@ -294,20 +270,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Cache cargo build and registry
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-nostd-${{ matrix.target }}-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-nostd-${{ matrix.target }}-
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable
       - name: rustup target add ${{ matrix.target }}
         run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: nostd-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo build --target ${{ matrix.target }} --no-default-features
         run: cargo build --target ${{ matrix.target }} --no-default-features
       - name: cargo build --target ${{ matrix.target }} --no-default-features --features simdutf8
@@ -350,16 +320,6 @@ jobs:
           echo "Declared MSRV: $version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "MSRV=$version" >> "$GITHUB_ENV"
-      - name: Cache cargo build and registry
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-msrv-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-msrv-
       # The lockfile is not committed. The current cargo resolves it, with the MSRV-aware resolver,
       # so that dependency choice does not rest on the floor's own cargo and picks releases the
       # floor can build, dev-dependencies included. Edition 2024 resolves that way by default
@@ -373,6 +333,10 @@ jobs:
           cargo +stable generate-lockfile
       - name: Install Rust ${{ steps.msrv.outputs.version }}
         run: rustup toolchain install "$MSRV" --profile minimal --no-self-update
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: msrv-${{ steps.msrv.outputs.version }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Exit 0 from the checks below is not proof that the floor was exercised if the toolchain
       # silently resolved to something else.
       - name: The toolchain really is ${{ steps.msrv.outputs.version }}
@@ -409,18 +373,12 @@ jobs:
       RUSTDOCFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v7
-      - name: Cache cargo build and registry
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-doc-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-doc-
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: doc
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
@@ -467,18 +425,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Cache cargo build and registry
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cross-${{ matrix.target }}-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-cross-${{ matrix.target }}-
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: cross-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # `pyo3` links a host CPython shared library. `quickcheck` and `proptest` seed from
       # `getrandom`, which builds for wasm32-unknown-unknown only with a backend that the
       # application chooses. `wasm32-wasip1-threads` enables Wasm `target_feature = "atomics"` by
@@ -533,20 +485,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Cache cargo build and registry
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-san-${{ matrix.san }}-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-san-${{ matrix.san }}-
       - name: Install Rust (nightly, with rust-src for -Zbuild-std)
         run: |
           rustup toolchain install nightly --profile minimal --no-self-update --component rust-src
           rustup default nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: san-${{ matrix.san }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
@@ -562,18 +508,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Cache cargo build and registry
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-publish-dry-run-${{ hashFiles('**/Cargo.toml') }}
-          restore-keys: |
-            ${{ runner.os }}-publish-dry-run-
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: publish-dry-run
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: cargo publish --dry-run
         run: cargo publish --dry-run
 

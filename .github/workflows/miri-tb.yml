@@ -75,15 +75,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Cache cargo build and registry
+      - name: Cache cargo registry and Miri build
         uses: actions/cache@v6
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-miri-${{ matrix.target }}-${{ matrix.pass }}-${{ hashFiles('**/Cargo.toml') }}
+            target/miri
+          key: ${{ runner.os }}-miri-${{ matrix.target }}-${{ matrix.pass == 'no-default-features' && 'no-default-features' || 'all-features' }}-${{ hashFiles('**/Cargo.toml') }}
           restore-keys: |
-            ${{ runner.os }}-miri-${{ matrix.target }}-${{ matrix.pass }}-
+            ${{ runner.os }}-miri-${{ matrix.target }}-${{ matrix.pass == 'no-default-features' && 'no-default-features' || 'all-features' }}-
       - name: Miri
         run: bash ci/miri_tb.sh "${{ matrix.target }}" "${{ matrix.pass }}"
