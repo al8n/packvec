@@ -71,12 +71,12 @@ export MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-disable-isolation -Zmiri-symbo
 case "$PASS" in
   all-features)
     features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "pyo3"] | join(",")')
-    cargo miri test --target "$TARGET" --no-default-features --features "$features"
+    python3 -I ci/miri_run.py --target "$TARGET" --no-default-features --features "$features" --all-tests --with-examples --with-doc
     ;;
   no-default-features)
-    cargo miri test --target "$TARGET" --no-default-features
+    python3 -I ci/miri_run.py --target "$TARGET" --no-default-features --all-tests --with-examples --with-doc
     # The `bytes` interop without shared ownership: the paths for that build, which the
     # all-features pass never compiles.
-    cargo miri test --target "$TARGET" --no-default-features --features bytes --test bytes_interop
+    python3 -I ci/miri_run.py --target "$TARGET" --no-default-features --features bytes --tests bytes_interop --require-each
     ;;
 esac

@@ -74,29 +74,16 @@ export MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-disable-isolation -Zmiri-symbo
 case "$PASS" in
   all-features-buf)
     features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "pyo3"] | join(",")')
-    cargo miri test --target "$TARGET" --no-default-features --features "$features" --test buf
+    python3 -I ci/miri_run.py --target "$TARGET" --no-default-features --features "$features" --tests buf --require-each
     ;;
   all-features-rest)
-    metadata=$(cargo metadata --no-deps --format-version 1)
-    features=$(jq -r '.packages[0].features | keys - ["default", "pyo3"] | join(",")' <<<"$metadata")
-    rest_targets=$(jq -r '[.packages[0].targets[] | select(any(.kind[]; . == "test") and .name != "buf") | .name] | sort[]' <<<"$metadata")
-    test_args=()
-    while IFS= read -r name; do
-      if [ -n "$name" ]; then
-        test_args+=(--test "$name")
-      fi
-    done <<<"$rest_targets"
-    if [ "${#test_args[@]}" -eq 0 ]; then
-      echo "Error: cargo metadata returned no integration test targets other than buf" >&2
-      exit 1
-    fi
-    cargo miri test --target "$TARGET" --no-default-features --features "$features" --lib "${test_args[@]}"
-    cargo miri test --target "$TARGET" --no-default-features --features "$features" --doc
+    features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "pyo3"] | join(",")')
+    python3 -I ci/miri_run.py --target "$TARGET" --no-default-features --features "$features" --exclude-tests buf --with-examples --with-doc
     ;;
   no-default-features)
-    cargo miri test --target "$TARGET" --no-default-features
+    python3 -I ci/miri_run.py --target "$TARGET" --no-default-features --all-tests --with-examples --with-doc
     # The `bytes` interop without shared ownership: the paths for that build, which the
     # all-features passes never compile.
-    cargo miri test --target "$TARGET" --no-default-features --features bytes --test bytes_interop
+    python3 -I ci/miri_run.py --target "$TARGET" --no-default-features --features bytes --tests bytes_interop --require-each
     ;;
 esac

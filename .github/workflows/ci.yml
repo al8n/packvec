@@ -589,8 +589,8 @@ jobs:
       - name: ci/changelog.sh check
         run: bash ci/changelog.sh check
 
-  # The comparison that decides `perf.yml`'s count against a base. Its self-test runs here, on every
-  # push, since that job runs only when it is dispatched.
+  # The comparison that decides `perf.yml`'s count against a base, and the parallel Miri runner.
+  # Their self-tests run here, on every push.
   compare-ops:
     name: compare-ops
     runs-on: ubuntu-latest
@@ -598,3 +598,5 @@ jobs:
       - uses: actions/checkout@v7
       - name: ci/bench/compare_ops.py selftest
         run: python3 -I ci/bench/compare_ops.py selftest
+      - name: ci/miri_run.py --selftest
+        run: python3 -I ci/miri_run.py --selftest
