@@ -65,26 +65,20 @@ jobs:
       - name: cargo +stable fmt --all -- --check
         run: cargo +stable fmt --all -- --check
 
-  # Every feature alone, plus none and all: each tier, and each integration without a tier.
-  # `--tests` lints test code as well; examples and benches have no feature matrix of their own and
-  # are linted once, with everything on, by the second step.
+  # Clippy, feature-powerset build, and tests share one `target/` directory on `ubuntu-latest` so
+  # external dependencies and proc-macros are compiled once instead of three times.
   #
-  # The single-entry `os` matrix keeps the check named `clippy (ubuntu-latest)`, as it was while
-  # the macOS and Windows legs were rows of it. The same goes for `build` and `test`.
-  clippy:
-    name: clippy
-    strategy:
-      matrix:
-        os:
-          - ubuntu-latest
-    runs-on: ${{ matrix.os }}
+  # Kept in lockstep with `macos.yml` and `windows.yml` for the common clippy/build/test steps.
+  host:
+    name: ubuntu-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: clippy
+          shared-key: host
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@v7
         with:
@@ -93,68 +87,23 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-hack
-      # Kept the same in macos.yml and windows.yml. `--keep-going` reports every failing feature
-      # combination in one run instead of stopping at the first.
+      # Every feature alone, plus none and all: each tier, and each integration without a tier.
+      # `--tests` lints test code as well; examples and benches have no feature matrix of their own
+      # and are linted once, with everything on, by the second step. `--keep-going` reports every
+      # failing feature combination in one run instead of stopping at the first.
       - name: cargo hack clippy --each-feature --tests
         run: cargo hack clippy --each-feature --tests --keep-going -- -D warnings
       - name: cargo clippy --all-features --all-targets
         run: cargo clippy --all-features --all-targets -- -D warnings
-
-  # The library as a consumer builds it: no dev-dependencies, so no feature one of them would
-  # switch on. `--feature-powerset --depth 2` builds every feature alone and every pair, the empty
-  # set included: `no features`, `alloc`, `std` and `std + alloc`, the four builds the house tier
-  # rules ask for, and each integration alone, with each tier and beside each other integration.
-  # The whole powerset of the nineteen features would be 524288 builds.
-  build:
-    name: build
-    strategy:
-      matrix:
-        os:
-          - ubuntu-latest
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust
-        run: rustup update stable --no-self-update && rustup default stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: build
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.13'
-      - name: Install cargo-hack
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-hack
+      # The library as a consumer builds it: no dev-dependencies, so no feature one of them would
+      # switch on. `--feature-powerset --depth 2` builds every feature alone and every pair, the
+      # empty set included: `no features`, `alloc`, `std` and `std + alloc`, and each integration
+      # alone, with each tier and beside each other integration.
       - name: cargo hack build --feature-powerset --depth 2
         run: cargo hack build --feature-powerset --depth 2 --keep-going
-
-  test:
-    name: test
-    strategy:
-      matrix:
-        os:
-          - ubuntu-latest
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust
-        run: rustup update stable --no-self-update && rustup default stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: test
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.13'
-      - name: Install cargo-hack
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-hack
       # The integrations are one feature here: every combination of the tiers, with all of them on
       # and with none, 16 runs where the whole powerset would be 524288. Each integration's tests
-      # are gated on its own feature, and `build` and `clippy` take each integration alone.
+      # are gated on its own feature, and `build` and `clippy` above take each integration alone.
       - name: cargo hack test --feature-powerset --group-features <the integrations>
         run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy,bytes,pyo3,wasm,sqlx,async-graphql,simdutf8,vitrina,cower --keep-going
       - name: cargo test --no-default-features --features simdutf8
@@ -399,29 +348,42 @@ jobs:
           RUSTDOCFLAGS: --cfg docsrs -D warnings
         run: cargo +nightly doc --all-features --no-deps
 
-  # A matrix of independent questions, so `fail-fast: false`: one target that cannot build must
-  # not cancel the other fourteen and turn them into `fail` in `gh pr checks`.
+  # The fifteen cross-compilation targets packed into two jobs sharing host proc-macro builds and
+  # registry downloads. `ci/cross.sh` continues after any single target failure and reports every
+  # failing target in its summary, matching `fail-fast: false`.
+  #
+  # `pyo3` links a host CPython shared library. `quickcheck` and `proptest` seed from `getrandom`,
+  # which builds for wasm32-unknown-unknown only with a backend that the application chooses.
+  # `wasm32-wasip1-threads` enables Wasm `target_feature = "atomics"` by default, which activates
+  # nightly `#![feature(thread_local, stdarch_wasm_atomic_wait)]` in `wasm-bindgen` and `js-sys`,
+  # so `wasm` is excluded on that stable cross row. `async-graphql-parser` pulls
+  # `pest_stack_guard` -> `psm` on `aarch64-unknown-linux-gnu`, whose build script assembles
+  # `aarch_aapcs64.s` via `aarch64-linux-gnu-gcc`. Each cross target builds every other feature.
   cross:
-    name: cross
+    name: cross-${{ matrix.group }}
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - aarch64-unknown-linux-gnu
-          - aarch64-linux-android
-          - aarch64-unknown-linux-musl
-          - i686-linux-android
-          - x86_64-linux-android
-          - i686-pc-windows-gnu
-          - x86_64-pc-windows-gnu
-          - i686-unknown-linux-gnu
-          - powerpc64-unknown-linux-gnu
-          - riscv64gc-unknown-linux-gnu
-          - wasm32-unknown-unknown
-          - wasm32-unknown-emscripten
-          - wasm32-wasip1
-          - wasm32-wasip1-threads
-          - wasm32-wasip2
+        include:
+          - group: native
+            targets: >-
+              aarch64-unknown-linux-gnu
+              aarch64-linux-android
+              aarch64-unknown-linux-musl
+              i686-linux-android
+              x86_64-linux-android
+              i686-unknown-linux-gnu
+              powerpc64-unknown-linux-gnu
+              riscv64gc-unknown-linux-gnu
+          - group: windows-wasm
+            targets: >-
+              i686-pc-windows-gnu
+              x86_64-pc-windows-gnu
+              wasm32-unknown-unknown
+              wasm32-unknown-emscripten
+              wasm32-wasip1
+              wasm32-wasip1-threads
+              wasm32-wasip2
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -429,50 +391,10 @@ jobs:
         run: rustup update stable --no-self-update && rustup default stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: cross-${{ matrix.target }}
+          shared-key: cross-${{ matrix.group }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # `pyo3` links a host CPython shared library. `quickcheck` and `proptest` seed from
-      # `getrandom`, which builds for wasm32-unknown-unknown only with a backend that the
-      # application chooses. `wasm32-wasip1-threads` enables Wasm `target_feature = "atomics"` by
-      # default, which activates nightly `#![feature(thread_local, stdarch_wasm_atomic_wait)]` in
-      # `wasm-bindgen` and `js-sys`, so `wasm` is excluded on that stable cross row.
-      # `async-graphql-parser` pulls `pest_stack_guard` -> `psm` on `aarch64-unknown-linux-gnu`,
-      # whose build script assembles `aarch_aapcs64.s` via `aarch64-linux-gnu-gcc`. Each cross
-      # target builds every other feature.
-      - name: cargo build --all-features --target ${{ matrix.target }}
-        run: |
-          case "${{ matrix.target }}" in
-            aarch64-unknown-linux-gnu)
-              sudo apt-get update
-              sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
-              ;;
-            x86_64-pc-windows-gnu)
-              sudo apt-get update
-              sudo apt-get install -y --no-install-recommends binutils-mingw-w64-x86-64
-              ;;
-            i686-pc-windows-gnu)
-              sudo apt-get update
-              sudo apt-get install -y --no-install-recommends binutils-mingw-w64-i686
-              ;;
-          esac
-          rustup target add ${{ matrix.target }}
-          case "${{ matrix.target }}" in
-            wasm32-unknown-unknown)
-              features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "pyo3", "quickcheck", "proptest"] | join(",")')
-              ;;
-            wasm32-wasip1-threads)
-              features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "pyo3", "wasm"] | join(",")')
-              ;;
-            *)
-              features=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].features | keys - ["default", "pyo3"] | join(",")')
-              ;;
-          esac
-          cargo build --no-default-features --features "$features" --target ${{ matrix.target }}
-      # The one 32-bit compile of the Python module. Under the limited API pyo3's build script
-      # needs no interpreter of the target, and a check links nothing.
-      - name: cargo check --lib --features pyo3,pyo3/abi3-py311 --target i686-unknown-linux-gnu
-        if: matrix.target == 'i686-unknown-linux-gnu'
-        run: cargo check --lib --features pyo3,pyo3/abi3-py311 --target i686-unknown-linux-gnu
+      - name: Build cross targets (${{ matrix.group }})
+        run: bash ci/cross.sh ${{ matrix.targets }}
 
   # Nightly, and only here. `ci/sanitizer.sh` runs `--all-features` ASan (covering `tests/pyo3.rs`
   # without leak detection), plus `pyo3`-free ASan+LSan, MSan, and TSan legs.

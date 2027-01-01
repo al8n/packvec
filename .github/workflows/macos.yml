@@ -11,9 +11,9 @@ name: macOS
 # It can be paused alone (Actions > macOS > ... > Disable workflow) while you work. The release
 # asks for it: `release.yml` requires it to be green on the commit it releases, and a paused
 # workflow has no run for that commit, so turn it back on, and run it on `main`, before tagging.
-# This is a scheduling split and not a coverage decision: every step is what `ci.yml` runs, and the
-# single-entry `os` matrix keeps the check names `clippy (macos-latest)`, `build (macos-latest)` and
-# `test (macos-latest)`.
+# This is a scheduling split and not a coverage decision: every clippy, build and test step runs
+# sequentially in one job sharing one `target/` directory so macOS runner slots and dependency
+# builds are not spent three times.
 #
 # `rustfmt` is not here: it is decided by the rustfmt version and `rustfmt.toml`, not by the host.
 # There is no `schedule` either: a weekly run of unchanged code would spend this lane's queue
@@ -48,21 +48,16 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  clippy:
-    name: clippy
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - macos-latest
-    runs-on: ${{ matrix.os }}
+  macos:
+    name: macos-latest
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust
         run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: clippy
+          shared-key: macos
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/setup-python@v7
         with:
@@ -71,61 +66,12 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-hack
-      # The same two commands as `ci.yml`'s `clippy`, repeated because the files cannot share
-      # them. A lint gate that holds in one copy and not the others is the drift a split invites.
+      # The same clippy, build and powerset test steps as `ci.yml` and `windows.yml`.
       - name: cargo hack clippy --each-feature --tests
         run: cargo hack clippy --each-feature --tests --keep-going -- -D warnings
       - name: cargo clippy --all-features --all-targets
         run: cargo clippy --all-features --all-targets -- -D warnings
-
-  build:
-    name: build
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - macos-latest
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust
-        run: rustup update stable --no-self-update && rustup default stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: build
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.13'
-      - name: Install cargo-hack
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-hack
       - name: cargo hack build --feature-powerset --depth 2
         run: cargo hack build --feature-powerset --depth 2 --keep-going
-
-  test:
-    name: test
-    strategy:
-      fail-fast: false
-      matrix:
-        os:
-          - macos-latest
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install Rust
-        run: rustup update stable --no-self-update && rustup default stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: test
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.13'
-      - name: Install cargo-hack
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-hack
       - name: cargo hack test --feature-powerset --group-features <the integrations>
         run: cargo hack test --feature-powerset --group-features serde,borsh,schemars,arbitrary,quickcheck,proptest,bytemuck,zerocopy,bytes,pyo3,wasm,sqlx,async-graphql,simdutf8,vitrina,cower --keep-going
