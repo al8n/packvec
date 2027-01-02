@@ -712,171 +712,296 @@ fn try_get_int_sign_extends() {
   );
 }
 
-// The fixed-width getters and their twins, on every buffer length through 17: each twin returns
-// the value where the getter returns it, and an error with the numbers of the getter's panic,
-// leaving the buffer unchanged, where it panics.
-fn check_fixed_twins<B: Buf>(make: impl Fn(&'static [u8]) -> B) {
-  let lengths: &[usize] = if cfg!(miri) {
+macro_rules! fixed_twin_pair {
+  ($make:expr, $input:expr, $len:expr, $get:ident, $try_get:ident, $size:expr) => {{
+    let size: usize = $size;
+    let mut panicking = ($make)($input);
+    let mut fallible = ($make)($input);
+    if $len >= size {
+      let expected = panicking.$get();
+      assert_eq!(fallible.$try_get(), Ok(expected));
+      assert_eq!(fallible.remaining(), $len - size);
+      assert_eq!(panicking.remaining(), $len - size);
+    } else {
+      assert_eq!(
+        fallible.$try_get(),
+        Err(TryGetError {
+          requested: size,
+          available: $len,
+        })
+      );
+      assert_eq!(fallible.remaining(), $len);
+      let message = panic_message(|| {
+        let _ = panicking.$get();
+      });
+      assert_eq!(
+        message,
+        format!(
+          "advance out of bounds: the len is {} but advancing by {size}",
+          $len
+        )
+      );
+    }
+  }};
+}
+
+fn fixed_twin_lengths() -> &'static [usize] {
+  if cfg!(miri) {
     &[0, 3, 8, 17]
   } else {
     &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
-  };
-  for &len in lengths {
+  }
+}
+
+// The fixed-width getters and their twins, on every buffer length through 17: each twin returns
+// the value where the getter returns it, and an error with the numbers of the getter's panic,
+// leaving the buffer unchanged, where it panics. Split into three groups so parallel test runners
+// can distribute the unwind-heavy cases across cores.
+fn check_fixed_twins_small_ints<B: Buf>(make: impl Fn(&'static [u8]) -> B) {
+  for &len in fixed_twin_lengths() {
     let input = &INPUT[..len];
-    macro_rules! pair {
-      ($get:ident, $try_get:ident, $size:expr) => {{
-        let size: usize = $size;
-        let mut panicking = make(input);
-        let mut fallible = make(input);
-        if len >= size {
-          let expected = panicking.$get();
-          assert_eq!(fallible.$try_get(), Ok(expected));
-          assert_eq!(fallible.remaining(), len - size);
-          assert_eq!(panicking.remaining(), len - size);
-        } else {
-          assert_eq!(
-            fallible.$try_get(),
-            Err(TryGetError {
-              requested: size,
-              available: len,
-            })
-          );
-          assert_eq!(fallible.remaining(), len);
-          let message = panic_message(|| {
-            let _ = panicking.$get();
-          });
-          assert_eq!(
-            message,
-            format!("advance out of bounds: the len is {len} but advancing by {size}")
-          );
-        }
-      }};
-    }
+    fixed_twin_pair!(make, input, len, get_u8, try_get_u8, 1);
+    fixed_twin_pair!(make, input, len, get_i8, try_get_i8, 1);
+    fixed_twin_pair!(make, input, len, get_u16, try_get_u16, 2);
+    fixed_twin_pair!(make, input, len, get_u16_le, try_get_u16_le, 2);
+    fixed_twin_pair!(make, input, len, get_u16_ne, try_get_u16_ne, 2);
+    fixed_twin_pair!(make, input, len, get_i16, try_get_i16, 2);
+    fixed_twin_pair!(make, input, len, get_i16_le, try_get_i16_le, 2);
+    fixed_twin_pair!(make, input, len, get_i16_ne, try_get_i16_ne, 2);
+  }
+}
+
+fn check_fixed_twins_wide_ints<B: Buf>(make: impl Fn(&'static [u8]) -> B) {
+  for &len in fixed_twin_lengths() {
+    let input = &INPUT[..len];
+    fixed_twin_pair!(make, input, len, get_u32, try_get_u32, 4);
+    fixed_twin_pair!(make, input, len, get_u32_le, try_get_u32_le, 4);
+    fixed_twin_pair!(make, input, len, get_u32_ne, try_get_u32_ne, 4);
+    fixed_twin_pair!(make, input, len, get_i32, try_get_i32, 4);
+    fixed_twin_pair!(make, input, len, get_i32_le, try_get_i32_le, 4);
+    fixed_twin_pair!(make, input, len, get_i32_ne, try_get_i32_ne, 4);
+    fixed_twin_pair!(make, input, len, get_u64, try_get_u64, 8);
+    fixed_twin_pair!(make, input, len, get_u64_le, try_get_u64_le, 8);
+    fixed_twin_pair!(make, input, len, get_u64_ne, try_get_u64_ne, 8);
+    fixed_twin_pair!(make, input, len, get_i64, try_get_i64, 8);
+    fixed_twin_pair!(make, input, len, get_i64_le, try_get_i64_le, 8);
+    fixed_twin_pair!(make, input, len, get_i64_ne, try_get_i64_ne, 8);
+  }
+}
+
+fn check_fixed_twins_128_and_floats<B: Buf>(make: impl Fn(&'static [u8]) -> B) {
+  for &len in fixed_twin_lengths() {
+    let input = &INPUT[..len];
     // Every input starts with INPUT's first bytes, whose floats are not NaN, so the floats
     // compare by value.
-    pair!(get_u8, try_get_u8, 1);
-    pair!(get_i8, try_get_i8, 1);
-    pair!(get_u16, try_get_u16, 2);
-    pair!(get_u16_le, try_get_u16_le, 2);
-    pair!(get_u16_ne, try_get_u16_ne, 2);
-    pair!(get_i16, try_get_i16, 2);
-    pair!(get_i16_le, try_get_i16_le, 2);
-    pair!(get_i16_ne, try_get_i16_ne, 2);
-    pair!(get_u32, try_get_u32, 4);
-    pair!(get_u32_le, try_get_u32_le, 4);
-    pair!(get_u32_ne, try_get_u32_ne, 4);
-    pair!(get_i32, try_get_i32, 4);
-    pair!(get_i32_le, try_get_i32_le, 4);
-    pair!(get_i32_ne, try_get_i32_ne, 4);
-    pair!(get_u64, try_get_u64, 8);
-    pair!(get_u64_le, try_get_u64_le, 8);
-    pair!(get_u64_ne, try_get_u64_ne, 8);
-    pair!(get_i64, try_get_i64, 8);
-    pair!(get_i64_le, try_get_i64_le, 8);
-    pair!(get_i64_ne, try_get_i64_ne, 8);
-    pair!(get_u128, try_get_u128, 16);
-    pair!(get_u128_le, try_get_u128_le, 16);
-    pair!(get_u128_ne, try_get_u128_ne, 16);
-    pair!(get_i128, try_get_i128, 16);
-    pair!(get_i128_le, try_get_i128_le, 16);
-    pair!(get_i128_ne, try_get_i128_ne, 16);
-    pair!(get_f32, try_get_f32, 4);
-    pair!(get_f32_le, try_get_f32_le, 4);
-    pair!(get_f32_ne, try_get_f32_ne, 4);
-    pair!(get_f64, try_get_f64, 8);
-    pair!(get_f64_le, try_get_f64_le, 8);
-    pair!(get_f64_ne, try_get_f64_ne, 8);
+    fixed_twin_pair!(make, input, len, get_u128, try_get_u128, 16);
+    fixed_twin_pair!(make, input, len, get_u128_le, try_get_u128_le, 16);
+    fixed_twin_pair!(make, input, len, get_u128_ne, try_get_u128_ne, 16);
+    fixed_twin_pair!(make, input, len, get_i128, try_get_i128, 16);
+    fixed_twin_pair!(make, input, len, get_i128_le, try_get_i128_le, 16);
+    fixed_twin_pair!(make, input, len, get_i128_ne, try_get_i128_ne, 16);
+    fixed_twin_pair!(make, input, len, get_f32, try_get_f32, 4);
+    fixed_twin_pair!(make, input, len, get_f32_le, try_get_f32_le, 4);
+    fixed_twin_pair!(make, input, len, get_f32_ne, try_get_f32_ne, 4);
+    fixed_twin_pair!(make, input, len, get_f64, try_get_f64, 8);
+    fixed_twin_pair!(make, input, len, get_f64_le, try_get_f64_le, 8);
+    fixed_twin_pair!(make, input, len, get_f64_ne, try_get_f64_ne, 8);
+  }
+}
+
+macro_rules! variable_twin_pair {
+  ($make:expr, $input:expr, $len:expr, $nbytes:expr, $get:ident, $try_get:ident) => {{
+    let mut panicking = ($make)($input);
+    let mut fallible = ($make)($input);
+    if $nbytes > 8 {
+      assert_eq!(
+        fallible.$try_get($nbytes),
+        Err(TryGetIntegerError::InvalidLength(
+          InvalidIntegerLength::new($nbytes)
+        ))
+      );
+      assert_eq!(fallible.remaining(), $len);
+      let message = panic_message(|| {
+        let _ = panicking.$get($nbytes);
+      });
+      assert_eq!(
+        message,
+        format!(
+          "size too large: the integer type can fit 8 bytes, but nbytes is {}",
+          $nbytes
+        )
+      );
+    } else if $len < $nbytes {
+      assert_eq!(
+        fallible.$try_get($nbytes),
+        Err(TryGetIntegerError::NotEnoughBytes(TryGetError {
+          requested: $nbytes,
+          available: $len,
+        }))
+      );
+      assert_eq!(fallible.remaining(), $len);
+      let message = panic_message(|| {
+        let _ = panicking.$get($nbytes);
+      });
+      assert_eq!(
+        message,
+        format!(
+          "advance out of bounds: the len is {} but advancing by {}",
+          $len, $nbytes
+        )
+      );
+    } else {
+      let expected = panicking.$get($nbytes);
+      assert_eq!(fallible.$try_get($nbytes), Ok(expected));
+      assert_eq!(fallible.remaining(), $len - $nbytes);
+    }
+  }};
+}
+
+fn variable_twin_counts() -> &'static [usize] {
+  if cfg!(miri) {
+    &[0, 3, 8, 9]
+  } else {
+    &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
   }
 }
 
 // The variable-width getters and their twins, on every buffer length and byte count through 9:
 // a byte count past 8 is an `InvalidLength` error before the length is read, and too few bytes a
 // `NotEnoughBytes` one, each where the getter panics with the same numbers.
-fn check_variable_twins<B: Buf>(make: impl Fn(&'static [u8]) -> B) {
-  let counts: &[usize] = if cfg!(miri) {
-    &[0, 3, 8, 9]
-  } else {
-    &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
-  };
+fn check_variable_twins_uint<B: Buf>(make: impl Fn(&'static [u8]) -> B) {
+  let counts = variable_twin_counts();
   for &len in counts {
     for &nbytes in counts {
       let input = &INPUT[..len];
-      macro_rules! pair {
-        ($get:ident, $try_get:ident) => {{
-          let mut panicking = make(input);
-          let mut fallible = make(input);
-          if nbytes > 8 {
-            assert_eq!(
-              fallible.$try_get(nbytes),
-              Err(TryGetIntegerError::InvalidLength(
-                InvalidIntegerLength::new(nbytes)
-              ))
-            );
-            assert_eq!(fallible.remaining(), len);
-            let message = panic_message(|| {
-              let _ = panicking.$get(nbytes);
-            });
-            assert_eq!(
-              message,
-              format!("size too large: the integer type can fit 8 bytes, but nbytes is {nbytes}")
-            );
-          } else if len < nbytes {
-            assert_eq!(
-              fallible.$try_get(nbytes),
-              Err(TryGetIntegerError::NotEnoughBytes(TryGetError {
-                requested: nbytes,
-                available: len,
-              }))
-            );
-            assert_eq!(fallible.remaining(), len);
-            let message = panic_message(|| {
-              let _ = panicking.$get(nbytes);
-            });
-            assert_eq!(
-              message,
-              format!("advance out of bounds: the len is {len} but advancing by {nbytes}")
-            );
-          } else {
-            let expected = panicking.$get(nbytes);
-            assert_eq!(fallible.$try_get(nbytes), Ok(expected));
-            assert_eq!(fallible.remaining(), len - nbytes);
-          }
-        }};
-      }
-      pair!(get_uint, try_get_uint);
-      pair!(get_uint_le, try_get_uint_le);
-      pair!(get_uint_ne, try_get_uint_ne);
-      pair!(get_int, try_get_int);
-      pair!(get_int_le, try_get_int_le);
-      pair!(get_int_ne, try_get_int_ne);
+      variable_twin_pair!(make, input, len, nbytes, get_uint, try_get_uint);
+      variable_twin_pair!(make, input, len, nbytes, get_uint_le, try_get_uint_le);
+      variable_twin_pair!(make, input, len, nbytes, get_uint_ne, try_get_uint_ne);
     }
   }
 }
 
-#[test]
-fn getter_twins_on_slices() {
-  check_fixed_twins(|input| input);
-  check_variable_twins(|input| input);
-}
-
-#[test]
-fn getter_twins_on_handles() {
-  check_fixed_twins(Bytes::from_static);
-  check_variable_twins(Bytes::from_static);
-  check_fixed_twins(|input| BytesMutN::<64>::try_inline_from_slice(input).unwrap());
-  check_variable_twins(|input| BytesMutN::<64>::try_inline_from_slice(input).unwrap());
+fn check_variable_twins_int<B: Buf>(make: impl Fn(&'static [u8]) -> B) {
+  let counts = variable_twin_counts();
+  for &len in counts {
+    for &nbytes in counts {
+      let input = &INPUT[..len];
+      variable_twin_pair!(make, input, len, nbytes, get_int, try_get_int);
+      variable_twin_pair!(make, input, len, nbytes, get_int_le, try_get_int_le);
+      variable_twin_pair!(make, input, len, nbytes, get_int_ne, try_get_int_ne);
+    }
+  }
 }
 
 // A chain of one-byte pieces reads each value across chunks, through `copy_to_slice`.
+fn split_across_chunks(input: &'static [u8]) -> impl Buf {
+  let (head, tail) = input.split_at(input.len().min(1));
+  let (middle, tail) = tail.split_at(tail.len().min(2));
+  head.chain(middle).chain(tail)
+}
+
+fn make_bytes_mut_n(input: &'static [u8]) -> BytesMutN<64> {
+  BytesMutN::<64>::try_inline_from_slice(input).unwrap()
+}
+
 #[test]
-fn getter_twins_across_chunks() {
-  fn split(input: &'static [u8]) -> impl Buf {
-    let (head, tail) = input.split_at(input.len().min(1));
-    let (middle, tail) = tail.split_at(tail.len().min(2));
-    head.chain(middle).chain(tail)
-  }
-  check_fixed_twins(split);
-  check_variable_twins(split);
+fn getter_twins_on_slices_small_ints() {
+  check_fixed_twins_small_ints(|input| input);
+}
+
+#[test]
+fn getter_twins_on_slices_wide_ints() {
+  check_fixed_twins_wide_ints(|input| input);
+}
+
+#[test]
+fn getter_twins_on_slices_128_and_floats() {
+  check_fixed_twins_128_and_floats(|input| input);
+}
+
+#[test]
+fn getter_twins_on_slices_variable_uint() {
+  check_variable_twins_uint(|input| input);
+}
+
+#[test]
+fn getter_twins_on_slices_variable_int() {
+  check_variable_twins_int(|input| input);
+}
+
+#[test]
+fn getter_twins_on_bytes_small_ints() {
+  check_fixed_twins_small_ints(Bytes::from_static);
+}
+
+#[test]
+fn getter_twins_on_bytes_wide_ints() {
+  check_fixed_twins_wide_ints(Bytes::from_static);
+}
+
+#[test]
+fn getter_twins_on_bytes_128_and_floats() {
+  check_fixed_twins_128_and_floats(Bytes::from_static);
+}
+
+#[test]
+fn getter_twins_on_bytes_variable_uint() {
+  check_variable_twins_uint(Bytes::from_static);
+}
+
+#[test]
+fn getter_twins_on_bytes_variable_int() {
+  check_variable_twins_int(Bytes::from_static);
+}
+
+#[test]
+fn getter_twins_on_bytes_mut_n_small_ints() {
+  check_fixed_twins_small_ints(make_bytes_mut_n);
+}
+
+#[test]
+fn getter_twins_on_bytes_mut_n_wide_ints() {
+  check_fixed_twins_wide_ints(make_bytes_mut_n);
+}
+
+#[test]
+fn getter_twins_on_bytes_mut_n_128_and_floats() {
+  check_fixed_twins_128_and_floats(make_bytes_mut_n);
+}
+
+#[test]
+fn getter_twins_on_bytes_mut_n_variable_uint() {
+  check_variable_twins_uint(make_bytes_mut_n);
+}
+
+#[test]
+fn getter_twins_on_bytes_mut_n_variable_int() {
+  check_variable_twins_int(make_bytes_mut_n);
+}
+
+#[test]
+fn getter_twins_across_chunks_small_ints() {
+  check_fixed_twins_small_ints(split_across_chunks);
+}
+
+#[test]
+fn getter_twins_across_chunks_wide_ints() {
+  check_fixed_twins_wide_ints(split_across_chunks);
+}
+
+#[test]
+fn getter_twins_across_chunks_128_and_floats() {
+  check_fixed_twins_128_and_floats(split_across_chunks);
+}
+
+#[test]
+fn getter_twins_across_chunks_variable_uint() {
+  check_variable_twins_uint(split_across_chunks);
+}
+
+#[test]
+fn getter_twins_across_chunks_variable_int() {
+  check_variable_twins_int(split_across_chunks);
 }
 
 #[test]
